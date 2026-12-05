@@ -11,6 +11,7 @@ private:
     struct ButtonTracker {
         uint8_t   pin;
         bool      last_state;
+        bool      press_confirmed;
         bool      long_fired;
         uint32_t  press_time;
         uint32_t  last_release;
@@ -19,7 +20,7 @@ private:
 
         ButtonTracker() = default;
         ButtonTracker(uint8_t p, EventType s_evt, EventType l_evt)
-            : pin(p), last_state(false), long_fired(false),
+            : pin(p), last_state(false), press_confirmed(false), long_fired(false),
               press_time(0), last_release(0),
               short_evt(s_evt), long_evt(l_evt) {}
     };
@@ -62,35 +63,32 @@ public:
             if (i == 2) state.btn_r_pressed = cur;
 
             if (cur && !btns[i].last_state && (now - btns[i].last_release >= 90)) {
-                // Leading edge press (чутливий, миттєвий, без брязкоту)
+                // Початок натискання — очікуємо 12 мс підтвердження для відсікання електричних наведень
                 btns[i].press_time = now;
+                btns[i].press_confirmed = false;
                 btns[i].long_fired = false;
-
-                // Миттєва реєстрація активності для Governor частоти CPU
                 state.registerActivity();
 
-                // Миттєвий студійний клік з просторовою інтонацією (0: Left, 1: Top, 2: Right)
-                if (audio_srv) {
-                    audio_srv->playClickSample(state.touch_click_profile, 1);
+            } else if (cur && btns[i].last_state) {
+                if (!btns[i].press_confirmed && (now - btns[i].press_time >= 12)) {
+                    btns[i].press_confirmed = true;
+                    // Миттєвий студійний клік із просторовою мікро-інтонацією (0: Left, 1: Top, 2: Right)
+                    if (audio_srv) {
+                        audio_srv->playClickSample(state.touch_click_profile, (uint8_t)i);
+                    }
+                    if (i == 0) state.triggerTouchRipple(-90);
+                    else if (i == 1) state.triggerTouchRipple(0);
+                    else if (i == 2) state.triggerTouchRipple(90);
                 }
 
-                // Блок 3: Touch Ripple на дотик до сенсорів
-                if (i == 0) state.triggerTouchRipple(-90);
-                else if (i == 1) state.triggerTouchRipple(0);
-                else if (i == 2) state.triggerTouchRipple(90);
-
-            } else if (cur && btns[i].last_state && !btns[i].long_fired) {
                 // Утримання клавіші
-                if (now - btns[i].press_time >= 850) {
-                    // Якщо зараз затиснуті обидві кнопки (Left + Right), не запускаємо звичайний long_evt!
+                if (!btns[i].long_fired && (now - btns[i].press_time >= 850)) {
                     bool both_lr_down = (state.btn_l_pressed && state.btn_r_pressed);
                     if ((i == 0 || i == 2) && both_lr_down) {
                         // Очікуємо Wi-Fi combo
                     } else {
                         btns[i].long_fired = true;
                         state.registerActivity();
-                        // Подвійний тактильний імпульс «тук-тік» на підтвердження довгого затискання
-                        // (окрім перемикання профілю кліка правою кнопкою на SCREEN_CLIMATE, де грає чисте прев'ю нового профілю)
                         if (audio_srv) {
                             bool is_climate_profile_switch = (i == 2 && state.sys_ui_state == SystemUiState::SYS_NORMAL && state.screen_mode == SCREEN_CLIMATE);
                             if (!is_climate_profile_switch) {
@@ -103,9 +101,10 @@ public:
             } else if (!cur && btns[i].last_state) {
                 // Відпускання клавіші з фільтрацією надкороткого брязкоту (<40мс)
                 btns[i].last_release = now;
-                if (!btns[i].long_fired && (now - btns[i].press_time >= 40)) {
+                if (!btns[i].long_fired && btns[i].press_confirmed && (now - btns[i].press_time >= 40)) {
                     state.sendEvent(btns[i].short_evt);
                 }
+                btns[i].press_confirmed = false;
             }
             btns[i].last_state = cur;
         }

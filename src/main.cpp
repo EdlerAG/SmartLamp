@@ -16,6 +16,11 @@
 #include "core/BootSafetyGuard.h"
 #include "ui/DisplayService.h"
 
+// 🛡️ Zero-Brick 2027: забороняємо Arduino-ESP32 initArduino() авто-підтверджувати OTA до перевірки BootSafetyGuard!
+extern "C" bool verifyRollbackLater() {
+    return true;
+}
+
 AppState       appState;
 StorageService storageService;
 
@@ -65,30 +70,30 @@ void handleOnboardingButton(EventType ev_type) {
             case OnboardingStep::WIZ_STEP_WELCOME_SOUND:
                 appState.setVolume(0);
                 appState.setMute(true);
-                appState.onboarding_step = OnboardingStep::WIZ_STEP_TG_BOT;
-                storageService.setOnboardingStep((uint8_t)OnboardingStep::WIZ_STEP_TG_BOT);
+                appState.onboarding_step = appState.wifi_connected
+                    ? OnboardingStep::WIZ_STEP_CONNECTING
+                    : OnboardingStep::WIZ_STEP_WIFI_AP;
+                storageService.setOnboardingStep((uint8_t)appState.onboarding_step);
                 break;
 
-            case OnboardingStep::WIZ_STEP_TG_BOT:
-                // Повернутися до вибору звуку
+            case OnboardingStep::WIZ_STEP_WIFI_AP:
                 appState.onboarding_step = OnboardingStep::WIZ_STEP_WELCOME_SOUND;
                 storageService.setOnboardingStep((uint8_t)OnboardingStep::WIZ_STEP_WELCOME_SOUND);
                 break;
 
-            case OnboardingStep::WIZ_STEP_WIFI_AP:
-                // Повернутися до QR-коду бота
-                appState.onboarding_step = OnboardingStep::WIZ_STEP_TG_BOT;
-                storageService.setOnboardingStep((uint8_t)OnboardingStep::WIZ_STEP_TG_BOT);
+            case OnboardingStep::WIZ_STEP_CONNECTING:
+                appState.onboarding_step = OnboardingStep::WIZ_STEP_WIFI_AP;
+                appState.cmd_start_ap = true;
+                storageService.setOnboardingStep((uint8_t)OnboardingStep::WIZ_STEP_WIFI_AP);
                 break;
 
-            case OnboardingStep::WIZ_STEP_CONNECTING:
-                // Повернутися до вибору Wi-Fi
+            case OnboardingStep::WIZ_STEP_TG_BOT:
                 appState.onboarding_step = OnboardingStep::WIZ_STEP_WIFI_AP;
+                appState.cmd_start_ap = true;
                 storageService.setOnboardingStep((uint8_t)OnboardingStep::WIZ_STEP_WIFI_AP);
                 break;
 
             case OnboardingStep::WIZ_STEP_WAITING_CHECKLIST:
-                // Пропустити очікування налаштування в боті -> перехід до завершення
                 appState.onboarding_step = OnboardingStep::WIZ_STEP_DONE;
                 storageService.setOnboardingStep((uint8_t)OnboardingStep::WIZ_STEP_DONE);
                 break;
@@ -112,12 +117,6 @@ void handleOnboardingButton(EventType ev_type) {
                 appState.setMute(false);
                 appState.setVolume(12);
                 audioService.playBootChord();
-                appState.onboarding_step = OnboardingStep::WIZ_STEP_TG_BOT;
-                storageService.setOnboardingStep((uint8_t)OnboardingStep::WIZ_STEP_TG_BOT);
-                break;
-
-            case OnboardingStep::WIZ_STEP_TG_BOT:
-                // Перехід до підключення Wi-Fi
                 appState.onboarding_step = appState.wifi_connected
                     ? OnboardingStep::WIZ_STEP_CONNECTING
                     : OnboardingStep::WIZ_STEP_WIFI_AP;
@@ -128,14 +127,23 @@ void handleOnboardingButton(EventType ev_type) {
                 if (appState.wifi_connected) {
                     appState.onboarding_step = OnboardingStep::WIZ_STEP_CONNECTING;
                     storageService.setOnboardingStep((uint8_t)OnboardingStep::WIZ_STEP_CONNECTING);
+                } else {
+                    // Дозволяємо пропустити Wi-Fi у локальний/офлайн режим, якщо інтернету зараз немає
+                    appState.onboarding_step = OnboardingStep::WIZ_STEP_DONE;
+                    storageService.setOnboardingStep((uint8_t)OnboardingStep::WIZ_STEP_DONE);
                 }
                 break;
 
             case OnboardingStep::WIZ_STEP_CONNECTING:
                 if (appState.oracle_online) {
-                    appState.onboarding_step = OnboardingStep::WIZ_STEP_WAITING_CHECKLIST;
-                    storageService.setOnboardingStep((uint8_t)OnboardingStep::WIZ_STEP_WAITING_CHECKLIST);
+                    appState.onboarding_step = OnboardingStep::WIZ_STEP_TG_BOT;
+                    storageService.setOnboardingStep((uint8_t)OnboardingStep::WIZ_STEP_TG_BOT);
                 }
+                break;
+
+            case OnboardingStep::WIZ_STEP_TG_BOT:
+                appState.onboarding_step = OnboardingStep::WIZ_STEP_WAITING_CHECKLIST;
+                storageService.setOnboardingStep((uint8_t)OnboardingStep::WIZ_STEP_WAITING_CHECKLIST);
                 break;
 
             case OnboardingStep::WIZ_STEP_WAITING_CHECKLIST:
@@ -167,6 +175,19 @@ void processEvents() {
     AppEvent ev;
 
     while (xQueueReceive(appState.eventQueue, &ev, 0) == pdTRUE) {
+
+        // -1. Аварійне комбо Wi-Fi AP (Left + Right 10 с) має АБСОЛЮТНИЙ пріоритет із будь-якого екрана (включно з майстром і будильником)!
+        if (ev.type == EventType::BTN_COMBO_WIFI_RESET) {
+            appState.alarm_active = false;
+            appState.birthday_celebrate_active = false;
+            appState.sys_ui_state = SystemUiState::SYS_NETWORK_DIAG;
+            appState.cmd_start_ap = true;
+            audioService.playBootChord();
+            appState.triggerLedNotification(NOTIFY_CYAN_WAVE, true);
+            appState.showHudToast("Emergency AP", "MagicBox-AP Ready");
+            appState.registerActivity();
+            continue;
+        }
 
         // 0. Якщо активне вікно святкування Дня Народження — будь-який клік закриває оверлей
         if (appState.sys_ui_state == SystemUiState::SYS_BIRTHDAY_CELEBRATE) {
@@ -231,15 +252,6 @@ void processEvents() {
                     appState.triggerScreenSlide(SCREEN_POMODORO, 1);
                     appState.markSettingsDirty();
                 }
-                appState.registerActivity();
-                break;
-
-            case EventType::BTN_COMBO_WIFI_RESET:
-                appState.sys_ui_state = SystemUiState::SYS_NETWORK_DIAG;
-                appState.cmd_start_ap = true;
-                audioService.playBootChord();
-                appState.triggerLedNotification(NOTIFY_CYAN_WAVE, true);
-                appState.showHudToast("Emergency AP", "Setup Mode Active");
                 appState.registerActivity();
                 break;
 
@@ -347,7 +359,11 @@ static void ledCore1Task(void* pvParameters) {
 void setup() {
     Serial.begin(115200);
 
-    // 🛡️ Критичний захист від збоїв (Autonomous Boot Safety & Rollback Guard)
+    // Ініціалізація Task Watchdog Timer (TWDT) на 20 секунд ДО BootSafetyGuard (щоб esp_task_wdt_reset працював коректно)
+    esp_task_wdt_init(20, true);
+    esp_task_wdt_add(NULL);
+
+    // 🛡️ Критичний захист від збоїв (Zero-Brick 2027 Boot Safety & Hardware Rollback Guard)
     BootSafetyGuard::onEarlyBoot();
 
     // Діагностика причини перезапуску
@@ -363,30 +379,26 @@ void setup() {
         default:                strncpy(appState.reset_reason, "OTHER", sizeof(appState.reset_reason)); break;
     }
 
-    // Ініціалізація Task Watchdog Timer (TWDT) на 20 секунд для захисту від важких TLS-хендшейків
-    esp_task_wdt_init(20, true);
-    esp_task_wdt_add(NULL);
-
-    // Якщо активовано аварійний режим порятунку (наприклад, краш-петля без можливості відкату)
+    // Якщо активовано аварійний режим порятунку (краш-петля без можливості відкату)
     if (BootSafetyGuard::isFailsafeMode()) {
-        Serial.println("[Setup] ⚠️ BootSafetyGuard ACTIVE: Booting into Rescue Network Mode only!");
+        Serial.println("[Setup] ⚠️ BootSafetyGuard FAILSAFE: Rescue AP + Cloud OTA Mode!");
+        appState.initQueue();
         storageService.initFs();
         storageService.loadUserSettings(appState);
-        appState.initQueue();
         oracleService.setStorageService(&storageService);
+        appState.cmd_start_ap = true; // Завжди піднімаємо MagicBox-AP для локального /update порятунку
 
         core0LocalServices.add(&networkService);
         core0CloudServices.add(&oracleService);
-        xTaskCreatePinnedToCore(backgroundCore0Task, "Core0Net",   8192,  nullptr, 2, nullptr, 0);
-        xTaskCreatePinnedToCore(cloudCore0Task,      "Core0Cloud", 10240, nullptr, 1, nullptr, 0);
+        xTaskCreatePinnedToCore(backgroundCore0Task, "Core0Net",   10240, nullptr, 2, &s_netTaskHandle,   0);
+        xTaskCreatePinnedToCore(cloudCore0Task,      "Core0Cloud", 10240, nullptr, 1, &s_cloudTaskHandle, 0);
         return;
     }
 
-    // 1. Ініціалізація сховища NVS та LittleFS
+    // 1. Ініціалізація черги/дефолтів ПЕРЕД завантаженням NVS, щоб збережені ключі не перезаписувалися!
+    appState.initQueue();
     storageService.initFs();
     storageService.loadUserSettings(appState);
-
-    appState.initQueue();
     oracleService.setDisplayService(&displayService);
     oracleService.setStorageService(&storageService);
 
@@ -423,12 +435,34 @@ void setup() {
 
     // Безшумний миттєвий старт (без акорду) для непомітного перемикання живлення від павербанка
 
-    xTaskCreatePinnedToCore(backgroundCore0Task, "Core0Net",   8192,  nullptr, 2, &s_netTaskHandle,   0);
+    xTaskCreatePinnedToCore(backgroundCore0Task, "Core0Net",   10240, nullptr, 2, &s_netTaskHandle,   0);
     xTaskCreatePinnedToCore(cloudCore0Task,      "Core0Cloud", 10240, nullptr, 1, &s_cloudTaskHandle, 0);
 }
 
 void loop() {
     esp_task_wdt_reset();
+
+    // У режимі порятунку (Failsafe) не підтверджуємо OTA та не чіпаємо неініціалізовані сервіси Core 1
+    if (BootSafetyGuard::isFailsafeMode()) {
+        if (appState.cmd_factory_reset.exchange(false)) {
+            storageService.factoryResetNvs();
+            delay(150);
+            ESP.restart();
+        }
+        if (appState.cmd_rollback.exchange(false)) {
+            String rb_err;
+            if (StandaloneOta::rollback(&rb_err)) {
+                delay(150);
+                ESP.restart();
+            }
+        }
+        if (appState.cmd_reboot.exchange(false)) {
+            delay(150);
+            ESP.restart();
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+        return;
+    }
 
     static uint32_t last_stk_check_ms = 0;
     uint32_t now = millis();
@@ -441,10 +475,22 @@ void loop() {
     core1FastServices.tickAll();
     processEvents();
 
-    // 🛡️ Перевірка стабільності системи (знімає захист відкату після виходу в хмару або 25с аптайму)
-    BootSafetyGuard::tick(appState.oracle_online);
+    // 🛡️ Двоетапна перевірка стабільності системи (хмарний OTA вимагає oracle_online!)
+    BootSafetyGuard::tick(appState.oracle_online, appState.wifi_connected, appState.has_saved_wifi);
 
-    if (appState.cmd_reboot) {
+    if (appState.cmd_factory_reset.exchange(false)) {
+        storageService.factoryResetNvs();
+        delay(150);
+        ESP.restart();
+    }
+    if (appState.cmd_rollback.exchange(false)) {
+        String rb_err;
+        if (StandaloneOta::rollback(&rb_err)) {
+            delay(150);
+            ESP.restart();
+        }
+    }
+    if (appState.cmd_reboot.exchange(false)) {
         delay(150);
         ESP.restart();
     }
@@ -479,6 +525,9 @@ void loop() {
     if (loop_now - last_temp_check_ms >= 4000UL) {
         last_temp_check_ms = loop_now;
         float die_temp = temperatureRead();
+        if (!isnan(die_temp) && die_temp > -20.0f && die_temp < 130.0f) {
+            appState.chip_temp = die_temp;
+        }
         if (die_temp > 74.0f) {
             thermal_throttled = true;
         } else if (die_temp < 65.0f) {
@@ -504,12 +553,8 @@ void loop() {
                 last_freq_change_ms = loop_now;
             }
         } else {
-            // Зниження частоти: глибокий сон 80 МГц для холодного споживання коли екран вимкнений або DND.
-            // 160 МГц тримається лише вдень при вимкненому світлі, щоб не засинали старі павербанки.
-            uint32_t min_freq = 80;
-            if (appState.current_lcd_brt > 0 && !appState.dnd_mode && appState.light_mode == MODE_LIGHT_OFF) {
-                min_freq = 160;
-            }
+            // Мінімум 160 МГц гарантує стабільний APB-клок для 80 МГц SPI/PSRAM/I2S/RMT без глітчів
+            uint32_t min_freq = 160;
             if (current_hw_mhz > min_freq && 
                 (loop_now - high_demand_last_seen_ms >= 15000UL) && 
                 (loop_now - last_freq_change_ms >= 3000UL)) {

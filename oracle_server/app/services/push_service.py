@@ -101,7 +101,7 @@ class PushService:
                     subscription_info=sub,
                     data=payload,
                     vapid_private_key=self._private_pem,
-                    vapid_claims={"sub": "mailto:admin@smartlamp.local"},
+                    vapid_claims={"sub": settings.VAPID_SUBJECT},
                     timeout=5,
                 )
                 return True

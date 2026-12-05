@@ -25,12 +25,12 @@ enum class SystemUiState : uint8_t {
     SYS_BIRTHDAY_CELEBRATE  // Святковий екран привітання Насті з Днем Народження (05.11 або ручний тригер)
 };
 
-// Покроковий сценарій першого налаштування (Onboarding Wizard v5.5 Sovereign Edition)
+// Покроковий сценарій першого налаштування (Onboarding Wizard: Звук -> Wi-Fi -> Хмара -> Telegram -> Чекліст)
 enum class OnboardingStep : uint8_t {
     WIZ_STEP_WELCOME_SOUND     = 0, // 0: Привітання та вибір профілю звуку (Тиша / Зі звуком)
-    WIZ_STEP_TG_BOT            = 1, // 1: QR Telegram-бота з deep-link claim (c_<claim_secret>)
-    WIZ_STEP_WIFI_AP           = 2, // 2: QR точки доступу MagicBox-AP (192.168.4.1)
-    WIZ_STEP_CONNECTING        = 3, // 3: Анімація з'єднання з Wi-Fi та хмарним сервером
+    WIZ_STEP_WIFI_AP           = 1, // 1: QR точки доступу MagicBox-AP (192.168.4.1) для домашнього Wi-Fi
+    WIZ_STEP_CONNECTING        = 2, // 2: З'єднання з домашнім Wi-Fi та хмарним сервером
+    WIZ_STEP_TG_BOT            = 3, // 3: QR Telegram-бота з deep-link claim (коли шкатулка вже онлайн!)
     WIZ_STEP_WAITING_CHECKLIST = 4, // 4: Очікування налаштування в боті + чекліст su
     WIZ_STEP_DONE              = 5  // 5: Завершення налаштування («Готово ✨»)
 };
@@ -137,11 +137,11 @@ struct SpotifyTrackInfo {
     uint32_t optimistic_play_pause_until_ms = 0;
 
     bool isSwitchingOptimistic(uint32_t now) const {
-        return (optimistic_until_ms > now);
+        return (optimistic_until_ms > 0) && ((int32_t)(optimistic_until_ms - now) > 0);
     }
 
     bool isPlayPauseOptimistic(uint32_t now) const {
-        return (optimistic_play_pause_until_ms > now);
+        return (optimistic_play_pause_until_ms > 0) && ((int32_t)(optimistic_play_pause_until_ms - now) > 0);
     }
 
     void triggerOptimisticNext(uint32_t now) {

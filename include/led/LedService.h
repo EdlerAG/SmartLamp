@@ -79,7 +79,7 @@ private:
                 strip.SetPixelColor(i, RgbwColor(0, 0, 0, 0));
             }
         }
-        bool is_color_mode = (state.light_mode >= MODE_SUNSET_VIBE && state.light_mode <= MODE_SPOTIFY_AMBI);
+        bool is_color_mode = (state.light_mode >= MODE_SUNSET_VIBE && state.light_mode <= MODE_RAINBOW_FLOW);
 
         // 1. Per-Pixel Slew-Rate & Anti-Flash Filter
         // Strictly prevents RMT FIFO underrun glitches from causing 1-frame 255,255,255,255 white spikes
@@ -156,9 +156,17 @@ private:
         bool mode_changed = (state.light_mode != last_mode);
         last_mode = state.light_mode;
 
-        // Швидкий вихід: якщо лампа вимкнена, не навантажуємо Core 1 обчисленнями
+        // Швидкий вихід: якщо лампа вимкнена, плавно дотягуємо slew-буфер до повного нуля і більше не витрачаємо CPU
         if (state.light_mode == MODE_LIGHT_OFF && !state.ota_in_progress && notify_frames == 0 && !state.isCalActive(now)) {
-            if (mode_changed || force) {
+            bool any_lit = false;
+            for (int i = 0; i < Config::NUM_LEDS; i++) {
+                if (s_slew_pixels[i].R || s_slew_pixels[i].G || s_slew_pixels[i].B || s_slew_pixels[i].W) {
+                    any_lit = true;
+                    break;
+                }
+            }
+            if (mode_changed || force || (any_lit && (now - last_anim_ms >= 16))) {
+                last_anim_ms = now;
                 strip.ClearTo(RgbwColor(0, 0, 0, 0));
                 showWithLatchGuard(true);
             }
@@ -242,19 +250,17 @@ private:
                 last_anim_ms = now;
                 notify_frames--;
                 float max_ma = (float)state.led_layout.max_current_ma_div10 * 10.0f;
-                LedEffects::renderNotification(strip, active_notify_type, notify_frames, brt_factor, eff_r, eff_g, eff_b, max_ma);
+                LedEffects::renderNotification(strip, active_notify_type, notify_frames, brt_factor, eff_r, eff_g, eff_b, max_ma, state.led_layout.totalCount());
                 showWithLatchGuard(true);
                 if (notify_frames == 0) last_mode = -1;
             }
             return;
         }
 
-        // 2. Off mode
+        // 2. Off mode (fallback коли активний калібратор щойно завершився)
         if (state.light_mode == MODE_LIGHT_OFF) {
-            if (mode_changed || force) {
-                strip.ClearTo(RgbwColor(0, 0, 0, 0));
-                showWithLatchGuard(true);
-            }
+            strip.ClearTo(RgbwColor(0, 0, 0, 0));
+            showWithLatchGuard(true);
             return;
         }
 
@@ -306,9 +312,6 @@ public:
     void init() override {
         // Set maximum GPIO drive capability (40mA drive strength) for sharp signal edges
         gpio_set_drive_capability((gpio_num_t)Config::PIN_LED, GPIO_DRIVE_CAP_3);
-
-        // Assign maximum hardware memory blocks (all 4 blocks on ESP32-S3) to RMT Channel 0
-        rmt_set_mem_block_num(RMT_CHANNEL_0, 4);
 
         strip.Begin();
         strip.ClearTo(RgbwColor(0, 0, 0, 0));

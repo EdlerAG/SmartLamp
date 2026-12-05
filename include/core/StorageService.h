@@ -1,18 +1,52 @@
-#include <esp_task_wdt.h>
 #pragma once
 #include <Arduino.h>
 #include <Preferences.h>
 #include <LittleFS.h>
+#include <esp_task_wdt.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include "core/AppState.h"
 #include "Config.h"
 
 class StorageService {
 private:
-    Preferences prefs;
+    SemaphoreHandle_t nvs_mutex = nullptr;
+    SemaphoreHandle_t fs_mutex  = nullptr;
     bool fs_mounted = false;
 
+    void ensureMutexes() {
+        if (!nvs_mutex) nvs_mutex = xSemaphoreCreateRecursiveMutex();
+        if (!fs_mutex)  fs_mutex  = xSemaphoreCreateMutex();
+    }
+
+    struct RecursiveLock {
+        SemaphoreHandle_t m;
+        bool locked = false;
+        explicit RecursiveLock(SemaphoreHandle_t mtx) : m(mtx) {
+            if (m) locked = (xSemaphoreTakeRecursive(m, pdMS_TO_TICKS(3000)) == pdTRUE);
+        }
+        ~RecursiveLock() {
+            if (locked && m) xSemaphoreGiveRecursive(m);
+        }
+    };
+
+    struct MutexLock {
+        SemaphoreHandle_t m;
+        bool locked = false;
+        explicit MutexLock(SemaphoreHandle_t mtx) : m(mtx) {
+            if (m) locked = (xSemaphoreTake(m, pdMS_TO_TICKS(5000)) == pdTRUE);
+        }
+        ~MutexLock() {
+            if (locked && m) xSemaphoreGive(m);
+        }
+    };
+
 public:
+    StorageService() = default;
+
     bool initFs() {
+        ensureMutexes();
+        MutexLock lk(fs_mutex);
         if (LittleFS.begin(true)) {
             fs_mounted = true;
             return true;
@@ -27,41 +61,56 @@ public:
     }
 
     bool isOnboarded() {
-        if (prefs.begin("box_state", true)) {
-            bool val = prefs.getBool("onboarded", false);
-            prefs.end();
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", true)) {
+            bool val = p.getBool("onboarded", false);
+            p.end();
             return val;
         }
         return false;
     }
 
     void setOnboarded(bool val) {
-        if (prefs.begin("box_state", false)) {
-            prefs.putBool("onboarded", val);
-            if (val) prefs.remove("wiz_step");
-            prefs.end();
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", false)) {
+            p.putBool("onboarded", val);
+            if (val) p.remove("wiz_step");
+            p.end();
         }
     }
 
     uint8_t getOnboardingStep() {
-        if (prefs.begin("box_state", true)) {
-            uint8_t s = prefs.getUChar("wiz_step", 0);
-            prefs.end();
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", true)) {
+            uint8_t s = p.getUChar("wiz_step", 0);
+            p.end();
             return s;
         }
         return 0;
     }
 
     void setOnboardingStep(uint8_t step) {
-        if (prefs.begin("box_state", false)) {
-            prefs.putUChar("wiz_step", step);
-            prefs.end();
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", false)) {
+            p.putUChar("wiz_step", step);
+            p.end();
         }
     }
 
     String getOrCreateClaimSecret() {
-        if (prefs.begin("box_state", false)) {
-            String secret = prefs.getString("claim_secret", "");
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", false)) {
+            String secret = p.getString("claim_secret", "");
             if (secret.length() < 8) {
                 static const char chars[] = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz";
                 char buf[13];
@@ -70,63 +119,111 @@ public:
                 }
                 buf[12] = '\0';
                 secret = String(buf);
-                prefs.putString("claim_secret", secret);
+                p.putString("claim_secret", secret);
             }
-            prefs.end();
+            p.end();
             return secret;
         }
         return "MAGICBOXDEMO";
     }
 
     void resetClaimSecret() {
-        if (prefs.begin("box_state", false)) {
-            prefs.remove("claim_secret");
-            prefs.remove("wiz_step");
-            prefs.putBool("onboarded", false);
-            prefs.end();
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", false)) {
+            p.remove("claim_secret");
+            p.remove("wiz_step");
+            p.putBool("onboarded", false);
+            p.end();
         }
     }
 
+    void factoryResetNvs() {
+        ensureMutexes();
+        {
+            RecursiveLock lk(nvs_mutex);
+            Preferences p;
+            if (p.begin("box_state", false)) { p.clear(); p.end(); }
+            if (p.begin("wifi_cfg", false))  { p.clear(); p.end(); }
+            if (p.begin("boot_safety", false)) { p.clear(); p.end(); }
+        }
+        clearScreensaver();
+    }
+
     uint32_t getSaverCrc() {
-        if (prefs.begin("box_state", true)) {
-            uint32_t crc = prefs.getUInt("saver_crc", 0);
-            prefs.end();
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", true)) {
+            uint32_t crc = p.getUInt("saver_crc", 0);
+            p.end();
             return crc;
         }
         return 0;
     }
 
     void setSaverCrc(uint32_t crc) {
-        if (prefs.begin("box_state", false)) {
-            prefs.putUInt("saver_crc", crc);
-            prefs.end();
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", false)) {
+            p.putUInt("saver_crc", crc);
+            p.end();
         }
     }
 
     bool getSaverShowClock() {
-        if (prefs.begin("box_state", true)) {
-            bool clk = prefs.getBool("saver_clk", true);
-            prefs.end();
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", true)) {
+            bool clk = p.getBool("saver_clk", true);
+            p.end();
             return clk;
         }
         return true;
     }
 
     void setSaverShowClock(bool val) {
-        if (prefs.begin("box_state", false)) {
-            prefs.putBool("saver_clk", val);
-            prefs.end();
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", false)) {
+            p.putBool("saver_clk", val);
+            p.end();
+        }
+    }
+
+    void setLastOtaSha(const char* sha) {
+        if (!sha || sha[0] == '\0') return;
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", false)) {
+            p.putString("ota_sha", sha);
+            p.end();
         }
     }
 
     bool saveSaverFile(const uint8_t* data, size_t len) {
+        if (!data || len == 0) return false;
+        ensureMutexes();
         if (!fs_mounted && !initFs()) return false;
+        MutexLock lk(fs_mutex);
+        if (!lk.locked) return false;
+
+        const char* tmp_path = "/default_saver.tmp";
+        if (LittleFS.exists(tmp_path)) LittleFS.remove(tmp_path);
+
         size_t free_fs = (LittleFS.totalBytes() > LittleFS.usedBytes()) ? (LittleFS.totalBytes() - LittleFS.usedBytes()) : 0;
-        if (len > free_fs && LittleFS.exists(Config::SAVER_FILE_PATH)) {
+        if (len + 8192 > free_fs && LittleFS.exists(Config::SAVER_FILE_PATH)) {
             LittleFS.remove(Config::SAVER_FILE_PATH);
         }
-        File f = LittleFS.open(Config::SAVER_FILE_PATH, "w");
+
+        File f = LittleFS.open(tmp_path, "w");
         if (!f) return false;
+
         size_t written = 0;
         const size_t chunk_sz = 4096;
         while (written < len) {
@@ -135,16 +232,32 @@ public:
             size_t w = f.write(data + written, to_write);
             if (w == 0) break;
             written += w;
-            vTaskDelay(pdMS_TO_TICKS(1)); // Запобігає спрацьовуванню TASK_WDT під час запису флешу LittleFS
+            vTaskDelay(pdMS_TO_TICKS(1));
         }
         f.flush();
         f.close();
-        return written == len;
+
+        if (written != len) {
+            LittleFS.remove(tmp_path);
+            return false;
+        }
+
+        if (LittleFS.exists(Config::SAVER_FILE_PATH)) {
+            LittleFS.remove(Config::SAVER_FILE_PATH);
+        }
+        if (!LittleFS.rename(tmp_path, Config::SAVER_FILE_PATH)) {
+            LittleFS.remove(tmp_path);
+            return false;
+        }
+        return true;
     }
 
     size_t loadSaverFile(uint8_t* dest, size_t max_len) {
         if (!dest || max_len == 0) return 0;
+        ensureMutexes();
         if (!fs_mounted && !initFs()) return 0;
+        MutexLock lk(fs_mutex);
+        if (!lk.locked) return 0;
         if (!LittleFS.exists(Config::SAVER_FILE_PATH)) return 0;
 
         File f = LittleFS.open(Config::SAVER_FILE_PATH, "r");
@@ -162,8 +275,12 @@ public:
     }
 
     bool clearScreensaver() {
-        if (!fs_mounted && !initFs()) return false;
+        ensureMutexes();
         setSaverCrc(0);
+        if (!fs_mounted && !initFs()) return false;
+        MutexLock lk(fs_mutex);
+        if (!lk.locked) return false;
+        if (LittleFS.exists("/default_saver.tmp")) LittleFS.remove("/default_saver.tmp");
         if (LittleFS.exists(Config::SAVER_FILE_PATH)) {
             return LittleFS.remove(Config::SAVER_FILE_PATH);
         }
@@ -171,66 +288,83 @@ public:
     }
 
     void loadUserSettings(AppState& state) {
-        state.onboarded        = isOnboarded();
-        if (state.onboarded) {
-            state.sys_ui_state = SystemUiState::SYS_NORMAL;
-        }
-        state.saver_crc        = getSaverCrc();
-        state.saver_show_clock = getSaverShowClock();
-
-        String s = getOrCreateClaimSecret();
-        strncpy(state.claim_secret, s.c_str(), sizeof(state.claim_secret) - 1);
-        state.claim_secret[sizeof(state.claim_secret) - 1] = '\0';
-
-        if (!state.onboarded) {
-            uint8_t step = getOnboardingStep();
-            if (step <= (uint8_t)OnboardingStep::WIZ_STEP_DONE) {
-                state.onboarding_step = (OnboardingStep)step;
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", false)) {
+            state.onboarded = p.getBool("onboarded", false);
+            if (state.onboarded) {
+                state.sys_ui_state = SystemUiState::SYS_NORMAL;
             }
-        }
+            state.saver_crc        = p.getUInt("saver_crc", 0);
+            state.saver_show_clock = p.getBool("saver_clk", true);
 
-        if (prefs.begin("box_state", false)) {
-            if (prefs.isKey("l_mode"))  state.light_mode     = prefs.getUChar("l_mode", 0) % TOTAL_LIGHT_MODES;
-            state.auto_brt = false; // LDR sensor removed
-            if (prefs.isKey("m_brt"))   state.manual_brt_idx = prefs.getUChar("m_brt", 2) % 4;
-            if (prefs.isKey("m_pct"))   state.manual_brt_pct = prefs.getUChar("m_pct", 65);
-            if (prefs.isKey("scr_ang")) state.screen_angle   = (prefs.getShort("scr_ang", 0) % 360 + 360) % 360;
-            if (prefs.isKey("scr_mod")) state.screen_mode    = prefs.getUChar("scr_mod", SCREEN_CLIMATE) % MAIN_SCREEN_COUNT;
-            if (prefs.isKey("sp_lnk"))  state.sp_linked      = prefs.getBool("sp_lnk", false);
-            if (prefs.isKey("sp_bg"))   state.spotify_bg_style = prefs.getUChar("sp_bg", 0) % 2;
-            if (prefs.isKey("cl_bg"))   state.climate_bg_style = prefs.getUChar("cl_bg", 0) % 2;
-            if (prefs.isKey("c_r"))     state.custom_r       = prefs.getUChar("c_r", 255);
-            if (prefs.isKey("c_g"))     state.custom_g       = prefs.getUChar("c_g", 180);
-            if (prefs.isKey("c_b"))     state.custom_b       = prefs.getUChar("c_b", 80);
-            if (prefs.isKey("c_w"))     state.custom_w       = prefs.getUChar("c_w", 120);
+            String secret = p.getString("claim_secret", "");
+            if (secret.length() < 8) {
+                static const char chars[] = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz";
+                char buf[13];
+                for (int i = 0; i < 12; i++) {
+                    buf[i] = chars[esp_random() % (sizeof(chars) - 1)];
+                }
+                buf[12] = '\0';
+                secret = String(buf);
+                p.putString("claim_secret", secret);
+            }
+            strncpy(state.claim_secret, secret.c_str(), sizeof(state.claim_secret) - 1);
+            state.claim_secret[sizeof(state.claim_secret) - 1] = '\0';
 
-            if (prefs.isKey("a_vol"))  state.audio_volume       = prefs.getUChar("a_vol", Config::DEFAULT_VOLUME);
-            if (prefs.isKey("a_mut"))  state.audio_muted        = prefs.getBool("a_mut", false);
-            if (prefs.isKey("t_beep")) state.touch_beep_enabled = prefs.getBool("t_beep", true);
-            if (prefs.isKey("t_prof")) state.touch_click_profile = prefs.getUChar("t_prof", 0);
+            if (!state.onboarded) {
+                uint8_t step = p.getUChar("wiz_step", 0);
+                if (step <= (uint8_t)OnboardingStep::WIZ_STEP_DONE) {
+                    state.onboarding_step = (OnboardingStep)step;
+                }
+            }
 
-            if (prefs.isKey("t_off")) state.temp_offset     = prefs.getFloat("t_off", -0.8f);
-            if (prefs.isKey("h_off")) state.humidity_offset = prefs.getFloat("h_off", 0.0f);
-            if (prefs.isKey("p_off")) state.pressure_offset = prefs.getFloat("p_off", 0.0f);
+            if (p.isKey("l_mode"))  state.light_mode     = p.getUChar("l_mode", 0) % TOTAL_LIGHT_MODES;
+            state.auto_brt = false;
+            if (p.isKey("m_brt"))   state.manual_brt_idx = p.getUChar("m_brt", 2) % 4;
+            if (p.isKey("m_pct"))   state.manual_brt_pct = p.getUChar("m_pct", 65);
+            if (p.isKey("scr_ang")) state.screen_angle   = (p.getShort("scr_ang", 0) % 360 + 360) % 360;
+            if (p.isKey("scr_mod")) state.screen_mode    = p.getUChar("scr_mod", SCREEN_CLIMATE) % MAIN_SCREEN_COUNT;
+            if (p.isKey("sp_lnk"))  state.sp_linked      = p.getBool("sp_lnk", false);
+            if (p.isKey("sp_bg"))   state.spotify_bg_style = p.getUChar("sp_bg", 0) % 2;
+            if (p.isKey("cl_bg"))   state.climate_bg_style = p.getUChar("cl_bg", 0) % 2;
+            if (p.isKey("c_r"))     state.custom_r       = p.getUChar("c_r", 255);
+            if (p.isKey("c_g"))     state.custom_g       = p.getUChar("c_g", 180);
+            if (p.isKey("c_b"))     state.custom_b       = p.getUChar("c_b", 80);
+            if (p.isKey("c_w"))     state.custom_w       = p.getUChar("c_w", 120);
 
-            String tok = prefs.isKey("tg_tok") ? prefs.getString("tg_tok") : String(Config::DEFAULT_TG_TOKEN);
-            String adm = prefs.isKey("tg_adm") ? prefs.getString("tg_adm") : String(Config::DEFAULT_ADMIN_ID);
-            String grl = prefs.isKey("tg_grl") ? prefs.getString("tg_grl") : String(Config::DEFAULT_GIRL_ID);
+            if (p.isKey("a_vol"))  state.audio_volume       = p.getUChar("a_vol", Config::DEFAULT_VOLUME);
+            if (p.isKey("a_mut"))  state.audio_muted        = p.getBool("a_mut", false);
+            if (p.isKey("t_beep")) state.touch_beep_enabled = p.getBool("t_beep", true);
+            if (p.isKey("t_prof")) state.touch_click_profile = p.getUChar("t_prof", 0);
+
+            if (p.isKey("t_off")) state.temp_offset     = p.getFloat("t_off", -0.8f);
+            if (p.isKey("h_off")) state.humidity_offset = p.getFloat("h_off", 0.0f);
+            if (p.isKey("p_off")) state.pressure_offset = p.getFloat("p_off", 0.0f);
+
+            String tok = p.isKey("tg_tok") ? p.getString("tg_tok") : String(Config::DEFAULT_TG_TOKEN);
+            String adm = p.isKey("tg_adm") ? p.getString("tg_adm") : String(Config::DEFAULT_ADMIN_ID);
+            String grl = p.isKey("tg_grl") ? p.getString("tg_grl") : String(Config::DEFAULT_GIRL_ID);
             state.setTelegramConfig(tok.c_str(), adm.c_str(), grl.c_str());
 
-            String o_url = prefs.isKey("or_url") ? prefs.getString("or_url") : String(Config::ORACLE_SERVER_URL);
-            String o_key = prefs.isKey("or_key") ? prefs.getString("or_key") : String(Config::ORACLE_API_KEY);
+            String o_url = p.isKey("or_url") ? p.getString("or_url") : String(Config::ORACLE_SERVER_URL);
+            String o_key = p.isKey("or_key") ? p.getString("or_key") : String(Config::ORACLE_API_KEY);
             state.setOracleConfig(o_url.c_str(), o_key.c_str());
 
-            if (prefs.isKey("led_bot"))  state.led_layout.bottom_count         = prefs.getUShort("led_bot", Config::DEFAULT_BOTTOM_LEDS);
-            if (prefs.isKey("led_bak"))  state.led_layout.back_count           = prefs.getUShort("led_bak", Config::DEFAULT_BACK_LEDS);
-            if (prefs.isKey("led_off"))  state.led_layout.bottom_offset        = prefs.getUChar("led_off", 0);
-            if (prefs.isKey("led_rev"))  state.led_layout.reversed             = prefs.getBool("led_rev", false);
-            if (prefs.isKey("led_ma"))   state.led_layout.max_current_ma_div10 = prefs.getUChar("led_ma", 200);
+            if (p.isKey("led_bot"))  state.led_layout.bottom_count         = p.getUShort("led_bot", Config::DEFAULT_BOTTOM_LEDS);
+            if (p.isKey("led_bak"))  state.led_layout.back_count           = p.getUShort("led_bak", Config::DEFAULT_BACK_LEDS);
+            if (p.isKey("led_off"))  state.led_layout.bottom_offset        = p.getUChar("led_off", 0);
+            if (p.isKey("led_rev"))  state.led_layout.reversed             = p.getBool("led_rev", false);
+            if (p.isKey("led_ma"))   state.led_layout.max_current_ma_div10 = p.getUChar("led_ma", 200);
+            if (p.isKey("ota_sha")) {
+                String ota_s = p.getString("ota_sha", "");
+                strncpy(state.last_ota_sha256, ota_s.c_str(), sizeof(state.last_ota_sha256) - 1);
+                state.last_ota_sha256[sizeof(state.last_ota_sha256) - 1] = '\0';
+            }
 
-            // Міграція з попередніх версій NVS (якщо оновлюємося з v5.0)
-            if (!prefs.isKey("led_bot") && prefs.isKey("led_cnt")) {
-                uint16_t old_c = prefs.getUShort("led_cnt", 60);
+            if (!p.isKey("led_bot") && p.isKey("led_cnt")) {
+                uint16_t old_c = p.getUShort("led_cnt", 60);
                 if (old_c > 24) {
                     state.led_layout.bottom_count = old_c - 24;
                     state.led_layout.back_count   = 24;
@@ -239,19 +373,30 @@ public:
                     state.led_layout.back_count   = 0;
                 }
             }
+            if (state.led_layout.bottom_count + state.led_layout.back_count > Config::MAX_LED_COUNT) {
+                state.led_layout.bottom_count = Config::DEFAULT_BOTTOM_LEDS;
+                state.led_layout.back_count   = Config::DEFAULT_BACK_LEDS;
+            }
             state.led_layout.syncLegacy();
-
-            prefs.end();
+            p.end();
         }
+
+        // Перевіряємо наявність збереженого Wi-Fi для BootSafetyGuard
+        String ssid_chk, pass_chk;
+        loadWifiCredentials(ssid_chk, pass_chk);
+        state.has_saved_wifi = (ssid_chk.length() > 0);
     }
 
     void saveAudioSettings(uint8_t vol, bool muted, bool beep, uint8_t prof = 0) {
-        if (prefs.begin("box_state", false)) {
-            prefs.putUChar("a_vol", vol);
-            prefs.putBool("a_mut", muted);
-            prefs.putBool("t_beep", beep);
-            prefs.putUChar("t_prof", prof);
-            prefs.end();
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", false)) {
+            p.putUChar("a_vol", vol);
+            p.putBool("a_mut", muted);
+            p.putBool("t_beep", beep);
+            p.putUChar("t_prof", prof);
+            p.end();
         }
     }
 
@@ -265,11 +410,14 @@ public:
 
         state.setTelegramConfig(final_tok, final_adm, final_grl);
 
-        if (prefs.begin("box_state", false)) {
-            prefs.putString("tg_tok", final_tok);
-            prefs.putString("tg_adm", final_adm);
-            prefs.putString("tg_grl", final_grl);
-            prefs.end();
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", false)) {
+            p.putString("tg_tok", final_tok);
+            p.putString("tg_adm", final_adm);
+            p.putString("tg_grl", final_grl);
+            p.end();
         }
     }
 
@@ -281,16 +429,23 @@ public:
         const char* final_key = (key.length() > 0) ? key.c_str() : cur_key;
 
         state.setOracleConfig(final_url, final_key);
+        state.cmd_reload_cloud_ws = true;
 
-        if (prefs.begin("box_state", false)) {
-            prefs.putString("or_url", final_url);
-            prefs.putString("or_key", final_key);
-            prefs.end();
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", false)) {
+            p.putString("or_url", final_url);
+            p.putString("or_key", final_key);
+            p.end();
         }
     }
 
     void checkDelayedSave(AppState& state) {
-        if (state.ota_in_progress) return; // Заборонено писати в NVS Flash під час OTA!
+        if (state.ota_in_progress) return;
+        if (state.cmd_mark_onboarded.exchange(false)) {
+            setOnboarded(true);
+        }
         if (state.audio_settings_dirty && (millis() - state.audio_settings_change_ms >= 600)) {
             state.audio_settings_dirty = false;
             saveAudioSettings(state.audio_volume, state.audio_muted, state.touch_beep_enabled, state.touch_click_profile);
@@ -300,11 +455,14 @@ public:
             state.tg_config_dirty = false;
             char tok[64], adm[20], grl[20];
             state.getTelegramConfig(tok, sizeof(tok), adm, sizeof(adm), grl, sizeof(grl));
-            if (prefs.begin("box_state", false)) {
-                prefs.putString("tg_tok", tok);
-                prefs.putString("tg_adm", adm);
-                prefs.putString("tg_grl", grl);
-                prefs.end();
+            ensureMutexes();
+            RecursiveLock lk(nvs_mutex);
+            Preferences p;
+            if (p.begin("box_state", false)) {
+                p.putString("tg_tok", tok);
+                p.putString("tg_adm", adm);
+                p.putString("tg_grl", grl);
+                p.end();
             }
         }
 
@@ -312,10 +470,13 @@ public:
             state.cloud_config_dirty = false;
             char url[128], key[64];
             state.getOracleConfig(url, sizeof(url), key, sizeof(key));
-            if (prefs.begin("box_state", false)) {
-                prefs.putString("or_url", url);
-                prefs.putString("or_key", key);
-                prefs.end();
+            ensureMutexes();
+            RecursiveLock lk(nvs_mutex);
+            Preferences p;
+            if (p.begin("box_state", false)) {
+                p.putString("or_url", url);
+                p.putString("or_key", key);
+                p.end();
             }
         }
 
@@ -331,67 +492,84 @@ public:
 
         if (state.settings_dirty && (millis() - state.settings_change_ms >= 2000)) {
             state.settings_dirty = false;
-            if (prefs.begin("box_state", false)) {
-                prefs.putUChar("l_mode", state.light_mode);
-                prefs.putBool("a_brt", state.auto_brt);
-                prefs.putUChar("m_brt", state.manual_brt_idx);
-                prefs.putShort("scr_ang", state.screen_angle);
-                prefs.putUChar("m_pct", state.manual_brt_pct);
-                prefs.putUChar("scr_mod", state.screen_mode % MAIN_SCREEN_COUNT);
-                prefs.putBool("sp_lnk", state.sp_linked);
-                prefs.putUChar("sp_bg", state.spotify_bg_style);
-                prefs.putUChar("cl_bg", state.climate_bg_style);
-                prefs.putUChar("c_r", state.custom_r);
-                prefs.putUChar("c_g", state.custom_g);
-                prefs.putUChar("c_b", state.custom_b);
-                prefs.putUChar("c_w", state.custom_w);
-                prefs.end();
+            ensureMutexes();
+            RecursiveLock lk(nvs_mutex);
+            Preferences p;
+            if (p.begin("box_state", false)) {
+                p.putUChar("l_mode", state.light_mode);
+                p.putBool("a_brt", state.auto_brt);
+                p.putUChar("m_brt", state.manual_brt_idx);
+                p.putShort("scr_ang", state.screen_angle);
+                p.putUChar("m_pct", state.manual_brt_pct);
+                p.putUChar("scr_mod", state.screen_mode % MAIN_SCREEN_COUNT);
+                p.putBool("sp_lnk", state.sp_linked);
+                p.putUChar("sp_bg", state.spotify_bg_style);
+                p.putUChar("cl_bg", state.climate_bg_style);
+                p.putUChar("c_r", state.custom_r);
+                p.putUChar("c_g", state.custom_g);
+                p.putUChar("c_b", state.custom_b);
+                p.putUChar("c_w", state.custom_w);
+                p.end();
             }
         }
     }
 
     void saveLedLayout(const LedLayoutConfig& cfg) {
-        if (prefs.begin("box_state", false)) {
-            prefs.putUShort("led_bot", cfg.bottom_count);
-            prefs.putUShort("led_bak", cfg.back_count);
-            prefs.putUChar("led_off", cfg.bottom_offset);
-            prefs.putBool("led_rev", cfg.reversed);
-            prefs.putUChar("led_ma", cfg.max_current_ma_div10);
-            // Зворотна сумісність
-            prefs.putUShort("led_cnt", cfg.totalCount());
-            prefs.end();
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", false)) {
+            p.putUShort("led_bot", cfg.bottom_count);
+            p.putUShort("led_bak", cfg.back_count);
+            p.putUChar("led_off", cfg.bottom_offset);
+            p.putBool("led_rev", cfg.reversed);
+            p.putUChar("led_ma", cfg.max_current_ma_div10);
+            p.putUShort("led_cnt", cfg.totalCount());
+            p.end();
         }
     }
 
     void saveClimateOffsets(float t_off, float h_off, float p_off) {
-        if (prefs.begin("box_state", false)) {
-            prefs.putFloat("t_off", t_off);
-            prefs.putFloat("h_off", h_off);
-            prefs.putFloat("p_off", p_off);
-            prefs.end();
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", false)) {
+            p.putFloat("t_off", t_off);
+            p.putFloat("h_off", h_off);
+            p.putFloat("p_off", p_off);
+            p.end();
         }
     }
 
     void saveScreenAngle(int16_t angle) {
-        if (prefs.begin("box_state", false)) {
-            prefs.putShort("scr_ang", (angle % 360 + 360) % 360);
-            prefs.end();
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("box_state", false)) {
+            p.putShort("scr_ang", (angle % 360 + 360) % 360);
+            p.end();
         }
     }
 
     void loadWifiCredentials(String& ssid, String& pass) {
-        if (prefs.begin("wifi_cfg", false)) {
-            ssid = prefs.isKey("ssid") ? prefs.getString("ssid") : "";
-            pass = prefs.isKey("pass") ? prefs.getString("pass") : "";
-            prefs.end();
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("wifi_cfg", true)) {
+            ssid = p.isKey("ssid") ? p.getString("ssid") : "";
+            pass = p.isKey("pass") ? p.getString("pass") : "";
+            p.end();
         }
     }
 
     void saveWifiCredentials(const String& ssid, const String& pass) {
-        if (prefs.begin("wifi_cfg", false)) {
-            prefs.putString("ssid", ssid);
-            prefs.putString("pass", pass);
-            prefs.end();
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("wifi_cfg", false)) {
+            p.putString("ssid", ssid);
+            p.putString("pass", pass);
+            p.end();
         }
     }
 };

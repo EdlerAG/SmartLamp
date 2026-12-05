@@ -1,3 +1,5 @@
+import html
+import os
 import time
 import datetime
 import orjson
@@ -8,6 +10,7 @@ from typing import Optional, Dict, Any, Tuple
 from app.core.logger import logger
 from app.core.config import settings
 from app.core.http_client import http_pool
+from app.core.memory_guard import memory_guard
 from app.services.database_service import db_service
 from app.services.state_service import state_service, MODES_UA
 from app.services.weather_ai_service import weather_ai_service
@@ -19,35 +22,40 @@ from app.services.routine_service import routine_service
 from app.services.maintenance_service import maintenance_service
 from app.services.google_calendar_service import google_calendar_service
 from app.services.server_updater import server_updater
+from app.services.ota_service import ota_service
 from app.services.setup_service import setup_service
 
-ADMIN_KB = {
-    "keyboard": [
-        [
-            {"text": "📱 Studio", "web_app": {"url": "https://yearling-shy-reviving.ngrok-free.dev/?v=5.6.0"}},
-            {"text": "🎛 Головний пульт"},
-            {"text": "💡 Освітлення"},
-        ],
-        [{"text": "🎵 Spotify"}, {"text": "⏱ Фокус Pomodoro"}, {"text": "📊 Клімат кімнати"}],
-        [{"text": "📅 Календар & Розклад"}, {"text": "🌙 Режим DND"}, {"text": "🔊 Гучність & Звук"}],
-        [{"text": "🩺 Діагностика лампи"}, {"text": "🔄 Оновити сервер"}, {"text": "📌 Інструкція"}],
-    ],
-    "resize_keyboard": True,
-}
 
-GIRL_KB = {
-    "keyboard": [
-        [
-            {"text": "📱 Studio", "web_app": {"url": "https://yearling-shy-reviving.ngrok-free.dev/?v=5.6.0"}},
-            {"text": "🎛 Головний пульт"},
-            {"text": "💡 Освітлення"},
+def _build_admin_kb(web_btn: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "keyboard": [
+            [
+                web_btn,
+                {"text": "🎛 Головний пульт"},
+                {"text": "💡 Освітлення"},
+            ],
+            [{"text": "🎵 Spotify"}, {"text": "⏱ Фокус Pomodoro"}, {"text": "📊 Клімат кімнати"}],
+            [{"text": "📅 Календар & Розклад"}, {"text": "🌙 Режим DND"}, {"text": "🔊 Гучність & Звук"}],
+            [{"text": "🩺 Діагностика лампи"}, {"text": "🔄 Оновити сервер"}, {"text": "📌 Інструкція"}],
         ],
-        [{"text": "🎵 Spotify"}, {"text": "⏱ Фокус Pomodoro"}, {"text": "📊 Клімат кімнати"}],
-        [{"text": "📅 Календар & Розклад"}, {"text": "🌙 Режим DND"}, {"text": "🔊 Гучність & Звук"}],
-        [{"text": "🌤 Прогноз погоди"}, {"text": "📌 Інструкція"}],
-    ],
-    "resize_keyboard": True,
-}
+        "resize_keyboard": True,
+    }
+
+
+def _build_girl_kb(web_btn: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "keyboard": [
+            [
+                web_btn,
+                {"text": "🎛 Головний пульт"},
+                {"text": "💡 Освітлення"},
+            ],
+            [{"text": "🎵 Spotify"}, {"text": "⏱ Фокус Pomodoro"}, {"text": "📊 Клімат кімнати"}],
+            [{"text": "📅 Календар & Розклад"}, {"text": "🌙 Режим DND"}, {"text": "🔊 Гучність & Звук"}],
+            [{"text": "🌤 Прогноз погоди"}, {"text": "📌 Інструкція"}],
+        ],
+        "resize_keyboard": True,
+    }
 
 GUIDE_TEXT = """🪄 <b>ІНСТРУКЦІЯ SMARTLAMP SOVEREIGN v5.5</b>
 ━━━━━━━━━━━━━━━━━━
@@ -151,13 +159,26 @@ class TelegramBotService:
 
     @staticmethod
     def _web_button(text: str = "📱 Відкрити Web Studio") -> Dict[str, Any]:
-        """Формує нативну кнопку Mini App (web_app) для HTTPS або звичайний URL лінк з Cache-Buster."""
+        """Формує нативну кнопку Mini App (web_app) для HTTPS або звичайний URL лінк з динамічним версійним Cache-Buster."""
         base_url = state_service.resolve_public_url(settings.PUBLIC_SERVER_URL)
         clean_base = base_url.rstrip("/")
-        app_url = f"{clean_base}/?v=5.6.0"
+        app_url = f"{clean_base}/?v={settings.VERSION}"
         if app_url.startswith("https://"):
             return {"text": text, "web_app": {"url": app_url}}
         return {"text": text, "url": app_url}
+
+    def _admin_kb(self) -> Dict[str, Any]:
+        return _build_admin_kb(self._web_button("📱 Studio"))
+
+    def _girl_kb(self) -> Dict[str, Any]:
+        return _build_girl_kb(self._web_button("📱 Studio"))
+
+    @staticmethod
+    def _get_auth_sets() -> Tuple[set[str], set[str]]:
+        owner_id = db_service.get_owner_chat_id()
+        allowed_admins = {str(x) for x in (*settings.ALLOWED_ADMIN_IDS, state_service.admin_id) if x}
+        allowed_girls = {str(x) for x in (*settings.ALLOWED_USER_IDS, state_service.girl_id, owner_id) if x}
+        return allowed_admins, allowed_girls
 
     def _hub_main_view(self, chat_id: str, is_admin: bool, is_girl: bool) -> Tuple[str, Dict[str, Any]]:
         """Головний пульт «кнопка в кнопці»: компактне багатошарове меню."""
@@ -502,7 +523,7 @@ class TelegramBotService:
         await self._api("sendMessage", {
             "chat_id": chat_id,
             "text": "🎛 Твій пульт керування MagicBox активовано:",
-            "reply_markup": GIRL_KB,
+            "reply_markup": self._girl_kb(),
         })
 
     @staticmethod
@@ -626,7 +647,6 @@ class TelegramBotService:
         return text, kb
 
     @staticmethod
-    @staticmethod
     def _rotate_inline_kb(cur_angle: int = 0) -> Dict[str, Any]:
         return {
             "inline_keyboard": [
@@ -743,18 +763,14 @@ class TelegramBotService:
         chat_id = str((cb.get("message") or {}).get("chat", {}).get("id", ""))
         msg_id = (cb.get("message") or {}).get("message_id")
 
-        owner_id = db_service.get_owner_chat_id()
-        ALLOWED_ADMINS = {state_service.admin_id, "1047202957"}
-        ALLOWED_GIRLS = {state_service.girl_id, "1294097414", "1334785533"}
-        if owner_id:
-            ALLOWED_GIRLS.add(str(owner_id))
-
-        if chat_id not in ALLOWED_ADMINS and chat_id not in ALLOWED_GIRLS and not data.startswith("setup_"):
+        allowed_admins, allowed_girls = self._get_auth_sets()
+        if chat_id not in allowed_admins and chat_id not in allowed_girls:
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "⛔ Доступ обмежено."})
             return
 
-        is_admin = (chat_id in ALLOWED_ADMINS)
-        is_girl = (chat_id in ALLOWED_GIRLS)
+        is_real_admin = (chat_id in allowed_admins)
+        is_admin = is_real_admin
+        is_girl = (chat_id in allowed_girls)
         if self.admin_preview_girl and is_admin:
             is_admin = False
             is_girl = True
@@ -879,15 +895,9 @@ class TelegramBotService:
                 })
 
         elif data == "dnd:toggle":
-            d = state_service.latest_telemetry
-            cur_dnd = d.get("dnd", False)
-            new_dnd = not cur_dnd
-            state_service.enqueue_raw({
-                "dnd": new_dnd,
-                "muted": new_dnd,
-                "set_brt": "0" if new_dnd else "2",
-            })
-            ans = "🌙 Режим DND увімкнено (Нічник + MUTE)" if new_dnd else "☀️ Режим DND вимкнено"
+            res = state_service.toggle_dnd()
+            new_dnd = bool(res.get("dnd"))
+            ans = "🌙 Режим DND увімкнено (Нічник 10% + MUTE)" if new_dnd else f"☀️ Режим DND вимкнено (яскравість {res.get('brt_pct', 50)}%)"
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": ans})
             await self._api("editMessageReplyMarkup", {"chat_id": chat_id, "message_id": msg_id, "reply_markup": self._dnd_inline_kb()})
 
@@ -954,7 +964,6 @@ class TelegramBotService:
             state_service.enqueue_raw({"sp_bg": new_style})
             try:
                 from app.core.events import realtime_hub
-                await realtime_hub.push_to_box({"sp_bg": new_style})
                 realtime_hub.emit_spotify_to_box(spotify_service.get_cached_state())
             except Exception:
                 pass
@@ -1007,7 +1016,15 @@ class TelegramBotService:
 
         elif data.startswith("med_del:"):
             name = data.split(":", 1)[1]
-            db_service.delete_custom_media(name)
+            safe_name = re.sub(r"[^a-zA-Z0-9_-]", "", name)
+            fpath = db_service.delete_custom_media(name)
+            for target_p in (fpath, os.path.join(settings.STICKERS_DIR, f"{safe_name}_thumb.png")):
+                if target_p and os.path.exists(target_p):
+                    try:
+                        os.remove(target_p)
+                    except OSError:
+                        pass
+            memory_guard.recalculate_disk_usage()
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "🗑 Видалено з колекції!"})
             await self._api("editMessageText", {
                 "chat_id": chat_id,
@@ -1020,8 +1037,6 @@ class TelegramBotService:
         elif data == "med_restore_pendulum":
             db_service.set_active_saver("")
             state_service.enqueue_raw({"clear_saver": True})
-            from app.core.events import realtime_hub
-            await realtime_hub.push_to_box({"clear_saver": True})
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "🕰 Повернуто маятник!"})
             await self._api("editMessageText", {
                 "chat_id": chat_id,
@@ -1052,11 +1067,6 @@ class TelegramBotService:
             new_cl = 1 if cur_cl == 0 else 0
             db_service.set_setting("climate_bg_style", str(new_cl))
             state_service.enqueue_raw({"cl_bg": new_cl})
-            try:
-                from app.core.events import realtime_hub
-                await realtime_hub.push_to_box({"cl_bg": new_cl})
-            except Exception:
-                pass
             ans_text = "🎨 Стиль циферблата: Жива аура" if new_cl == 1 else "🌑 Стиль циферблата: Глибокий графіт"
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": ans_text})
             await self._api("editMessageReplyMarkup", {
@@ -1067,11 +1077,6 @@ class TelegramBotService:
 
         elif data == "clock:show":
             state_service.enqueue_raw({"set_screen": 0})
-            try:
-                from app.core.events import realtime_hub
-                await realtime_hub.push_to_box({"set_screen": 0})
-            except Exception:
-                pass
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "⏰ Головний циферблат увімкнено!"})
 
         elif data == "med_stop":
@@ -1158,11 +1163,6 @@ class TelegramBotService:
                 new_cl = 1 if cur_cl == 0 else 0
                 db_service.set_setting("climate_bg_style", str(new_cl))
                 state_service.enqueue_raw({"cl_bg": new_cl})
-                try:
-                    from app.core.events import realtime_hub
-                    await realtime_hub.push_to_box({"cl_bg": new_cl})
-                except Exception:
-                    pass
                 ans_text = "🎨 Стиль циферблата: Жива аура" if new_cl == 1 else "🌑 Стиль циферблата: Глибокий графіт"
                 await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": ans_text})
             else:
@@ -1255,8 +1255,6 @@ class TelegramBotService:
                 db_service.set_setting("climate_h_off", str(ho_val))
                 db_service.set_setting("climate_p_off", str(po_val))
                 state_service.enqueue_raw(cal_cmd)
-                from app.core.events import realtime_hub
-                await realtime_hub.push_to_box(cal_cmd)
                 await self._api("sendMessage", {
                     "chat_id": chat_id,
                     "text": f"✅ Застосовано зміщення: T={to_val:+.1f}°C, H={ho_val:+.0f}%, P={po_val:+.0f} мм",
@@ -1504,6 +1502,9 @@ class TelegramBotService:
             })
 
         elif data == "admin:view_calendar":
+            if not is_real_admin:
+                await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "⛔ Лише для адміністратора"})
+                return
             cal_t, cal_k = await self._calendar_view(settings.PUBLIC_SERVER_URL, is_viewer=True)
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id})
             await self._api("editMessageText", {
@@ -1592,7 +1593,12 @@ class TelegramBotService:
                     "parse_mode": "HTML",
                 })
             elif act == "factory":
-                maintenance_service.purge_sandbox_data()
+                if not is_real_admin:
+                    await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "⛔ Лише для адміністратора"})
+                    return
+                spotify_service.disconnect()
+                google_calendar_service.disconnect()
+                db_service.purge_sandbox_test_data()
                 await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Заводське скидання виконано"})
                 await self._api("editMessageText", {
                     "chat_id": chat_id,
@@ -1602,6 +1608,9 @@ class TelegramBotService:
                 })
 
         elif data == "admin:health":
+            if not is_real_admin:
+                await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "⛔ Лише для адміністратора"})
+                return
             rep = maintenance_service.get_health_report()
             box = rep["box"]
             srv = rep["server"]["resources"]
@@ -1625,8 +1634,11 @@ class TelegramBotService:
             })
 
         elif data == "admin:update":
+            if not is_admin:
+                await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "⛔ Лише для адміністратора"})
+                return
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Перевірка оновлень..."})
-            st = server_updater.check_for_updates()
+            st = await server_updater.check_for_updates_async()
             if not st.get("update_available"):
                 await self._api("editMessageText", {
                     "chat_id": chat_id,
@@ -1652,6 +1664,9 @@ class TelegramBotService:
                     })
 
         elif data == "admin:backup":
+            if not is_real_admin:
+                await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "⛔ Лише для адміністратора"})
+                return
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Створюю бекап..."})
             ok = await maintenance_service.send_weekly_backup_to_admin()
             ans_t = "✅ Резервну копію успішно відправлено адміністратору!" if ok else "❌ Помилка створення бекапу."
@@ -1663,6 +1678,9 @@ class TelegramBotService:
             })
 
         elif data == "admin:toggle_view":
+            if not is_real_admin:
+                await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "⛔ Лише для адміністратора"})
+                return
             self.admin_preview_girl = not self.admin_preview_girl
             ans = "🎭 Увімкнено вигляд власниці" if self.admin_preview_girl else "👑 Повернуто вигляд адміністратора"
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": ans, "show_alert": True})
@@ -1676,11 +1694,15 @@ class TelegramBotService:
             })
 
         elif data == "admin:sandbox_reset":
+            if not is_admin:
+                await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "⛔ Лише для адміністратора"})
+                return
             spotify_service.disconnect()
             google_calendar_service.disconnect()
             purged = db_service.purge_sandbox_test_data()
-            target_user = str(settings.TG_GIRL_ID or "1294097414")
-            state_service.save_auth_ids(girl_id=target_user)
+            target_user = str(settings.TG_GIRL_ID or "")
+            if target_user:
+                state_service.save_auth_ids(girl_id=target_user)
             db_service.log_event("admin", "sandbox", "reset_sandbox", {"purged": purged, "target_user": target_user})
             rep_msg = (
                 "🎁 <b>ПЕРЕДПОДАРУНКОВЕ СКИДАННЯ ВИКОНАНО!</b>\n"
@@ -1757,69 +1779,52 @@ class TelegramBotService:
         sender = (msg.get("from") or {}).get("first_name", "Telegram")
         text = (msg.get("text") or msg.get("caption") or "").strip()
 
-        # Автоматичне розпізнавання ролей без перехоплення звичайних повідомлень
-        if chat_id == "1294097414" and state_service.girl_id != "1294097414":
-            state_service.save_auth_ids(girl_id="1294097414")
-        if chat_id == "1334785533" and not state_service.girl_id:
-            state_service.save_auth_ids(girl_id="1334785533")
-        if chat_id == "1047202957" and not state_service.admin_id:
-            state_service.save_auth_ids(admin_id="1047202957")
+        allowed_admins, allowed_girls = self._get_auth_sets()
 
-        owner_id = db_service.get_owner_chat_id()
-        ALLOWED_ADMINS = {state_service.admin_id, "1047202957"}
-        ALLOWED_GIRLS = {state_service.girl_id, "1294097414", "1334785533"}
-        if owner_id:
-            ALLOWED_GIRLS.add(str(owner_id))
-
-        # Авторизація через Deep-Link та Онбординг прив'язки
+        # Авторизація через криптографічний Deep-Link прив'язки (/start c_<claim_secret>)
         if text.startswith("/start"):
             args = text.split(maxsplit=1)
-            token = args[1] if len(args) > 1 else ""
+            token = args[1].strip() if len(args) > 1 else ""
             if token.startswith("c_"):
                 claim_secret = token[2:].strip()
-                setup_service.record_claim(claim_secret, chat_id)
+                claimed_ok = setup_service.record_claim(claim_secret, chat_id)
+                if not claimed_ok:
+                    await self._api("sendMessage", {
+                        "chat_id": chat_id,
+                        "text": "⛔ Невірний або вже використаний код прив'язки. Відскануйте актуальний QR-код з екрана шкатулки.",
+                    })
+                    return
                 state_service.save_auth_ids(girl_id=chat_id)
                 db_service.log_event("user", "auth", "claim_device_deeplink", {"chat_id": chat_id, "prefix": claim_secret[:4]})
                 await self._render_onboarding_mood_step(chat_id)
                 return
-            elif token.startswith("box_link_") or token.startswith("link_") or chat_id == "1294097414":
-                state_service.save_auth_ids(girl_id=chat_id)
-                db_service.log_event("user", "auth", "bind_girl_deeplink", {"chat_id": chat_id, "token": token})
 
-        # Авторизація команд ролей
+        # Авторизація адміністратора (лише якщо admin_id ще не задано в .env/БД або користувач вже в ALLOWED_ADMIN_IDS)
         if text.lower() == "/iam_admin":
-            if not state_service.admin_id or chat_id in ALLOWED_ADMINS:
+            if not allowed_admins or chat_id in allowed_admins:
                 state_service.save_auth_ids(admin_id=chat_id)
-                await self._api("sendMessage", {"chat_id": chat_id, "text": "👑 Акаунт адміністратора підтверджено.", "reply_markup": ADMIN_KB})
+                await self._api("sendMessage", {"chat_id": chat_id, "text": "👑 Акаунт адміністратора підтверджено.", "reply_markup": self._admin_kb()})
             else:
                 await self._api("sendMessage", {"chat_id": chat_id, "text": "⛔ Адміністратор вже зареєстрований."})
             return
 
-        if text.lower() in ("/iam_nastia", "/iam_girl", "/iam_owner"):
-            state_service.save_auth_ids(girl_id=chat_id)
-            db_service.set_owner_chat_id(chat_id)
-            db_service.log_event("user", "auth", "bind_owner", {"chat_id": chat_id})
-            await self._api("sendMessage", {
-                "chat_id": chat_id,
-                "text": "✨ Вітаю! Пульт керування твоїм MagicBox активовано.",
-                "reply_markup": GIRL_KB,
-            })
-            return
+        is_admin = (chat_id in allowed_admins)
+        is_girl = (chat_id in allowed_girls)
 
-        is_admin = (chat_id in ALLOWED_ADMINS)
-        is_girl = (chat_id in ALLOWED_GIRLS)
-
-        # Адміністративне керування передподарунковим скиданням та ID Насті
+        # Адміністративне керування передподарунковим скиданням та ID власниці
         if is_admin:
             if text.startswith("/set_girl"):
                 parts = text.split()
-                new_id = parts[1] if len(parts) > 1 else "1294097414"
+                new_id = parts[1].strip() if len(parts) > 1 else (settings.TG_GIRL_ID or "")
+                if not new_id:
+                    await self._api("sendMessage", {"chat_id": chat_id, "text": "Формат: <code>/set_girl &lt;TELEGRAM_ID&gt;</code>", "parse_mode": "HTML"})
+                    return
                 state_service.save_auth_ids(girl_id=new_id)
                 await self._api("sendMessage", {
                     "chat_id": chat_id,
                     "text": f"👑 TG ID власниці встановлено: <code>{new_id}</code>",
                     "parse_mode": "HTML",
-                    "reply_markup": ADMIN_KB,
+                    "reply_markup": self._admin_kb(),
                 })
                 return
 
@@ -1827,8 +1832,9 @@ class TelegramBotService:
                 spotify_service.disconnect()
                 google_calendar_service.disconnect()
                 purged = db_service.purge_sandbox_test_data()
-                target_user = str(settings.TG_GIRL_ID or "1294097414")
-                state_service.save_auth_ids(girl_id=target_user)
+                target_user = str(settings.TG_GIRL_ID or "")
+                if target_user:
+                    state_service.save_auth_ids(girl_id=target_user)
                 db_service.log_event("admin", "sandbox", "reset_sandbox", {"purged": purged, "target_user": target_user})
                 rep_msg = (
                     "🎁 <b>ПЕРЕДПОДАРУНКОВЕ СКИДАННЯ ВИКОНАНО!</b>\n"
@@ -1838,13 +1844,13 @@ class TelegramBotService:
                     f"клімат ({purged.get('climate_history', 0)}), "
                     f"блекаути ({purged.get('power_outages', 0)})\n"
                     "• Збережено: кастомні .mbx гіфки, звуки та налаштування AI\n"
-                    f"• TG ID користувача закріплено: <b>{target_user}</b>"
+                    f"• TG ID користувача: <b>{target_user or 'очікує QR привʼязки'}</b>"
                 )
                 await self._api("sendMessage", {
                     "chat_id": chat_id,
                     "text": rep_msg,
                     "parse_mode": "HTML",
-                    "reply_markup": ADMIN_KB,
+                    "reply_markup": self._admin_kb(),
                 })
                 return
 
@@ -1854,13 +1860,13 @@ class TelegramBotService:
                     "text": "🔍 <b>Перевірка оновлень на GitHub...</b>",
                     "parse_mode": "HTML",
                 })
-                st = server_updater.check_for_updates()
+                st = await server_updater.check_for_updates_async()
                 if not st.get("update_available"):
                     await self._api("sendMessage", {
                         "chat_id": chat_id,
                         "text": f"✅ <b>Сервер вже має найновішу версію!</b>\n• Поточний коміт: <code>{st.get('current_commit')}</code>\n• Опис: <i>{st.get('current_message')}</i>",
                         "parse_mode": "HTML",
-                        "reply_markup": ADMIN_KB,
+                        "reply_markup": self._admin_kb(),
                     })
                     return
                 await self._api("sendMessage", {
@@ -1878,9 +1884,64 @@ class TelegramBotService:
                     await self._api("sendMessage", {
                         "chat_id": chat_id,
                         "text": f"❌ Помилка оновлення: {res.get('error')}",
-                        "reply_markup": ADMIN_KB,
+                        "reply_markup": self._admin_kb(),
                     })
                 return
+
+            # Прийом .bin прошивки ESP32-S3 напряму в чаті Telegram (тільки для адміністратора)
+            if "document" in msg and str(msg["document"].get("file_name", "")).lower().endswith(".bin"):
+                doc = msg["document"]
+                file_name = str(doc.get("file_name", "firmware.bin"))
+                file_size = int(doc.get("file_size", 0) or 0)
+                if file_size > settings.MAX_FW_SIZE:
+                    max_mb = settings.MAX_FW_SIZE / (1024 * 1024)
+                    await self._api("sendMessage", {
+                        "chat_id": chat_id,
+                        "text": f"❌ Файл <code>{file_name}</code> перевищує ліміт OTA-розділу ({max_mb:.1f} МБ).",
+                        "parse_mode": "HTML",
+                    })
+                    return
+                file_id = doc.get("file_id")
+                if file_id:
+                    await self._api("sendMessage", {
+                        "chat_id": chat_id,
+                        "text": f"⏳ Завантажую та перевіряю прошивку <code>{file_name}</code>...",
+                        "parse_mode": "HTML",
+                    })
+                    raw_bin = await self._download_tg_file(file_id)
+                    if not raw_bin:
+                        await self._api("sendMessage", {"chat_id": chat_id, "text": "❌ Не вдалося завантажити файл із Telegram."})
+                        return
+                    try:
+                        meta = ota_service.save_binary_bytes(raw_bin, settings.PUBLIC_SERVER_URL)
+                        kb_size = meta["size"] / 1024.0
+                        sha_short = meta["sha256"][:12]
+                        if meta["box_online"]:
+                            st_line = "⚡ Шкатулка онлайн — оновлення вже відправлено на плату!"
+                        elif meta["replaced_previous"]:
+                            st_line = "📦 Шкатулка офлайн — попередню прошивку в черзі <b>замінено</b> на цю останню."
+                        else:
+                            st_line = "📦 Шкатулка офлайн — прошивку поставлено в чергу (заллється одразу при увімкненні)."
+                        await self._api("sendMessage", {
+                            "chat_id": chat_id,
+                            "text": (
+                                f"🚀 <b>OTA ПРОШИВКА ГОТОВА</b>\n"
+                                f"━━━━━━━━━━━━━━━━━━\n"
+                                f"• Файл: <code>{file_name}</code> ({kb_size:.1f} КБ)\n"
+                                f"• SHA-256: <code>{sha_short}...</code>\n"
+                                f"{st_line}"
+                            ),
+                            "parse_mode": "HTML",
+                            "reply_markup": self._admin_kb(),
+                        })
+                    except Exception as ota_err:
+                        detail = getattr(ota_err, "detail", str(ota_err))
+                        await self._api("sendMessage", {
+                            "chat_id": chat_id,
+                            "text": f"❌ Помилка валідації прошивки: {detail}",
+                            "reply_markup": self._admin_kb(),
+                        })
+                    return
 
         if not is_admin and not is_girl:
             await self._api("sendMessage", {"chat_id": chat_id, "text": "⛔ Доступ обмежено. Приватна система SmartLamp."})
@@ -1899,7 +1960,7 @@ class TelegramBotService:
             })
             return
 
-        active_kb = ADMIN_KB if is_admin else GIRL_KB
+        active_kb = self._admin_kb() if is_admin else self._girl_kb()
         online_note = "" if state_service.is_online() else "\n🌙 (Лампа офлайн — команду збережено, спрацює при появі живлення)"
 
         # 0. Прийом відеоповідомлень (Video Note / «Кружечки» Telegram)
@@ -1910,12 +1971,19 @@ class TelegramBotService:
                 raw_bytes = await self._download_tg_file(file_id)
                 if raw_bytes:
                     save_tag = text or f"circle_{int(time.time())}"
-                    meta = await media_service.process_video_note_and_enqueue(raw_bytes, settings.PUBLIC_SERVER_URL, save_name=save_tag)
-                    await self._api("sendMessage", {
-                        "chat_id": chat_id,
-                        "text": f"🎥 Відео-кружечок «{meta['name']}» запущено на круглому екрані лампи!{online_note}",
-                        "reply_markup": self._media_control_inline_kb(meta["name"]),
-                    })
+                    try:
+                        meta = await media_service.process_video_note_and_enqueue(raw_bytes, settings.PUBLIC_SERVER_URL, save_name=save_tag)
+                        await self._api("sendMessage", {
+                            "chat_id": chat_id,
+                            "text": f"🎥 Відео-кружечок «{meta['name']}» запущено на круглому екрані лампи!{online_note}",
+                            "reply_markup": self._media_control_inline_kb(meta["name"]),
+                        })
+                    except Exception as err:
+                        logger.error("Error processing video_note: %s", err)
+                        await self._api("sendMessage", {
+                            "chat_id": chat_id,
+                            "text": f"⚠️ Не вдалося обробити відео-кружечок: {err}",
+                        })
                     return
 
         # 1. Прийом GIF-анімацій
@@ -1976,12 +2044,19 @@ class TelegramBotService:
             raw_bytes = await self._download_tg_file(best_photo["file_id"])
             if raw_bytes:
                 save_tag = text or f"pic_{int(time.time())}"
-                meta = await media_service.process_and_enqueue(raw_bytes, settings.PUBLIC_SERVER_URL, save_name=save_tag)
-                await self._api("sendMessage", {
-                    "chat_id": chat_id,
-                    "text": f"🖼 Зображення виведено на дисплей лампи!{online_note}",
-                    "reply_markup": self._media_control_inline_kb(meta["name"]),
-                })
+                try:
+                    meta = await media_service.process_and_enqueue(raw_bytes, settings.PUBLIC_SERVER_URL, save_name=save_tag)
+                    await self._api("sendMessage", {
+                        "chat_id": chat_id,
+                        "text": f"🖼 Зображення виведено на дисплей лампи!{online_note}",
+                        "reply_markup": self._media_control_inline_kb(meta["name"]),
+                    })
+                except Exception as err:
+                    logger.error("Error processing photo: %s", err)
+                    await self._api("sendMessage", {
+                        "chat_id": chat_id,
+                        "text": f"⚠️ Не вдалося обробити фото: {err}",
+                    })
                 return
 
         # 3. Прийом голосових повідомлень (Voice)
@@ -1997,7 +2072,7 @@ class TelegramBotService:
                 await self._api("sendMessage", {
                     "chat_id": chat_id,
                     "text": "🎙 Голосове повідомлення передано Ярославу в Telegram.",
-                    "reply_markup": GIRL_KB,
+                    "reply_markup": self._girl_kb(),
                 })
                 return
             else:
@@ -2097,12 +2172,12 @@ class TelegramBotService:
             return
 
         if text.startswith("/toggle_view") or text == "🎭 Перемкнути режим":
-            if chat_id not in ALLOWED_ADMINS:
+            if chat_id not in allowed_admins:
                 await self._api("sendMessage", {"chat_id": chat_id, "text": "⛔ Лише для адміністратора."})
                 return
             self.admin_preview_girl = not self.admin_preview_girl
             role_text = "Власниця" if self.admin_preview_girl else "Адміністратор"
-            active_kb = GIRL_KB if self.admin_preview_girl else ADMIN_KB
+            active_kb = self._girl_kb() if self.admin_preview_girl else self._admin_kb()
             await self._api("sendMessage", {
                 "chat_id": chat_id,
                 "text": f"🎭 <b>Режим інтерфейсу перемкнуто на:</b> {role_text}",
@@ -2119,6 +2194,9 @@ class TelegramBotService:
             return
 
         if text.startswith("/set_spotify"):
+            if not is_admin:
+                await self._api("sendMessage", {"chat_id": chat_id, "text": "⛔ Команда доступна лише адміністратору."})
+                return
             parts = text.split()
             if len(parts) >= 3:
                 cid, csec = parts[1].strip(), parts[2].strip()
@@ -2140,6 +2218,9 @@ class TelegramBotService:
             return
 
         if text.startswith("/set_google"):
+            if not is_admin:
+                await self._api("sendMessage", {"chat_id": chat_id, "text": "⛔ Команда доступна лише адміністратору."})
+                return
             parts = text.split()
             if len(parts) >= 3:
                 cid, csec = parts[1].strip(), parts[2].strip()
@@ -2165,8 +2246,15 @@ class TelegramBotService:
             m = re.search(r'https?://[^\s]+', raw_url)
             if m:
                 target_url = m.group(0).strip()
-                google_calendar_service.save_ical_url(target_url)
-                events = await google_calendar_service.get_upcoming_events(days=7)
+                try:
+                    google_calendar_service.save_ical_url(target_url)
+                except ValueError as err:
+                    await self._api("sendMessage", {
+                        "chat_id": chat_id,
+                        "text": f"❌ Неприпустиме iCal-посилання: {err}",
+                    })
+                    return
+                events = await google_calendar_service.get_upcoming_events(max_results=15)
                 count = len(events)
                 await self._api("sendMessage", {
                     "chat_id": chat_id,
@@ -2222,7 +2310,7 @@ class TelegramBotService:
 
         if text.startswith("/reset"):
             owner_id = db_service.get_owner_chat_id()
-            if str(chat_id) != str(owner_id) and chat_id not in ALLOWED_ADMINS:
+            if str(chat_id) != str(owner_id) and chat_id not in allowed_admins:
                 await self._api("sendMessage", {"chat_id": chat_id, "text": "⛔ Команда доступна лише для власниці або адміністратора."})
                 return
 
@@ -2259,8 +2347,6 @@ class TelegramBotService:
                         cmd["p_off"] = float(parts[3])
                         db_service.set_setting("climate_p_off", str(parts[3]))
                     state_service.enqueue_raw(cmd)
-                    from app.core.events import realtime_hub
-                    await realtime_hub.push_to_box(cmd)
                     resp_msg = (
                         "✅ <b>Калібрування клімату застосовано:</b>\n"
                         f"• Температура: {cmd.get('t_off', 0.0):+.1f}°C\n"
@@ -2426,7 +2512,7 @@ class TelegramBotService:
                 f"🎵 Spotify: {'Підключено ✅' if rep['integrations']['spotify_linked'] else 'Не підключено ❌'}\n"
                 f"📅 Google Календар: {'Підключено ✅' if rep['integrations']['google_calendar_linked'] else 'Не підключено ❌'}"
             )
-            await self._api("sendMessage", {"chat_id": chat_id, "text": t_msg, "parse_mode": "HTML", "reply_markup": ADMIN_KB})
+            await self._api("sendMessage", {"chat_id": chat_id, "text": t_msg, "parse_mode": "HTML", "reply_markup": self._admin_kb()})
             return
 
         if (text.startswith("/backup") or "Бекап" in text) and is_admin:
@@ -2459,7 +2545,17 @@ class TelegramBotService:
             else:
                 target_dt = now_dt
 
-            h, m = map(int, t_str.split(":"))
+            try:
+                h, m = map(int, t_str.split(":"))
+                if not (0 <= h <= 23 and 0 <= m <= 59):
+                    raise ValueError("out of range")
+            except ValueError:
+                await self._api("sendMessage", {
+                    "chat_id": chat_id,
+                    "text": "❌ Некоректний формат часу. Вкажіть час від <code>00:00</code> до <code>23:59</code>, наприклад: <code>14:30 Зустріч</code>.",
+                    "parse_mode": "HTML",
+                })
+                return
             event_dt = datetime.datetime(target_dt.year, target_dt.month, target_dt.day, h, m, tzinfo=now_dt.tzinfo)
 
             await google_calendar_service.create_event(
@@ -2488,12 +2584,12 @@ class TelegramBotService:
                     "chat_id": state_service.admin_id,
                     "text": f"💬 <b>Повідомлення від власниці:</b>\n«{text}»",
                     "parse_mode": "HTML",
-                    "reply_markup": ADMIN_KB,
+                    "reply_markup": self._admin_kb(),
                 })
             await self._api("sendMessage", {
                 "chat_id": chat_id,
                 "text": f"📩 Повідомлення виведено на екран шкатулки.{online_note}",
-                "reply_markup": GIRL_KB,
+                "reply_markup": self._girl_kb(),
             })
         else:
             state_service.enqueue_raw({"sender": sender[:28], "msg": text[:110]})
@@ -2502,12 +2598,12 @@ class TelegramBotService:
                     "chat_id": state_service.girl_id,
                     "text": f"💬 <b>Повідомлення від {sender}:</b>\n«{text}»",
                     "parse_mode": "HTML",
-                    "reply_markup": GIRL_KB,
+                    "reply_markup": self._girl_kb(),
                 })
             await self._api("sendMessage", {
                 "chat_id": chat_id,
                 "text": f"📩 Повідомлення виведено на екран лампи.{online_note}",
-                "reply_markup": ADMIN_KB,
+                "reply_markup": self._admin_kb(),
             })
 
     async def polling_loop(self) -> None:
@@ -2529,7 +2625,7 @@ class TelegramBotService:
                 # Гарантоване встановлення кнопки 📱 Studio для меню
                 try:
                     base_url = state_service.resolve_public_url(settings.PUBLIC_SERVER_URL)
-                    app_url = f"{base_url.rstrip('/')}/?v=5.6.0"
+                    app_url = f"{base_url.rstrip('/')}/?v={settings.VERSION}"
                     await self._api("setChatMenuButton", {
                         "menu_button": {"type": "web_app", "text": "📱 Studio", "web_app": {"url": app_url}}
                     })
@@ -2559,10 +2655,13 @@ class TelegramBotService:
 
                     for upd in results:
                         self.last_update_id = upd["update_id"]
-                        if "callback_query" in upd:
-                            await self._handle_callback(upd["callback_query"])
-                        elif "message" in upd:
-                            await self._handle_message(upd["message"])
+                        try:
+                            if "callback_query" in upd:
+                                await self._handle_callback(upd["callback_query"])
+                            elif "message" in upd:
+                                await self._handle_message(upd["message"])
+                        except Exception as upd_err:
+                            logger.error("Error handling Telegram update %s: %s", upd.get("update_id"), upd_err)
                 else:
                     await asyncio.sleep(3.0)
         except asyncio.CancelledError:

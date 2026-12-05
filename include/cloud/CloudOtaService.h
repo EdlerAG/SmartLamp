@@ -51,7 +51,7 @@ public:
         return StandaloneOta::rollback(&err_msg);
     }
 
-    static bool flashFromUrl(AppState& state, const String& url, String& err_msg, const char* expected_sha256 = nullptr) {
+    static bool flashFromUrl(AppState& state, const String& url, String& err_msg, const char* expected_sha256 = nullptr, const char* device_key = nullptr) {
         OtaStateGuard guard(state);
         getStatePtr() = &state;
 
@@ -60,7 +60,8 @@ public:
             expected_sha256,
             onProgress,
             &err_msg,
-            false // Не перезавантажуємося одразу всередині, щоб викликати delay та ESP.restart() контрольовано
+            false, // Не перезавантажуємося одразу всередині, щоб викликати delay та ESP.restart() контрольовано
+            device_key
         );
 
         getStatePtr() = nullptr;

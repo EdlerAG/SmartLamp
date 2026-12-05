@@ -5,13 +5,16 @@
 #include <WiFi.h>
 #include <Audio.h>
 #include <driver/i2s.h>
+#include <esp_task_wdt.h>
 #include <math.h>
+#include <atomic>
 #include "ClickAudioSamples.h"
 
 class AudioService : public IService {
 private:
     AppState& state;
     Audio     audio;
+    std::atomic<bool> audio_ready{false};
     uint8_t   applied_volume = 0;
     bool      applied_muted  = false;
     bool      was_running    = false;
@@ -38,11 +41,20 @@ private:
     static constexpr size_t CHUNK_SAMPLES = 512; // 128 стерео-семплів (512 байт) на тик
 
     void startSynth(SynthType type) {
-        if (state.audio_muted || state.audio_volume == 0) {
-            cur_synth = SynthType::NONE;
+        if (!audio_ready.load() || !i2s_mutex) return;
+        bool is_dnd_blocked = state.dnd_mode && (type != SynthType::BOOT_CHORD);
+        if (state.audio_muted || state.audio_volume == 0 || is_dnd_blocked) {
+            if (xSemaphoreTake(i2s_mutex, pdMS_TO_TICKS(15)) == pdTRUE) {
+                cur_synth = SynthType::NONE;
+                xSemaphoreGive(i2s_mutex);
+            }
             return;
         }
-        if (audio.isRunning()) return;
+        if (xSemaphoreTake(i2s_mutex, pdMS_TO_TICKS(20)) != pdTRUE) return;
+        if (audio.isRunning()) {
+            xSemaphoreGive(i2s_mutex);
+            return;
+        }
         cur_synth = type;
         synth_sample_idx = 0;
         synth_phase1 = 0.0f;
@@ -62,6 +74,7 @@ private:
         if (synth_total_samples > 0) {
             synth_total_samples = (synth_total_samples + 511) & ~((size_t)511);
         }
+        if (i2s_mutex) xSemaphoreGive(i2s_mutex);
     }
 
     void tickProceduralSynth() {
@@ -187,7 +200,7 @@ private:
         }
 
         size_t bytes_written = 0;
-        i2s_write(I2S_NUM_0, pcm_buf, samples_to_gen * sizeof(int16_t) * 2, &bytes_written, portMAX_DELAY);
+        i2s_write(I2S_NUM_0, pcm_buf, samples_to_gen * sizeof(int16_t) * 2, &bytes_written, pdMS_TO_TICKS(100));
         synth_sample_idx += samples_to_gen;
         if (synth_sample_idx >= synth_total_samples) {
             cur_synth = SynthType::NONE;
@@ -218,15 +231,30 @@ private:
         return (int16_t)x;
     }
 
-    // Applies 168 Hz 1st-order HPF, linear end taper, soft limiter, and stereo duplication
-    static void renderClickSpan(const int16_t* src, size_t len, int16_t* dst, size_t dst_offset, uint32_t gain_q8, size_t fade_len) {
+    // Applies 168 Hz 1st-order HPF, Q8 spatial pitch resampling, linear end taper, soft limiter, and stereo duplication
+    static void renderClickSpan(const int16_t* src, size_t len, int16_t* dst, size_t dst_offset, uint32_t gain_q8, size_t fade_len, uint16_t pitch_q8 = 256) {
         int32_t hpf_y = 0;
         int32_t hpf_prev_x = 0;
-        for (size_t i = 0; i < len && (dst_offset + i) < 2048; i++) {
-            int32_t raw = (int16_t)pgm_read_word(&src[i]);
+        size_t out_len = (pitch_q8 == 256) ? len : ((len << 8) / pitch_q8);
+        if (dst_offset + out_len > 2048) out_len = 2048 - dst_offset;
+        uint32_t pos_q8 = 0;
+        for (size_t i = 0; i < out_len; i++) {
+            size_t idx = pos_q8 >> 8;
+            int32_t raw = 0;
+            if (idx < len) {
+                int32_t s0 = (int16_t)pgm_read_word(&src[idx]);
+                if (pitch_q8 == 256 || idx + 1 >= len) {
+                    raw = s0;
+                } else {
+                    int32_t s1 = (int16_t)pgm_read_word(&src[idx + 1]);
+                    uint32_t frac = pos_q8 & 0xFF;
+                    raw = s0 + (((s1 - s0) * (int32_t)frac) >> 8);
+                }
+            }
+            pos_q8 += pitch_q8;
             hpf_y = ((hpf_y + raw - hpf_prev_x) * 250) >> 8;
             hpf_prev_x = raw;
-            uint32_t env = (i + fade_len > len) ? ((len - i) * 256 / fade_len) : 256;
+            uint32_t env = (i + fade_len > out_len) ? ((out_len - i) * 256 / fade_len) : 256;
             int32_t scaled = (((hpf_y * (int32_t)gain_q8) >> 8) * (int32_t)env) >> 8;
             int16_t val = softLimitSample(scaled);
             dst[(dst_offset + i) * 2]     = val;
@@ -250,16 +278,20 @@ public:
         if (i2s_mutex) xSemaphoreTake(i2s_mutex, portMAX_DELAY);
         resyncDmaQueueLocked();
         if (i2s_mutex) xSemaphoreGive(i2s_mutex);
+        audio_ready.store(true);
     }
 
     volatile uint32_t click_finish_time = 0;
 
     bool isPlaying() {
-        return audio.isRunning() || (cur_synth != SynthType::NONE) || (millis() < click_finish_time) || dma_needs_resync;
+        if (!audio_ready.load()) return false;
+        bool click_active = (click_finish_time > 0) && ((int32_t)(click_finish_time - millis()) > 0);
+        return audio.isRunning() || (cur_synth != SynthType::NONE) || click_active || dma_needs_resync;
     }
 
     void playClickSample(uint8_t profile = 0, uint8_t variation = 1) {
-        if (!state.touch_beep_enabled || state.audio_volume == 0 || audio.isRunning()) {
+        if (!audio_ready.load() || !i2s_mutex) return;
+        if (!state.touch_beep_enabled || state.audio_muted || state.dnd_mode || state.audio_volume == 0 || audio.isRunning()) {
             return;
         }
 
@@ -280,38 +312,43 @@ public:
             sample_len = CLICK_SAMPLE_POP_LEN;
         }
 
-        if (i2s_mutex) xSemaphoreTake(i2s_mutex, portMAX_DELAY);
+        // Неблокуюче захоплення на Core 1 (макс. 12 мс), щоб UI ніколи не зависав
+        if (i2s_mutex && xSemaphoreTake(i2s_mutex, pdMS_TO_TICKS(12)) != pdTRUE) {
+            return;
+        }
+        if (audio.isRunning()) {
+            if (i2s_mutex) xSemaphoreGive(i2s_mutex);
+            return;
+        }
         cur_synth = SynthType::NONE;
 
         static int16_t s_click_dma_buf[2048 * 2];
         memset(s_click_dma_buf, 0, sizeof(s_click_dma_buf));
 
+        // Просторова мікро-інтонація кнопок: Left (0.94x), Top (1.00x), Right (1.07x)
+        uint16_t pitch_q8 = (variation == 0) ? 240 : ((variation == 2) ? 274 : 256);
+
         constexpr size_t PRE_ROLL = 32; // 0.72 ms lead-in before transient
         if (variation == 3) {
-            renderClickSpan(sample_data, min((size_t)420, sample_len), s_click_dma_buf, PRE_ROLL, (vol_mult * 70) / 100, 64);
-            renderClickSpan(sample_data, min((size_t)650, sample_len), s_click_dma_buf, PRE_ROLL + 1050, (vol_mult * 95) / 100, 64);
+            renderClickSpan(sample_data, min((size_t)420, sample_len), s_click_dma_buf, PRE_ROLL, (vol_mult * 70) / 100, 64, 248);
+            renderClickSpan(sample_data, min((size_t)650, sample_len), s_click_dma_buf, PRE_ROLL + 1050, (vol_mult * 95) / 100, 64, 268);
         } else {
-            renderClickSpan(sample_data, min((size_t)(2048 - PRE_ROLL), sample_len), s_click_dma_buf, PRE_ROLL, vol_mult, 32);
+            renderClickSpan(sample_data, min((size_t)(2048 - PRE_ROLL), sample_len), s_click_dma_buf, PRE_ROLL, vol_mult, 32, pitch_q8);
         }
 
-        // Pre-armed DMA burst: when background resync has primed desc[0..3], pause GDMA briefly,
-        // write 4 full descriptors non-blockingly, and restart GDMA from desc[0] for <1 ms latency.
-        uint32_t now_ms = millis();
+        // Миттєвий неблокуючий burst у GDMA (<1 мс навіть при швидких подвійних кліках!)
         size_t bytes_written = 0;
-        bool fast_ok = false;
-
-        if (!dma_needs_resync && (now_ms - last_resync_ms >= 65)) {
-            i2s_stop(I2S_NUM_0);
-            esp_err_t res = i2s_write(I2S_NUM_0, s_click_dma_buf, sizeof(s_click_dma_buf), &bytes_written, 0);
-            i2s_start(I2S_NUM_0);
-            fast_ok = (res == ESP_OK && bytes_written == sizeof(s_click_dma_buf));
+        i2s_stop(I2S_NUM_0);
+        if (dma_needs_resync) {
+            i2s_zero_dma_buffer(I2S_NUM_0);
         }
+        esp_err_t res = i2s_write(I2S_NUM_0, s_click_dma_buf, sizeof(s_click_dma_buf), &bytes_written, 0);
+        i2s_start(I2S_NUM_0);
 
-        if (!fast_ok) {
-            bytes_written = 0;
+        if (res != ESP_OK || bytes_written == 0) {
             resyncDmaQueueLocked();
-            i2s_write(I2S_NUM_0, s_click_dma_buf, sizeof(s_click_dma_buf), &bytes_written, pdMS_TO_TICKS(60));
-            click_finish_time = millis() + 195;
+            i2s_write(I2S_NUM_0, s_click_dma_buf, sizeof(s_click_dma_buf), &bytes_written, pdMS_TO_TICKS(15));
+            click_finish_time = millis() + 95;
         } else {
             click_finish_time = millis() + 48;
         }
@@ -335,9 +372,13 @@ public:
     }
 
     void update() override {
+        if (!audio_ready.load() || !i2s_mutex) return;
         if (state.ota_in_progress) {
-            if (audio.isRunning()) audio.stopSong();
-            cur_synth = SynthType::NONE;
+            if (xSemaphoreTake(i2s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+                if (audio.isRunning()) audio.stopSong();
+                cur_synth = SynthType::NONE;
+                xSemaphoreGive(i2s_mutex);
+            }
             state.audio_playing = false;
             return;
         }
@@ -346,58 +387,64 @@ public:
         if (applied_muted != mute_state || applied_volume != state.audio_volume) {
             applied_muted  = mute_state;
             applied_volume = constrain(state.audio_volume, (uint8_t)0, (uint8_t)21);
-            audio.setVolume(applied_muted ? 0 : applied_volume);
-            if (applied_muted && audio.isRunning()) {
-                audio.stopSong();
+            if (xSemaphoreTake(i2s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+                audio.setVolume(applied_muted ? 0 : applied_volume);
+                if (applied_muted && audio.isRunning()) {
+                    audio.stopSong();
+                }
+                xSemaphoreGive(i2s_mutex);
             }
         }
 
-        if (state.trig_boot_chord) {
-            state.trig_boot_chord = false;
+        if (state.trig_boot_chord.exchange(false)) {
             playBootChord();
         }
-        if (state.trig_notify_bell) {
-            state.trig_notify_bell = false;
+        if (state.trig_notify_bell.exchange(false)) {
             playNotificationBell();
         }
-        if (state.trig_reaction_synth > 0) {
-            uint8_t r = state.trig_reaction_synth;
-            state.trig_reaction_synth = 0;
-            playReactionSynth(r);
+        uint8_t r_synth = state.trig_reaction_synth.exchange(0);
+        if (r_synth > 0) {
+            playReactionSynth(r_synth);
         }
 
-        char url_buf[160];
+        char url_buf[256];
         if (state.popPendingAudioUrl(url_buf, sizeof(url_buf))) {
-            if (state.wifi_connected && !applied_muted) {
+            if (state.wifi_connected && !applied_muted && !state.dnd_mode) {
                 WiFi.setSleep(false);
                 state.registerNetActivity();
-                cur_synth = SynthType::NONE;
-                audio.stopSong();
-                audio.connecttohost(url_buf);
+                esp_task_wdt_reset();
+                if (xSemaphoreTake(i2s_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+                    cur_synth = SynthType::NONE;
+                    audio.stopSong();
+                    audio.connecttohost(url_buf);
+                    xSemaphoreGive(i2s_mutex);
+                }
+                esp_task_wdt_reset();
             }
         }
 
-        bool running = audio.isRunning();
-        if (running) {
-            state.audio_playing = true;
-            state.registerNetActivity();
-            audio.loop();
-            was_running = true;
-        } else {
-            if (i2s_mutex) xSemaphoreTake(i2s_mutex, portMAX_DELAY);
-            if (was_running) {
-                was_running = false;
-                // Після завершення стріму повертаємо 44100 Гц та синхронізуємо чергу DMA для UI-кліків
-                resyncDmaQueueLocked();
+        if (xSemaphoreTake(i2s_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+            bool running = audio.isRunning();
+            if (running) {
+                state.audio_playing = true;
+                state.registerNetActivity();
+                audio.loop();
+                was_running = true;
+            } else {
+                if (was_running) {
+                    was_running = false;
+                    // Після завершення стріму повертаємо 44100 Гц та синхронізуємо чергу DMA для UI-кліків
+                    resyncDmaQueueLocked();
+                }
+                if (cur_synth != SynthType::NONE) {
+                    tickProceduralSynth();
+                } else if (dma_needs_resync && (int32_t)(millis() - click_finish_time) >= 0) {
+                    // Фонова ресинхронізація DMA після повного завершення кліка (гарантує desc[0..3] на вході tx->queue)
+                    resyncDmaQueueLocked();
+                }
+                state.audio_playing = (cur_synth != SynthType::NONE);
             }
-            if (cur_synth != SynthType::NONE) {
-                tickProceduralSynth();
-            } else if (dma_needs_resync && (int32_t)(millis() - click_finish_time) >= 0) {
-                // Фонова ресинхронізація DMA після повного завершення кліка (гарантує desc[0..3] на вході tx->queue)
-                resyncDmaQueueLocked();
-            }
-            state.audio_playing = (cur_synth != SynthType::NONE);
-            if (i2s_mutex) xSemaphoreGive(i2s_mutex);
+            xSemaphoreGive(i2s_mutex);
         }
     }
 };

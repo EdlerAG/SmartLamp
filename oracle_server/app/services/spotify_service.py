@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.core.logger import logger
 from app.core.http_client import http_pool
 from app.core.memory_guard import memory_guard
+from app.core.security import generate_oauth_state
 from app.services.database_service import db_service
 from app.services.state_service import state_service
 
@@ -96,6 +97,9 @@ class SpotifyService:
         "_hub_active",
         "_action_lock_until",
         "_rate_limited_until",
+        "_last_pushed_lyric",
+        "_vinyl_gen_lock",
+        "_last_vinyl_error",
     )
 
     SCOPES = "user-read-currently-playing user-read-playback-state user-modify-playback-state"
@@ -114,11 +118,37 @@ class SpotifyService:
         db_service.set_setting("spotify_client_secret", client_secret.strip())
         db_service.log_event("system", "spotify", "save_credentials", {"client_id": client_id[:6]})
 
+    @staticmethod
+    def _persisted_vinyl_path() -> str:
+        return os.path.join(settings.STORAGE_DIR, "spotify_vinyl_last.rgb565")
+
+    @classmethod
+    def _write_vinyl_atomic(cls, vinyl_bytes: bytes) -> None:
+        import threading
+        os.makedirs(os.path.dirname(settings.SPOTIFY_VINYL_PATH), exist_ok=True)
+        suffix = f".{os.getpid()}.{threading.get_ident()}.tmp"
+        tmp_path = settings.SPOTIFY_VINYL_PATH + suffix
+        with open(tmp_path, "wb") as f:
+            f.write(vinyl_bytes)
+        os.replace(tmp_path, settings.SPOTIFY_VINYL_PATH)
+        # Зберігаємо 39 КБ копію на постійний диск для миттєвої обкладинки після рестарту VPS
+        try:
+            disk_dst = cls._persisted_vinyl_path()
+            os.makedirs(os.path.dirname(disk_dst), exist_ok=True)
+            disk_tmp = disk_dst + suffix
+            with open(disk_tmp, "wb") as df:
+                df.write(vinyl_bytes)
+            os.replace(disk_tmp, disk_dst)
+        except OSError:
+            pass
+
     def __init__(self) -> None:
         self._access_token: Optional[str] = None
         self._token_expires_at: float = 0.0
         self._last_poll_time: float = 0.0
         self._last_track_id: str = ""
+        self._vinyl_gen_lock: Optional[asyncio.Lock] = None
+        self._last_vinyl_error: str = ""
         self._cached_state: Dict[str, Any] = {
             "playing": False,
             "title": "",
@@ -143,6 +173,7 @@ class SpotifyService:
         self._hub_active: bool = False
         self._action_lock_until: float = 0.0
         self._rate_limited_until: float = 0.0
+        self._last_pushed_lyric: str = ""
 
         # Відновлення останнього треку для миттєвого Spotify Standby Deck
         try:
@@ -163,8 +194,116 @@ class SpotifyService:
                     self._last_ambi2_rgb = saved_st.get("ambi2_rgb", [38, 34, 32])
                     self._last_ambi3_rgb = saved_st.get("ambi3_rgb", [78, 66, 54])
                     self._last_is_mono = saved_st.get("is_mono", False)
+            # Відновлюємо останній вініл із диска в RAM-диск (/dev/shm), щоб обкладинка була готова з 0-ї секунди
+            disk_vinyl = self._persisted_vinyl_path()
+            if not os.path.exists(settings.SPOTIFY_VINYL_PATH) and os.path.isfile(disk_vinyl):
+                with open(disk_vinyl, "rb") as vf:
+                    raw_v = vf.read()
+                if len(raw_v) in (36992, 39040):
+                    self._write_vinyl_atomic(raw_v)
         except Exception as rest_err:
             logger.debug("Spotify Standby state restore error: %s", rest_err)
+
+    @property
+    def last_vinyl_error(self) -> str:
+        return self._last_vinyl_error
+
+    async def _download_cover_image(self, urls: List[str]) -> Optional[bytes]:
+        """Надійне завантаження обкладинки Spotify із таймаутом 8с, follow_redirects, фолбеком URL та діагностикою."""
+        import httpx
+        seen: set[str] = set()
+        candidates = [u.strip() for u in urls if u and isinstance(u, str) and u.strip() and not (u.strip() in seen or seen.add(u.strip()))]
+        if not candidates:
+            self._last_vinyl_error = "no_cover_url"
+            return None
+
+        last_err = "unknown"
+        for url in candidates:
+            try:
+                resp = await http_pool.get().get(url, timeout=8.0, follow_redirects=True)
+                if resp.status_code == 200 and resp.content:
+                    self._last_vinyl_error = ""
+                    return resp.content
+                last_err = f"http_{resp.status_code}"
+                logger.warning("Spotify cover download returned HTTP %s for %s", resp.status_code, url[:80])
+            except Exception as err:
+                last_err = f"{type(err).__name__}: {err}"
+                logger.warning("Spotify cover download failed via pool (%s): %s", url[:80], last_err)
+
+        # Резервна спроба окремим клієнтом (на випадок PoolTimeout або stale keepalive)
+        try:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, headers={"User-Agent": "SmartLamp-Cloud/8.0"}) as fallback_client:
+                resp = await fallback_client.get(candidates[0])
+                if resp.status_code == 200 and resp.content:
+                    self._last_vinyl_error = ""
+                    return resp.content
+                last_err = f"fallback_http_{resp.status_code}"
+        except Exception as fb_err:
+            last_err = f"fallback_{type(fb_err).__name__}: {fb_err}"
+            logger.warning("Spotify cover fallback download failed: %s", last_err)
+
+        self._last_vinyl_error = last_err[:120]
+        return None
+
+    async def ensure_vinyl_ready(self) -> Optional[bytes]:
+        """Гарантує наявність файлу обкладинки вінілу в RAM: читає з RAM/диска або генерує на льоту з cover_url."""
+        def _read_if_exists(p: str) -> Optional[bytes]:
+            if os.path.isfile(p):
+                with open(p, "rb") as f:
+                    data = f.read()
+                if len(data) in (36992, 39040):
+                    return data
+            return None
+
+        existing = await asyncio.to_thread(_read_if_exists, settings.SPOTIFY_VINYL_PATH)
+        if existing:
+            return existing
+
+        if self._vinyl_gen_lock is None:
+            self._vinyl_gen_lock = asyncio.Lock()
+
+        async with self._vinyl_gen_lock:
+            existing = await asyncio.to_thread(_read_if_exists, settings.SPOTIFY_VINYL_PATH)
+            if existing:
+                return existing
+
+            disk_cached = await asyncio.to_thread(_read_if_exists, self._persisted_vinyl_path())
+            if disk_cached:
+                await asyncio.to_thread(self._write_vinyl_atomic, disk_cached)
+                return disk_cached
+
+            art_url = str(self._cached_state.get("cover_url") or "").strip()
+            track_id = str(self._cached_state.get("track_id") or "").strip()
+            if not art_url:
+                self._last_vinyl_error = "no_cover_url"
+                return None
+
+            try:
+                art_bytes = await self._download_cover_image([art_url])
+                if not art_bytes:
+                    return None
+                bpm = int(self._cached_state.get("bpm", 120) or 120)
+                energy = int(self._cached_state.get("energy", 65) or 65)
+                vinyl_bytes, ambi, ambi2, ambi3, is_mono = await asyncio.to_thread(
+                    self._create_vinyl_art_bytes, art_bytes, bpm, energy
+                )
+                self._last_ambi_rgb = ambi
+                self._last_ambi2_rgb = ambi2
+                self._last_ambi3_rgb = ambi3
+                self._last_is_mono = is_mono
+                self._cached_state["ambi_rgb"] = ambi
+                self._cached_state["ambi2_rgb"] = ambi2
+                self._cached_state["ambi3_rgb"] = ambi3
+                self._cached_state["is_mono"] = is_mono
+                if track_id:
+                    self._vinyl_cache[f"{track_id}_v69"] = (vinyl_bytes, ambi, ambi2, ambi3, is_mono)
+                await asyncio.to_thread(self._write_vinyl_atomic, vinyl_bytes)
+                self._last_vinyl_error = ""
+                return vinyl_bytes
+            except Exception as err:
+                self._last_vinyl_error = f"render_{type(err).__name__}: {err}"[:120]
+                logger.warning("ensure_vinyl_ready generation error: %s", err)
+                return None
 
     def _get_redirect_uri(self, base_url: str = "") -> str:
         if settings.SPOTIFY_REDIRECT_URI:
@@ -181,6 +320,7 @@ class SpotifyService:
             "response_type": "code",
             "redirect_uri": self._get_redirect_uri(base_url),
             "scope": self.SCOPES,
+            "state": generate_oauth_state("spotify"),
             "show_dialog": "true",
         }
         return f"https://accounts.spotify.com/authorize?{urllib.parse.urlencode(params)}"
@@ -333,8 +473,10 @@ class SpotifyService:
                         if art_url:
                             art_resp = await client.get(art_url, timeout=5.0)
                             if art_resp.status_code == 200:
-                                v_bytes, a1, a2, a3, mono = self._create_vinyl_art_bytes(art_resp.content, 120, 65)
-                                if len(self._vinyl_cache) > 30:
+                                v_bytes, a1, a2, a3, mono = await asyncio.to_thread(
+                                    self._create_vinyl_art_bytes, art_resp.content, 120, 65
+                                )
+                                if len(self._vinyl_cache) > 12:
                                     self._vinyl_cache.pop(next(iter(self._vinyl_cache)))
                                 self._vinyl_cache[f"{next_tid}_v69"] = (v_bytes, a1, a2, a3, mono)
                                 logger.info("Pre-cached vinyl for next queue track: %s (%s)", next_item.get("name"), next_tid)
@@ -811,8 +953,9 @@ class SpotifyService:
                 art_url = images[1].get("url") if len(images) > 1 else (images[0].get("url") if images else "")
 
                 cache_key = f"{track_id}_v69"
-                # Якщо змінився трек або палітри ще немає в кеші — Two-Phase Fast Track Push
-                track_changed = bool(track_id and (track_id != self._last_track_id or cache_key not in self._vinyl_cache))
+                # Якщо змінився трек, немає в кеші або зник файл вінілу в RAM — Two-Phase Fast Track Push
+                vinyl_missing = not os.path.exists(settings.SPOTIFY_VINYL_PATH)
+                track_changed = bool(track_id and (track_id != self._last_track_id or cache_key not in self._vinyl_cache or vinyl_missing))
                 new_vinyl_bytes = None
                 if track_changed:
                     self._last_track_id = track_id
@@ -843,21 +986,21 @@ class SpotifyService:
                         self._last_ambi2_rgb = ambi2
                         self._last_is_mono = is_mono
                         new_vinyl_bytes = vinyl_bytes
-                        with open(settings.SPOTIFY_VINYL_PATH, "wb") as f:
-                            f.write(vinyl_bytes)
+                        await asyncio.to_thread(self._write_vinyl_atomic, vinyl_bytes)
                     else:
                         if art_url:
-                            # Паралельне завантаження обкладинки та реального BPM (Deezer) для 100% точної палітри за настроєм
-                            art_task = http_pool.get().get(art_url, timeout=4.5)
+                            # Паралельне завантаження обкладинки (з фолбеком розмірів) та реального BPM (Deezer)
+                            art_candidates = [art_url] + [im.get("url", "") for im in images if im.get("url")]
+                            art_task = self._download_cover_image(art_candidates)
                             bpm_task = self._fetch_track_bpm(track_id, title, artist)
-                            art_resp, track_bpm = await asyncio.gather(art_task, bpm_task, return_exceptions=True)
+                            art_bytes, track_bpm = await asyncio.gather(art_task, bpm_task, return_exceptions=True)
                             if isinstance(track_bpm, Exception) or not isinstance(track_bpm, int):
                                 track_bpm = self._bpm_cache.get(track_id, 120)
                             track_energy = self._calc_song_energy(track_bpm, progress_ms, duration_ms)
 
-                            if not isinstance(art_resp, Exception) and getattr(art_resp, "status_code", 0) == 200:
+                            if not isinstance(art_bytes, Exception) and isinstance(art_bytes, (bytes, bytearray)) and len(art_bytes) > 0:
                                 vinyl_bytes, ambi, ambi2, ambi3, is_mono = await asyncio.to_thread(
-                                    self._create_vinyl_art_bytes, art_resp.content, track_bpm, track_energy
+                                    self._create_vinyl_art_bytes, bytes(art_bytes), track_bpm, track_energy
                                 )
                                 self._last_ambi3_rgb = ambi3
                                 self._last_ambi_rgb = ambi
@@ -867,8 +1010,8 @@ class SpotifyService:
                                 if len(self._vinyl_cache) > 12:
                                     self._vinyl_cache.pop(next(iter(self._vinyl_cache)))
                                 self._vinyl_cache[cache_key] = (vinyl_bytes, ambi, ambi2, ambi3, is_mono)
-                                with open(settings.SPOTIFY_VINYL_PATH, "wb") as f:
-                                    f.write(vinyl_bytes)
+                                await asyncio.to_thread(self._write_vinyl_atomic, vinyl_bytes)
+                                self._last_vinyl_error = ""
                                 memory_guard.schedule_lazy_trim(5.0)
 
                     # Оновлюємо стан новими кольорами

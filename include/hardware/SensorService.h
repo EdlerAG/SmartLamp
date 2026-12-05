@@ -31,18 +31,24 @@ struct Bmp280Wire {
         Wire.requestFrom((int)addr, 24);
         if (Wire.available() < 24) return false;
 
-        dig_T1 = Wire.read() | (Wire.read() << 8);
-        dig_T2 = Wire.read() | (Wire.read() << 8);
-        dig_T3 = Wire.read() | (Wire.read() << 8);
-        dig_P1 = Wire.read() | (Wire.read() << 8);
-        dig_P2 = Wire.read() | (Wire.read() << 8);
-        dig_P3 = Wire.read() | (Wire.read() << 8);
-        dig_P4 = Wire.read() | (Wire.read() << 8);
-        dig_P5 = Wire.read() | (Wire.read() << 8);
-        dig_P6 = Wire.read() | (Wire.read() << 8);
-        dig_P7 = Wire.read() | (Wire.read() << 8);
-        dig_P8 = Wire.read() | (Wire.read() << 8);
-        dig_P9 = Wire.read() | (Wire.read() << 8);
+        uint8_t cal[24];
+        for (int i = 0; i < 24; i++) cal[i] = (uint8_t)Wire.read();
+
+        auto u16le = [&](int idx) -> uint16_t { return (uint16_t)cal[idx] | ((uint16_t)cal[idx + 1] << 8); };
+        auto s16le = [&](int idx) -> int16_t  { return (int16_t)u16le(idx); };
+
+        dig_T1 = u16le(0);
+        dig_T2 = s16le(2);
+        dig_T3 = s16le(4);
+        dig_P1 = u16le(6);
+        dig_P2 = s16le(8);
+        dig_P3 = s16le(10);
+        dig_P4 = s16le(12);
+        dig_P5 = s16le(14);
+        dig_P6 = s16le(16);
+        dig_P7 = s16le(18);
+        dig_P8 = s16le(20);
+        dig_P9 = s16le(22);
 
         Wire.beginTransmission(addr);
         Wire.write(0xF5);
@@ -69,8 +75,10 @@ struct Bmp280Wire {
         Wire.requestFrom((int)addr, 6);
         if (Wire.available() < 6) return NAN;
 
-        int32_t adc_P = ((int32_t)Wire.read() << 12) | ((int32_t)Wire.read() << 4) | (Wire.read() >> 4);
-        int32_t adc_T = ((int32_t)Wire.read() << 12) | ((int32_t)Wire.read() << 4) | (Wire.read() >> 4);
+        uint8_t raw[6];
+        for (int i = 0; i < 6; i++) raw[i] = (uint8_t)Wire.read();
+        int32_t adc_P = ((int32_t)raw[0] << 12) | ((int32_t)raw[1] << 4) | ((int32_t)raw[2] >> 4);
+        int32_t adc_T = ((int32_t)raw[3] << 12) | ((int32_t)raw[4] << 4) | ((int32_t)raw[5] >> 4);
 
         int32_t var1 = ((((adc_T >> 3) - ((int32_t)dig_T1 << 1))) * ((int32_t)dig_T2)) >> 11;
         int32_t var2 = (((((adc_T >> 4) - ((int32_t)dig_T1)) * ((adc_T >> 4) - ((int32_t)dig_T1))) >> 12) * ((int32_t)dig_T3)) >> 14;
@@ -232,11 +240,10 @@ public:
             delay(40);
             float p = bmp280.readPressure();
             if (!isnan(p) && p > 80000.0f && p < 115000.0f) {
-                float mm = p * 0.00750062f;
-                if (fabs(mm - 750.0f) >= 0.05f) {
-                    state.pressure = mm;
-                    state.addPressureSample(state.pressure);
-                }
+                float mm = (p * 0.00750062f) + state.pressure_offset;
+                state.pressure = mm;
+                state.pressure_valid = true;
+                state.addPressureSample(state.pressure);
             }
         }
 
@@ -286,6 +293,8 @@ public:
                 if (Wire.endTransmission() == 0) {
                     sht_waiting_data = true;
                     sht_cmd_ms = now;
+                } else if (++sht_fail_count >= 3) {
+                    recoverI2cBus();
                 }
             }
 
@@ -295,8 +304,9 @@ public:
                 if (!isnan(p) && p > 80000.0f && p < 115000.0f) {
                     bmp_fail_count = 0;
                     float mm = (p * 0.00750062f) + state.pressure_offset;
-                    if (fabs(mm - state.pressure) >= 0.2f) {
+                    if (!state.pressure_valid || fabs(mm - state.pressure) >= 0.2f) {
                         state.pressure = mm;
+                        state.pressure_valid = true;
                         state.ui_force_dirty = true;
                     }
                     if (!first_hist_saved || (now - last_hist_ms >= 900000UL)) {
@@ -323,8 +333,8 @@ public:
         // Автономна «Чорна скринька» телеметрії при блекаутах / відсутності Wi-Fi (лише валідні дані після прогріву)
         if (!state.oracle_online && state.sensors_valid && now > 10000UL) {
             if (state.last_offline_sample_ms == 0 || (now - state.last_offline_sample_ms >= 300000UL)) {
-                // Санітарний фільтр: ніколи не зберігати дефолтні заглушки 750.0 / 22.0 в офлайн-буфер
-                if (!isnan(state.pressure) && state.pressure >= 680.0f && state.pressure <= 820.0f && fabs(state.pressure - 750.0f) >= 0.1f) {
+                // Зберігаємо тільки реальні показання барометра (без магічної заборони 750.0 мм)
+                if (state.pressure_valid && !isnan(state.pressure) && state.pressure >= 680.0f && state.pressure <= 820.0f) {
                     state.last_offline_sample_ms = now;
                     state.pushOfflineSample(state.temperature, state.humidity, state.pressure, (uint8_t)state.light_percent, state.light_mode);
                 }

@@ -3,6 +3,7 @@
 #include <Update.h>
 #include <WiFi.h>
 #include "core/AppState.h"
+#include "core/BootSafetyGuard.h"
 #include "core/CommandRouter.h"
 #include "cloud/CloudOtaService.h"
 #include "core/StorageService.h"
@@ -18,6 +19,11 @@ private:
     uint32_t reboot_at_ms = 0;
     bool started = false;
     bool ota_header_checked = false;
+    bool ota_upload_ok = false;
+    bool ota_rejected_busy = false;
+    uint8_t ota_hdr_buf[16];
+    size_t ota_hdr_len = 0;
+    size_t ota_written_bytes = 0;
 
     void addCorsHeaders() {
         server.sendHeader("Access-Control-Allow-Origin", "*");
@@ -66,7 +72,7 @@ public:
 
         server.on("/api/status", HTTP_GET, [this]() {
             addCorsHeaders();
-            char buf[1024];
+            char buf[1280];
             CommandRouter::buildStatusJson(state, buf, sizeof(buf));
             server.send(200, "application/json", buf);
         });
@@ -139,7 +145,6 @@ public:
         });
 
         server.on("/api/cloud", HTTP_POST, [this]() {
-            addCorsHeaders();
             String url = server.arg("oracle_url");
             String key = server.arg("oracle_key");
             url.trim(); key.trim();
@@ -148,14 +153,18 @@ public:
         });
 
         server.on("/api/rollback", HTTP_POST, [this]() {
-            addCorsHeaders();
-            String err = "";
-            if (CloudOtaService::rollbackToPrevious(err)) {
-                server.send(200, "application/json", "{\"ok\":true}");
-                reboot_at_ms = millis() + 500;
+            if (StandaloneOta::canRollback()) {
+                server.send(200, "application/json", "{\"ok\":true,\"msg\":\"Rolling back to previous OTA slot\"}");
+                // Відкладений відкат у main.cpp після відправки HTTP 200
+                state.cmd_rollback = true;
             } else {
-                server.send(400, "application/json", "{\"ok\":false,\"err\":\"" + err + "\"}");
+                server.send(400, "application/json", "{\"ok\":false,\"err\":\"Попередній перевірений слот OTA недоступний\"}");
             }
+        });
+
+        server.on("/api/factory-reset", HTTP_POST, [this]() {
+            server.send(200, "application/json", "{\"ok\":true}");
+            state.cmd_factory_reset = true;
         });
 
         server.on("/api/scan", HTTP_GET, [this]() {
@@ -179,52 +188,110 @@ public:
             new_ssid.trim();
             if (new_ssid.length() > 0) {
                 storage.saveWifiCredentials(new_ssid, new_pass);
-                server.send(200, "text/plain", "Мережу збережено!");
-                reboot_at_ms = millis() + 500;
+                server.send(200, "text/plain; charset=utf-8", "Мережу збережено! Шкатулка підключається до Wi-Fi...");
+                state.cmd_connect_wifi = true;
             } else {
-                server.send(400, "text/plain", "Помилка SSID");
+                server.send(400, "text/plain; charset=utf-8", "Помилка SSID");
             }
         });
 
         server.on("/update", HTTP_POST, [this]() {
             server.sendHeader("Connection", "close");
-            bool ok = !Update.hasError();
-            server.send(ok ? 200 : 400, "text/plain", ok ? "OK" : "FAIL");
-            if (ok) reboot_at_ms = millis() + 700;
+            if (ota_rejected_busy) {
+                server.send(409, "text/plain; charset=utf-8", "BUSY: Вже триває OTA-оновлення або активна пробація");
+                return;
+            }
+            bool ok = ota_upload_ok && !Update.hasError();
+            server.send(ok ? 200 : 400, "text/plain; charset=utf-8", ok ? "OK" : "FAIL: Невалідний або обірваний файл прошивки");
+            if (ok) {
+                BootSafetyGuard::markLocalOtaPending();
+                reboot_at_ms = millis() + 700;
+            }
         }, [this]() {
             HTTPUpload& upload = server.upload();
             if (upload.status == UPLOAD_FILE_START) {
-                WiFi.setSleep(false);
+                ota_rejected_busy = false;
                 ota_header_checked = false;
-                state.ota_in_progress = true;
+                ota_upload_ok = false;
+                ota_hdr_len = 0;
+                ota_written_bytes = 0;
+                // Блокуємо паралельне OTA або запис поверх слота відкату під час пробації (крім Failsafe)
+                if ((BootSafetyGuard::isProbationActive() && !BootSafetyGuard::isFailsafeMode()) ||
+                    state.ota_in_progress.exchange(true)) {
+                    ota_rejected_busy = true;
+                    return;
+                }
+                WiFi.setSleep(false);
                 state.ota_progress = 0;
                 state.registerActivity();
                 esp_task_wdt_reset();
-                Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH);
             } else if (upload.status == UPLOAD_FILE_WRITE) {
                 esp_task_wdt_reset();
+                if (ota_rejected_busy || !state.ota_in_progress) return;
                 if (!ota_header_checked && upload.currentSize > 0) {
+                    size_t need = (ota_hdr_len < 14) ? (14 - ota_hdr_len) : 0;
+                    size_t take = (upload.currentSize < need) ? upload.currentSize : need;
+                    if (take > 0) {
+                        memcpy(ota_hdr_buf + ota_hdr_len, upload.buf, take);
+                        ota_hdr_len += take;
+                    }
+                    if (ota_hdr_len >= 1 && ota_hdr_buf[0] != 0xE9) {
+                        state.ota_in_progress = false;
+                        return;
+                    }
+                    if (ota_hdr_len < 14) return;
+                    uint16_t chip_id = (uint16_t)ota_hdr_buf[12] | ((uint16_t)ota_hdr_buf[13] << 8);
+                    if (chip_id != 0x0009 || !Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+                        state.ota_in_progress = false;
+                        return;
+                    }
                     ota_header_checked = true;
-                    if (upload.buf[0] != 0xE9) {
+                    if (Update.write(ota_hdr_buf, ota_hdr_len) != ota_hdr_len) {
                         Update.abort();
                         state.ota_in_progress = false;
                         return;
                     }
-                }
-                if (state.ota_in_progress) {
-                    Update.write(upload.buf, upload.currentSize);
-                    if (Update.size() > 0) {
-                        state.ota_progress = (Update.progress() * 100) / Update.size();
-                        state.registerActivity();
+                    ota_written_bytes += ota_hdr_len;
+                    if (upload.currentSize > take) {
+                        size_t rem = upload.currentSize - take;
+                        if (Update.write(upload.buf + take, rem) != rem) {
+                            Update.abort();
+                            state.ota_in_progress = false;
+                            return;
+                        }
+                        ota_written_bytes += rem;
                     }
+                } else {
+                    size_t w = Update.write(upload.buf, upload.currentSize);
+                    if (w != upload.currentSize) {
+                        Update.abort();
+                        state.ota_in_progress = false;
+                        return;
+                    }
+                    ota_written_bytes += w;
                 }
+                // Приблизний прогрес на дисплеї (~1.55 MB типова прошивка)
+                size_t raw_pct = (ota_written_bytes * (size_t)100) / (size_t)1550000;
+                uint8_t est_pct = (uint8_t)(raw_pct > 99 ? 99 : raw_pct);
+                state.ota_progress = est_pct;
+                state.registerActivity();
             } else if (upload.status == UPLOAD_FILE_END) {
                 esp_task_wdt_reset();
-                Update.end(true);
+                if (ota_rejected_busy) return;
+                if (state.ota_in_progress && ota_header_checked && ota_written_bytes >= 150000) {
+                    ota_upload_ok = Update.end(true);
+                    if (ota_upload_ok) state.ota_progress = 100;
+                } else {
+                    if (ota_header_checked) Update.abort();
+                    ota_upload_ok = false;
+                }
                 state.ota_in_progress = false;
             } else if (upload.status == UPLOAD_FILE_ABORTED) {
-                Update.abort();
-                state.ota_in_progress = false;
+                if (!ota_rejected_busy) {
+                    if (ota_header_checked) Update.abort();
+                    ota_upload_ok = false;
+                    state.ota_in_progress = false;
+                }
                 state.registerActivity();
             }
         });
@@ -244,7 +311,7 @@ public:
 
     void handle() {
         if (started) server.handleClient();
-        if (reboot_at_ms > 0 && millis() >= reboot_at_ms) {
+        if (reboot_at_ms > 0 && (int32_t)(millis() - reboot_at_ms) >= 0) {
             delay(50);
             ESP.restart();
         }

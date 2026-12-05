@@ -1,15 +1,18 @@
-#include <esp_task_wdt.h>
 #pragma once
+#include <esp_task_wdt.h>
 #include "core/IService.h"
 #include "Config.h"
 #include "core/AppState.h"
+#include "core/BootSafetyGuard.h"
 #include "core/CommandRouter.h"
 #include "core/StorageService.h"
 #include "ui/DisplayService.h"
 #include "cloud/CloudOtaService.h"
+#include "cloud/RootCaBundle.h"
 #include "cloud/TgJsonUtils.h"
 #include "utils/Crc32.h"
 #include "utils/TextSanitizer.h"
+#include <atomic>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -19,6 +22,8 @@
 
 class OracleCloudService : public IService {
 private:
+    static constexpr size_t WS_TEXT_BUF_MAX = 8192;
+
     AppState&        state;
     DisplayService*  display_srv = nullptr;
     StorageService*  storage_srv = nullptr;
@@ -32,9 +37,22 @@ private:
 
     esp_websocket_client_handle_t ws_client = nullptr;
     String           ws_url = "";
-    bool             ws_connected = false;
-    bool             rx_binary_in_progress = false;
+    std::atomic<bool> ws_connected{false};
+    std::atomic<bool> rx_binary_in_progress{false};
     uint32_t         last_ws_send_ms = 0;
+
+    // Lock-free SPSC PSRAM staging-буфери для передачі WS-пакетів з prio-5 задачі в Core0Cloud
+    char*             ws_rx_text_buf = nullptr;
+    char*             ws_rx_work_buf = nullptr;
+    size_t            ws_rx_text_len = 0;
+    std::atomic<bool> ws_rx_text_ready{false};
+
+    uint8_t*          ws_vinyl_stage_buf = nullptr;
+    size_t            ws_vinyl_stage_len = 0;
+    std::atomic<bool> ws_vinyl_stage_ready{false};
+
+    uint32_t          vinyl_ws_req_sent_ms = 0;
+    uint32_t          last_vinyl_auto_retry_ms = 0;
 
     static void ws_event_handler(void *handler_args, esp_event_base_t base, int32_t event_id, void *event_data) {
         OracleCloudService* self = (OracleCloudService*)handler_args;
@@ -42,63 +60,48 @@ private:
         esp_websocket_event_data_t *data = (esp_websocket_event_data_t *)event_data;
         if (self->state.ota_in_progress) return;
         if (event_id == WEBSOCKET_EVENT_CONNECTED) {
-            Serial.printf("[OracleCloud] ✅ WS Connected to %s!\n", self->ws_url.c_str());
             self->state.oracle_online = true;
-            self->ws_connected = true;
-            self->rx_binary_in_progress = false;
+            self->ws_connected.store(true);
+            self->rx_binary_in_progress.store(false);
             self->state.ws_reconnect_cnt++;
         } else if (event_id == WEBSOCKET_EVENT_DISCONNECTED || event_id == WEBSOCKET_EVENT_CLOSED) {
-            Serial.println("[OracleCloud] ❌ WS Disconnected");
-            self->ws_connected = false;
-            self->rx_binary_in_progress = false;
+            self->ws_connected.store(false);
+            self->rx_binary_in_progress.store(false);
         } else if (event_id == WEBSOCKET_EVENT_ERROR) {
-            Serial.println("[OracleCloud] ⚠️ WS Event Error");
+            // Залишаємо реконект нативний esp_websocket_client
         } else if (event_id == WEBSOCKET_EVENT_DATA) {
-            if (data && data->data_len > 0) {
+            if (data && data->data_len > 0 && data->data_ptr) {
                 self->state.oracle_online = true;
                 self->state.last_cloud_sync_ms = millis();
                 self->state.cloud_sync_ok_cnt++;
-                if (data->op_code == 1 && data->data_ptr) {
-                    self->processServerResponse(data->data_ptr, data->data_len);
-                } else if (data->op_code == 2 || (data->op_code == 0 && self->rx_binary_in_progress)) {
-                    if (self->display_srv) {
-                        uint8_t* vinyl_buf = (uint8_t*)self->display_srv->getVinylSprite().getBuffer();
-                        uint8_t* blur_buf  = (uint8_t*)self->state.spotify_blur_buf;
-                        size_t total_payload = (size_t)(data->payload_offset + data->data_len);
-                        if (vinyl_buf && total_payload <= Config::BUNDLE_BYTES_RGB565) {
-                            self->rx_binary_in_progress = true;
-                            self->state.spotify_vinyl_loading = true;
-
-                            // Частина 1: Вініл (0 .. 36991)
-                            if ((size_t)data->payload_offset < Config::VINYL_BYTES_RGB565) {
-                                size_t v_copy = min((size_t)data->data_len, Config::VINYL_BYTES_RGB565 - (size_t)data->payload_offset);
-                                memcpy(vinyl_buf + data->payload_offset, data->data_ptr, v_copy);
-                            }
-
-                            // Частина 2: Blur (36992 .. 39039)
-                            if (total_payload > Config::VINYL_BYTES_RGB565) {
-                                size_t b_start = (data->payload_offset >= (int)Config::VINYL_BYTES_RGB565) ? ((size_t)data->payload_offset - Config::VINYL_BYTES_RGB565) : 0;
-                                size_t d_offset = (data->payload_offset >= (int)Config::VINYL_BYTES_RGB565) ? 0 : (Config::VINYL_BYTES_RGB565 - (size_t)data->payload_offset);
-                                size_t b_len = (size_t)data->data_len - d_offset;
-                                if (blur_buf && b_start + b_len <= Config::BLUR_BYTES_RGB565) {
-                                    memcpy(blur_buf + b_start, (const uint8_t*)data->data_ptr + d_offset, b_len);
-                                }
-                            }
-
-                            if (total_payload >= Config::BUNDLE_BYTES_RGB565) {
-                                self->rx_binary_in_progress = false;
-                                self->state.spotify_vinyl_loading = false;
-                                self->state.spotify.vinyl_ready = true;
-                                self->state.spotify_vinyl_needed = false;
-                                self->display_srv->updateBlurredBackground(self->state.spotify_blur_buf);
-                                self->state.ui_force_dirty = true;
-                            } else if (total_payload >= Config::VINYL_BYTES_RGB565 && (size_t)data->payload_len == Config::VINYL_BYTES_RGB565) {
-                                self->rx_binary_in_progress = false;
-                                self->state.spotify_vinyl_loading = false;
-                                self->state.spotify.vinyl_ready = true;
-                                self->state.spotify_vinyl_needed = false;
-                                self->state.ui_force_dirty = true;
-                            }
+                const bool is_text = (data->op_code == 1) || (data->op_code == 0 && !self->rx_binary_in_progress.load());
+                const bool is_bin  = (data->op_code == 2) || (data->op_code == 0 && self->rx_binary_in_progress.load());
+                if (is_text && self->ws_rx_text_buf) {
+                    size_t off = (data->payload_offset >= 0) ? (size_t)data->payload_offset : 0;
+                    size_t dlen = (size_t)data->data_len;
+                    size_t total = (data->payload_len > 0) ? (size_t)data->payload_len : (off + dlen);
+                    if (off + dlen < WS_TEXT_BUF_MAX && !self->ws_rx_text_ready.load(std::memory_order_acquire)) {
+                        memcpy(self->ws_rx_text_buf + off, data->data_ptr, dlen);
+                        if (off + dlen >= total) {
+                            self->ws_rx_text_buf[off + dlen] = '\0';
+                            self->ws_rx_text_len = off + dlen;
+                            self->ws_rx_text_ready.store(true, std::memory_order_release);
+                        }
+                    }
+                } else if (is_bin && self->ws_vinyl_stage_buf) {
+                    size_t off = (data->payload_offset >= 0) ? (size_t)data->payload_offset : 0;
+                    size_t dlen = (size_t)data->data_len;
+                    size_t total_payload = off + dlen;
+                    if (total_payload <= Config::BUNDLE_BYTES_RGB565) {
+                        self->rx_binary_in_progress.store(true);
+                        self->state.spotify_vinyl_loading = true;
+                        memcpy(self->ws_vinyl_stage_buf + off, data->data_ptr, dlen);
+                        bool done_bundle = (total_payload >= Config::BUNDLE_BYTES_RGB565);
+                        bool done_vinyl  = (total_payload >= Config::VINYL_BYTES_RGB565 && (size_t)data->payload_len == Config::VINYL_BYTES_RGB565);
+                        if (done_bundle || done_vinyl) {
+                            self->ws_vinyl_stage_len = total_payload;
+                            self->rx_binary_in_progress.store(false);
+                            self->ws_vinyl_stage_ready.store(true);
                         }
                     }
                 }
@@ -129,14 +132,18 @@ private:
         esp_websocket_client_config_t ws_cfg = {};
         ws_cfg.uri = ws_url.c_str();
         ws_cfg.task_prio = 5;
-        ws_cfg.task_stack = 6144;
-        ws_cfg.buffer_size = 8192;
+        ws_cfg.task_stack = (proto == "wss://") ? 8192 : 6144;
+        ws_cfg.buffer_size = 4096;
+        ws_cfg.transport = (proto == "wss://") ? WEBSOCKET_TRANSPORT_OVER_SSL : WEBSOCKET_TRANSPORT_OVER_TCP;
         ws_cfg.pingpong_timeout_sec = 15;
         ws_cfg.ping_interval_sec = 20;
         ws_cfg.keep_alive_enable = true;
         ws_cfg.keep_alive_idle = 5;
         ws_cfg.keep_alive_interval = 5;
         ws_cfg.keep_alive_count = 3;
+        if (proto == "wss://") {
+            ws_cfg.cert_pem = SMARTLAMP_ROOT_CA_PEM;
+        }
 
         Serial.printf("[OracleCloud] ⚡️ Connecting WS: %s\n", ws_url.c_str());
 
@@ -179,6 +186,10 @@ private:
         if (raw_url.startsWith("/")) {
             return base_server_url + raw_url;
         }
+        if (raw_url.startsWith("http://") || raw_url.startsWith("https://")) {
+            // Залишаємо повні зовнішні URL недоторканими (підтримка окремого OTA_BASE_URL / CDN)
+            return raw_url;
+        }
         int path_idx = raw_url.indexOf("/api/");
         if (path_idx != -1 && base_server_url.length() > 0) {
             return base_server_url + raw_url.substring(path_idx);
@@ -215,6 +226,7 @@ private:
             state.canvas_loading = false;
             return false;
         }
+        if (api_key.length() > 0) img_http.addHeader("X-Device-Key", api_key);
 
         int code = img_http.GET();
         int content_len = img_http.getSize();
@@ -231,6 +243,7 @@ private:
         uint8_t* target_ptr = state.psram_anim_buf + sizeof(MbxHeader);
 
         while (img_http.connected() && total_read < 115200 && (millis() - start_ms < 6000)) {
+            esp_task_wdt_reset();
             size_t avail = stream->available();
             if (avail > 0) {
                 size_t to_read = min(avail, (size_t)(115200 - total_read));
@@ -253,8 +266,10 @@ private:
             hdr->ambi_r = state.ambi_r;
             hdr->ambi_g = state.ambi_g;
             hdr->ambi_b = state.ambi_b;
-            hdr->crc32 = 0;
-            uint32_t dur = (state.media_expire_ms > millis()) ? (state.media_expire_ms - millis()) : 0;
+            hdr->crc32 = Crc32::calculate(target_ptr, 115200);
+            uint32_t now_ms = millis();
+            int32_t rem_ms = (state.media_expire_ms > 0) ? (int32_t)(state.media_expire_ms - now_ms) : 0;
+            uint32_t dur = (rem_ms > 0) ? (uint32_t)rem_ms : 0;
             if (display_srv) display_srv->resetAnimationFrames();
             state.activateCustomAnimation(1, 1, state.ambi_r, state.ambi_g, state.ambi_b, dur);
             state.screen_mode = SCREEN_LIVING_GIF;
@@ -293,7 +308,8 @@ private:
         WiFiClientSecure m_sec;
 
         mbx_http.setConnectTimeout(5000);
-        mbx_http.setTimeout(45000);
+        mbx_http.setTimeout(10000);
+        esp_task_wdt_reset();
 
         state.tls_in_flight = true;
         bool begun = url.startsWith("https://")
@@ -305,6 +321,7 @@ private:
             state.canvas_loading = false;
             return false;
         }
+        if (api_key.length() > 0) mbx_http.addHeader("X-Device-Key", api_key);
 
         int code = mbx_http.GET();
         if (code != HTTP_CODE_OK) {
@@ -357,7 +374,8 @@ private:
                         return false;
                     }
                 }
-                uint32_t dur = (state.media_expire_ms > millis()) ? (state.media_expire_ms - millis()) : 0;
+                uint32_t now_m = millis();
+                uint32_t dur = (state.media_expire_ms > 0 && (int32_t)(state.media_expire_ms - now_m) > 0) ? (state.media_expire_ms - now_m) : 0;
                 if (display_srv) display_srv->resetAnimationFrames();
                 state.activateCustomAnimation(hdr->num_frames, hdr->fps, hdr->ambi_r, hdr->ambi_g, hdr->ambi_b, dur);
                 state.screen_mode = SCREEN_LIVING_GIF;
@@ -365,6 +383,7 @@ private:
 
                 // Завжди зберігаємо активну анімацію як заставку для Вікна 2 (SCREEN_LIVING_GIF) у PSRAM
                 if (state.psram_saver_buf) {
+                    state.saver_loaded = false;
                     uint8_t save_frames = min((uint8_t)hdr->num_frames, (uint8_t)18);
                     size_t cpy_len = sizeof(MbxHeader) + (size_t)save_frames * Config::FRAME_BYTES_RGB565;
                     if (total_read < cpy_len) cpy_len = total_read;
@@ -378,11 +397,8 @@ private:
                     state.saver_fps        = hdr->fps;
                     state.saver_crc        = s_hdr->crc32;
                     state.saver_buf_size   = cpy_len;
-                    state.saver_loaded     = true;
 
-                    // Завжди надійно зберігаємо активну анімацію у LittleFS для екрану 2 (SCREEN_LIVING_GIF).
-                    // Обмежуємо LittleFS до 10 кадрів (~1.15 МБ), що гарантовано вміщається в розділ 1.44 МБ,
-                    // і обов'язково розраховуємо валідний CRC32 саме для збережених кадрів!
+                    // Зберігаємо до 10 кадрів у LittleFS (поки saver_loaded == false, Core 1 буфер не читає!)
                     if (storage_srv) {
                         uint8_t fs_frames = min((uint8_t)save_frames, (uint8_t)10);
                         size_t fs_len = sizeof(MbxHeader) + (size_t)fs_frames * Config::FRAME_BYTES_RGB565;
@@ -397,6 +413,7 @@ private:
 
                         *s_hdr = orig_hdr;
                     }
+                    state.saver_loaded = true;
                 }
                 state.canvas_loading = false;
                 return true;
@@ -404,6 +421,22 @@ private:
         }
         state.canvas_loading = false;
         return false;
+    }
+
+    void commitVinylStage(const uint8_t* stage, size_t len) {
+        if (!display_srv || !stage || len < Config::VINYL_BYTES_RGB565) return;
+        uint8_t* vinyl_buf = (uint8_t*)display_srv->getVinylSprite().getBuffer();
+        uint8_t* blur_buf  = (uint8_t*)state.spotify_blur_buf;
+        if (!vinyl_buf) return;
+        memcpy(vinyl_buf, stage, Config::VINYL_BYTES_RGB565);
+        if (blur_buf && len >= Config::BUNDLE_BYTES_RGB565) {
+            memcpy(blur_buf, stage + Config::VINYL_BYTES_RGB565, Config::BLUR_BYTES_RGB565);
+            display_srv->updateBlurredBackground(state.spotify_blur_buf);
+        }
+        state.spotify.vinyl_ready = true;
+        state.spotify_vinyl_needed = false;
+        state.spotify_vinyl_loading = false;
+        state.ui_force_dirty = true;
     }
 
     bool downloadSpotifyVinylArt() {
@@ -423,13 +456,14 @@ private:
 
         state.tls_in_flight = true;
         bool begun = url.startsWith("https://")
-                     ? (v_sec.setInsecure(), v_sec.setNoDelay(true), v_http.begin(v_sec, url))
+                     ? (v_sec.setCACert(SMARTLAMP_ROOT_CA_PEM), v_sec.setNoDelay(true), v_http.begin(v_sec, url))
                      : (v_client.setNoDelay(true), v_http.begin(v_client, url));
 
         if (!begun) {
             state.tls_in_flight = false;
             return false;
         }
+        if (api_key.length() > 0) v_http.addHeader("X-Device-Key", api_key);
 
         int code = v_http.GET();
         int content_len = v_http.getSize();
@@ -439,9 +473,8 @@ private:
             return false;
         }
 
-        uint8_t* vinyl_buf = (uint8_t*)display_srv->getVinylSprite().getBuffer();
-        uint8_t* blur_buf  = (uint8_t*)state.spotify_blur_buf;
-        if (!vinyl_buf) {
+        uint8_t* dst = ws_vinyl_stage_buf;
+        if (!dst) {
             v_http.end();
             state.tls_in_flight = false;
             return false;
@@ -453,20 +486,16 @@ private:
         uint32_t start_ms = millis();
 
         while (v_http.connected() && total_read < target_len && (millis() - start_ms < 5000)) {
+            esp_task_wdt_reset();
             size_t avail = stream->available();
             if (avail > 0) {
                 size_t to_read = min(avail, target_len - total_read);
-                if (total_read < Config::VINYL_BYTES_RGB565) {
-                    size_t v_chunk = min(to_read, Config::VINYL_BYTES_RGB565 - total_read);
-                    int r = stream->readBytes(vinyl_buf + total_read, v_chunk);
-                    if (r > 0) total_read += r;
-                } else {
-                    size_t b_chunk = to_read;
-                    size_t b_offset = total_read - Config::VINYL_BYTES_RGB565;
-                    int r = stream->readBytes(blur_buf + b_offset, b_chunk);
-                    if (r > 0) total_read += r;
-                }
+                int r = stream->readBytes(dst + total_read, to_read);
+                if (r > 0) total_read += (size_t)r;
             } else {
+                if (content_len <= 0 && total_read == Config::VINYL_BYTES_RGB565 && (millis() - start_ms > 250)) {
+                    break;
+                }
                 vTaskDelay(pdMS_TO_TICKS(1));
             }
         }
@@ -474,13 +503,8 @@ private:
         v_http.end();
         state.tls_in_flight = false;
 
-        if (total_read >= target_len) {
-            state.spotify.vinyl_ready = true;
-            state.spotify_vinyl_needed = false;
-            if (target_len >= Config::BUNDLE_BYTES_RGB565) {
-                display_srv->updateBlurredBackground(state.spotify_blur_buf);
-            }
-            state.ui_force_dirty = true;
+        if (total_read == Config::BUNDLE_BYTES_RGB565 || total_read == Config::VINYL_BYTES_RGB565) {
+            commitVinylStage(dst, total_read);
             return true;
         }
         return false;
@@ -753,8 +777,11 @@ private:
         if (doc["led_count"].is<int>() || doc["led_offset"].is<int>() || doc["led_reverse"].is<bool>() || doc["led_max_ma"].is<int>() ||
             doc["bottom_count"].is<int>() || doc["back_count"].is<int>() || doc["front_offset"].is<int>() || doc["reversed"].is<bool>() ||
             (doc["cmd"].is<const char*>() && strcmp(doc["cmd"].as<const char*>(), "set_led_topology") == 0)) {
-            if (doc["bottom_count"].is<int>()) state.led_layout.bottom_count = (uint16_t)constrain(doc["bottom_count"].as<int>(), 1, 90);
-            if (doc["back_count"].is<int>())   state.led_layout.back_count   = (uint16_t)constrain(doc["back_count"].as<int>(), 0, 90);
+            if (doc["bottom_count"].is<int>()) state.led_layout.bottom_count = (uint16_t)constrain(doc["bottom_count"].as<int>(), 1, Config::MAX_LED_COUNT);
+            if (doc["back_count"].is<int>())   state.led_layout.back_count   = (uint16_t)constrain(doc["back_count"].as<int>(), 0, Config::MAX_LED_COUNT);
+            if (state.led_layout.bottom_count + state.led_layout.back_count > Config::MAX_LED_COUNT) {
+                state.led_layout.back_count = Config::MAX_LED_COUNT - state.led_layout.bottom_count;
+            }
             if (doc["front_offset"].is<int>()) state.led_layout.bottom_offset = (uint8_t)constrain(doc["front_offset"].as<int>(), 0, 89);
             if (doc["led_offset"].is<int>())   state.led_layout.bottom_offset = (uint8_t)constrain(doc["led_offset"].as<int>(), 0, 89);
             if (doc["reversed"].is<bool>())    state.led_layout.reversed = doc["reversed"].as<bool>();
@@ -804,7 +831,14 @@ private:
             state.markSettingsDirty();
         }
 
-        if (!doc["set_brt"].isNull()) {
+        // Явна яскравість у відсотках (1..100%) — без конфлікту 1..3% із пресетами!
+        if (doc["brt_pct"].is<int>()) {
+            int val = doc["brt_pct"].as<int>();
+            CommandRouter::setBrightnessPercent(state, (uint8_t)constrain(val, 1, 100));
+        } else if (doc["brt_preset"].is<int>()) {
+            int idx = doc["brt_preset"].as<int>();
+            CommandRouter::setBrightnessPreset(state, false, (uint8_t)constrain(idx, 0, 3));
+        } else if (!doc["set_brt"].isNull()) {
             if (doc["set_brt"].is<const char*>()) {
                 const char* b_str = doc["set_brt"].as<const char*>();
                 if (strcmp(b_str, "auto") == 0) {
@@ -905,10 +939,12 @@ private:
             }
         }
 
-        // 6. Системні команди
+        // 6. Системні команди + віддалена міграція сервера (Zero-Brick 2027)
         if (doc["sys_cmd"].is<const char*>()) {
             const char* sys_cmd = doc["sys_cmd"] | "";
             if (strcmp(sys_cmd, "reboot") == 0) state.cmd_reboot = true;
+            else if (strcmp(sys_cmd, "rollback") == 0) state.cmd_rollback = true;
+            else if (strcmp(sys_cmd, "factory_reset") == 0) state.cmd_factory_reset = true;
             else if (strcmp(sys_cmd, "start_ap") == 0) state.cmd_start_ap = true;
             else if (strcmp(sys_cmd, "clear_cache") == 0) {
                 state.cmd_clear_cache = true;
@@ -916,6 +952,23 @@ private:
                 state.saver_num_frames = 0;
                 state.saver_crc = 0;
                 if (storage_srv) storage_srv->clearScreensaver();
+            }
+        }
+
+        if (doc["set_oracle_url"].is<const char*>()) {
+            String new_url = String(doc["set_oracle_url"].as<const char*>());
+            new_url.trim();
+            if ((new_url.startsWith("https://") || new_url.startsWith("http://")) && new_url.length() >= 12 && new_url.length() < 126) {
+                String new_key = doc["set_oracle_key"].is<const char*>() ? String(doc["set_oracle_key"].as<const char*>()) : String("");
+                new_key.trim();
+                if (storage_srv) {
+                    storage_srv->saveOracleConfig(state, new_url, new_key);
+                } else {
+                    state.setOracleConfig(new_url.c_str(), new_key.length() ? new_key.c_str() : api_key.c_str());
+                    state.cloud_config_dirty = true;
+                    state.cmd_reload_cloud_ws = true;
+                }
+                state.showHudToast("☁️ Сервер оновлено", "Перепідключення...", 2000);
             }
         }
 
@@ -1022,19 +1075,30 @@ public:
     }
 
     uint32_t getIntervalMs() const override {
-        if (state.cmd_spotify_action != 0 || state.cmd_send_tg_ack || state.cmd_send_meme_ping != 0 || state.alarm_dismissed ||
+        if (ws_rx_text_ready.load() || ws_vinyl_stage_ready.load() ||
+            state.cmd_spotify_action != 0 || state.cmd_send_tg_ack || state.cmd_send_meme_ping != 0 || state.alarm_dismissed ||
             state.spotify_vinyl_needed || state.hasPendingMedia() || state.hasPendingOta()) {
-            return 20;
+            return 25;
         }
-        if (state.has_more_cloud_cmds) return 150;
-        if (ws_connected) return 5000;
+        if (state.has_more_cloud_cmds) return 120;
         return Config::ORACLE_SYNC_MS;
     }
 
     void init() override {
+        if (!ws_rx_text_buf) {
+            ws_rx_text_buf = (char*)ps_malloc(WS_TEXT_BUF_MAX);
+            if (!ws_rx_text_buf) ws_rx_text_buf = (char*)malloc(WS_TEXT_BUF_MAX);
+        }
+        if (!ws_rx_work_buf) {
+            ws_rx_work_buf = (char*)ps_malloc(WS_TEXT_BUF_MAX);
+            if (!ws_rx_work_buf) ws_rx_work_buf = (char*)malloc(WS_TEXT_BUF_MAX);
+        }
+        if (!ws_vinyl_stage_buf) {
+            ws_vinyl_stage_buf = (uint8_t*)ps_malloc(Config::BUNDLE_BYTES_RGB565);
+        }
         refreshConfig();
         net_client.setNoDelay(true);
-        sec_client.setInsecure();
+        sec_client.setCACert(SMARTLAMP_ROOT_CA_PEM);
         sec_client.setNoDelay(true);
         http.setConnectTimeout(2500);
         http.setTimeout(9000);
@@ -1044,25 +1108,50 @@ public:
     void update() override {
         if (!state.wifi_connected || state.ap_mode_active || state.ota_in_progress) return;
 
-        // Хмарне OTA-оновлення
-        char ota_url_buf[160];
-        char ota_sha_buf[65];
-        if (state.popPendingOtaUrl(ota_url_buf, sizeof(ota_url_buf), ota_sha_buf, sizeof(ota_sha_buf))) {
-            // Зупиняємо WebSocket на час OTA, щоб повністю звільнити пам'ять та шину
-            if (ws_client) {
-                esp_websocket_client_stop(ws_client);
-                ws_connected = false;
+        // 0. Lock-free SPSC обробка вхідних WS-повідомлень і вінілу виключно на потоці Core0Cloud (zero UAF / zero stack bloat)
+        if (ws_rx_text_ready.load(std::memory_order_acquire) && ws_rx_text_buf && ws_rx_work_buf) {
+            size_t local_len = min(ws_rx_text_len, WS_TEXT_BUF_MAX - 1);
+            memcpy(ws_rx_work_buf, ws_rx_text_buf, local_len);
+            ws_rx_work_buf[local_len] = '\0';
+            ws_rx_text_ready.store(false, std::memory_order_release);
+            if (local_len > 0) {
+                processServerResponse(ws_rx_work_buf, local_len);
             }
-            String err = "";
-            bool ok = CloudOtaService::flashFromUrl(state, String(ota_url_buf), err, ota_sha_buf);
-            if (ok) {
-                vTaskDelay(pdMS_TO_TICKS(500));
-                ESP.restart();
-            } else {
-                Serial.printf("[OracleCloud] ❌ OTA Failed: %s\n", err.c_str());
-                // Якщо сталася помилка — відновлюємо фоновий WebSocket канал
-                if (ws_client) {
-                    esp_websocket_client_start(ws_client);
+        }
+        if (ws_vinyl_stage_ready.exchange(false) && ws_vinyl_stage_buf) {
+            commitVinylStage(ws_vinyl_stage_buf, ws_vinyl_stage_len);
+            vinyl_ws_req_sent_ms = 0;
+        }
+
+        // Хмарне OTA-оновлення (з Idempotent SHA256 + Failed-SHA Anti-Loop + Probation Guard)
+        if (!BootSafetyGuard::isProbationActive()) {
+            char ota_url_buf[256];
+            char ota_sha_buf[65];
+            if (state.popPendingOtaUrl(ota_url_buf, sizeof(ota_url_buf), ota_sha_buf, sizeof(ota_sha_buf))) {
+                if (ota_sha_buf[0] != '\0' && state.last_ota_sha256[0] != '\0' &&
+                    strcasecmp(ota_sha_buf, state.last_ota_sha256) == 0) {
+                    Serial.printf("[OracleCloud] ✅ OTA %s вже встановлено — пропускаємо.\n", ota_sha_buf);
+                } else if (ota_sha_buf[0] != '\0' && BootSafetyGuard::isFailedOtaSha(ota_sha_buf)) {
+                    Serial.printf("[OracleCloud] 🛡️ OTA %s раніше викликала відкат — заблоковано (Anti-Loop).\n", ota_sha_buf);
+                } else {
+                    if (ws_client) {
+                        esp_websocket_client_stop(ws_client);
+                        ws_connected.store(false);
+                    }
+                    String err = "";
+                    bool ok = CloudOtaService::flashFromUrl(state, String(ota_url_buf), err, ota_sha_buf, api_key.c_str());
+                    if (ok) {
+                        if (ota_sha_buf[0] != '\0') {
+                            BootSafetyGuard::setPendingOtaSha(ota_sha_buf);
+                        }
+                        vTaskDelay(pdMS_TO_TICKS(500));
+                        ESP.restart();
+                    } else {
+                        Serial.printf("[OracleCloud] ❌ OTA Failed: %s\n", err.c_str());
+                        if (ws_client) {
+                            esp_websocket_client_start(ws_client);
+                        }
+                    }
                 }
             }
         }
@@ -1071,7 +1160,7 @@ public:
         if (sync_endpoint.length() == 0) return;
 
         // Завантаження мультикадрового .mbx або статичного кадру
-        char med_url[160], med_name[32], med_crc[16];
+        char med_url[256], med_name[32], med_crc[16];
         bool is_sav = false;
         if (state.popPendingMedia(med_url, sizeof(med_url), med_name, sizeof(med_name), med_crc, sizeof(med_crc), is_sav)) {
             if (String(med_url).indexOf(".mbx") != -1) {
@@ -1081,40 +1170,47 @@ public:
             }
         }
 
-        // Завантаження нової обкладинки вінілу для Spotify
+        // Авто-відновлення обкладинки Spotify: якщо є активний трек, але вініл ще не завантажено — повторюємо кожні 8 с
+        uint32_t now_v = millis();
+        if (state.spotify.track_id[0] != '\0' && !state.spotify.vinyl_ready && !state.spotify_vinyl_needed) {
+            if (last_vinyl_auto_retry_ms == 0 || (now_v - last_vinyl_auto_retry_ms >= 8000UL)) {
+                last_vinyl_auto_retry_ms = now_v;
+                state.spotify_vinyl_needed = true;
+            }
+        }
+
+        // Завантаження нової обкладинки вінілу для Spotify (WS Push + автоматичний HTTP Fallback!)
         static uint32_t s_vinyl_loading_start_ms = 0;
         if (state.spotify_vinyl_loading) {
-            if (s_vinyl_loading_start_ms == 0) s_vinyl_loading_start_ms = millis();
-            else if (millis() - s_vinyl_loading_start_ms > 4500) {
+            if (s_vinyl_loading_start_ms == 0) s_vinyl_loading_start_ms = now_v;
+            else if (now_v - s_vinyl_loading_start_ms > 3000UL) {
                 state.spotify_vinyl_loading = false;
-                rx_binary_in_progress = false;
+                rx_binary_in_progress.store(false);
                 s_vinyl_loading_start_ms = 0;
             }
         } else {
             s_vinyl_loading_start_ms = 0;
         }
 
-        static uint32_t s_vinyl_req_wait_start = 0;
-        if (state.spotify_vinyl_needed && !state.spotify_vinyl_loading && !rx_binary_in_progress && !state.audio_playing) {
-            if (ws_connected && ws_client && esp_websocket_client_is_connected(ws_client)) {
-                if (s_vinyl_req_wait_start == 0) {
-                    s_vinyl_req_wait_start = millis();
-                } else if (millis() - s_vinyl_req_wait_start > 1200) {
-                    // Якщо за 1.2 с серверний автоматичний пуш не дійшов, робимо фолбек-запит
-                    state.spotify_vinyl_loading = true;
-                    esp_websocket_client_send_text(ws_client, "{\"type\":\"get_vinyl\"}", 20, pdMS_TO_TICKS(50));
-                    s_vinyl_req_wait_start = 0;
-                }
-            } else {
-                s_vinyl_req_wait_start = 0;
+        if (state.spotify_vinyl_needed && !state.spotify_vinyl_loading && !rx_binary_in_progress.load() && !state.audio_playing) {
+            bool ws_up = ws_connected.load() && ws_client && esp_websocket_client_is_connected(ws_client);
+            if (ws_up && vinyl_ws_req_sent_ms == 0) {
+                // Спроба 1: швидкий бінарний WS-запит
+                vinyl_ws_req_sent_ms = now_v;
                 state.spotify_vinyl_loading = true;
-                if (downloadSpotifyVinylArt()) {
-                    state.spotify_vinyl_needed = false;
-                }
+                esp_websocket_client_send_text(ws_client, "{\"type\":\"get_vinyl\"}", 20, pdMS_TO_TICKS(100));
+            } else if (!ws_up || (now_v - vinyl_ws_req_sent_ms >= 2500UL)) {
+                // Спроба 2 (або якщо WS не прислав бінарник за 2.5с): надійний HTTP fallback!
+                vinyl_ws_req_sent_ms = 0;
+                state.spotify_vinyl_loading = true;
+                bool got = downloadSpotifyVinylArt();
                 state.spotify_vinyl_loading = false;
+                if (!got) {
+                    // Не спамимо кожні 25 мс — наступна авто-спроба через 8 с
+                    state.spotify_vinyl_needed = false;
+                    last_vinyl_auto_retry_ms = now_v;
+                }
             }
-        } else {
-            s_vinyl_req_wait_start = 0;
         }
 
         // Захист від навантаження каналу під час I2S аудіо
@@ -1122,9 +1218,6 @@ public:
             return;
         }
 
-        // ⚡️ Динамічний тротлінг телеметрії:
-        // У режимі Smart Hub під час відтворення опитуємо частіше (1500 мс замість 4500 мс),
-        // а під час перемикання треку (isSwitchingOptimistic) — надсилаємо кожні 250 мс для суб-секундного перемикання!
         bool has_urgent_events = (state.cmd_spotify_action != 0 || state.cmd_send_tg_ack || state.cmd_send_meme_ping != 0 || state.alarm_dismissed || state.has_more_cloud_cmds || state.spotify.isSwitchingOptimistic(millis()) || state.spotify.isPlayPauseOptimistic(millis()));
         uint32_t min_interval_ms = 4500;
         if (state.screen_mode == SCREEN_SMART_HUB) {
@@ -1133,37 +1226,42 @@ public:
         if (state.spotify.isSwitchingOptimistic(millis()) || state.spotify.isPlayPauseOptimistic(millis()) || state.cmd_spotify_action != 0) {
             min_interval_ms = 200;
         }
-        if (ws_connected && !has_urgent_events && (millis() - last_ws_send_ms < min_interval_ms)) {
+        if (ws_connected.load() && !has_urgent_events && (millis() - last_ws_send_ms < min_interval_ms)) {
             return;
         }
 
-        char status_json[1024];
-        CommandRouter::buildStatusJson(state, status_json, sizeof(status_json));
+        // Формуємо JSON без передчасного очищення one-shot подій (очищуємо ЛИШЕ після успішної відправки!)
+        char status_json[1280];
+        bool snap_ack = state.cmd_send_tg_ack;
+        uint8_t snap_ping = state.cmd_send_meme_ping;
+        uint8_t snap_sp_act = state.cmd_spotify_action;
+        bool snap_alarm_off = state.alarm_dismissed;
+        CommandRouter::buildStatusJson(state, status_json, sizeof(status_json), false);
 
-        // ⚡️ Авто-перепідключення швидкісного WebSocket-каналу
-        if (ws_client && !esp_websocket_client_is_connected(ws_client)) {
-            static uint32_t s_last_ws_reconnect_attempt = 0;
-            if (millis() - s_last_ws_reconnect_attempt > 6000) {
-                s_last_ws_reconnect_attempt = millis();
-                ws_connected = false;
-                initWebSocketClient();
-            }
-        } else if (!ws_client && base_server_url.length() > 8) {
+        auto clearDeliveredEvents = [&]() {
+            if (snap_ack) state.cmd_send_tg_ack = false;
+            if (snap_ping != 0 && state.cmd_send_meme_ping == snap_ping) state.cmd_send_meme_ping = 0;
+            if (snap_sp_act != 0 && state.cmd_spotify_action == snap_sp_act) state.cmd_spotify_action = 0;
+            if (snap_alarm_off) state.alarm_dismissed = false;
+        };
+
+        // Перепідключення WebSocket лише при зміні конфігу або першому старті
+        if (state.cmd_reload_cloud_ws.exchange(false) || (!ws_client && base_server_url.length() > 8)) {
             initWebSocketClient();
         }
 
         if (ws_client && esp_websocket_client_is_connected(ws_client)) {
-            ws_connected = true;
+            ws_connected.store(true);
             state.oracle_online = true;
             int sent = esp_websocket_client_send_text(ws_client, status_json, strlen(status_json), pdMS_TO_TICKS(1500));
-            Serial.printf("[OracleCloud] 📤 WS send %d bytes -> result: %d\n", strlen(status_json), sent);
             if (sent > 0) {
+                clearDeliveredEvents();
                 last_ws_send_ms = millis();
                 if (state.offline_buf_count > 0 && !state.audio_playing) {
                     flushOfflineTelemetry();
                 }
             } else {
-                last_ws_send_ms = millis() - 3000;
+                last_ws_send_ms = 0;
             }
             return;
         }
@@ -1186,8 +1284,8 @@ public:
             http.addHeader("X-Device-Key", api_key);
 
             int code = http.POST((uint8_t*)status_json, strlen(status_json));
-            Serial.printf("[OracleCloud] 🌐 HTTP POST %s -> code: %d\n", req_url.c_str(), code);
             if (code == 200) {
+                clearDeliveredEvents();
                 state.oracle_online = true;
                 state.last_cloud_sync_ms = millis();
                 state.cloud_sync_ok_cnt++;

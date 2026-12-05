@@ -2,7 +2,7 @@
 #include <Arduino.h>
 
 #ifndef SMARTLAMP_FW_VERSION
-#define SMARTLAMP_FW_VERSION "v7.7-Clean"
+#define SMARTLAMP_FW_VERSION "v8.0-Sovereign"
 #endif
 
 namespace Config {

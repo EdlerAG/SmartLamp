@@ -1,17 +1,55 @@
 # Файл: oracle_server/app/services/google_calendar_service.py
+import ipaddress
+import socket
 import time
 import datetime
 import urllib.parse
 import secrets
 import re
 from typing import Dict, Any, Optional, List
-import httpx
+from zoneinfo import ZoneInfo
 
 from app.core.config import settings
 from app.core.http_client import http_pool
 from app.core.logger import logger
+from app.core.security import generate_oauth_state
 from app.services.database_service import db_service
 from app.services.state_service import state_service
+
+
+class _KyivDstFallbackTz(datetime.tzinfo):
+    """Резервний DST-часовий пояс EET/EEST (Україна), якщо системний tzdata відсутній."""
+
+    @staticmethod
+    def _last_sunday(year: int, month: int) -> datetime.date:
+        last_day = datetime.date(year, month + 1, 1) - datetime.timedelta(days=1)
+        return last_day - datetime.timedelta(days=(last_day.weekday() + 1) % 7)
+
+    def dst(self, dt: Optional[datetime.datetime]) -> datetime.timedelta:
+        if dt is None:
+            return datetime.timedelta(0)
+        start = datetime.datetime.combine(self._last_sunday(dt.year, 3), datetime.time(3, 0))
+        end = datetime.datetime.combine(self._last_sunday(dt.year, 10), datetime.time(4, 0))
+        naive = dt.replace(tzinfo=None)
+        return datetime.timedelta(hours=1) if start <= naive < end else datetime.timedelta(0)
+
+    def utcoffset(self, dt: Optional[datetime.datetime]) -> datetime.timedelta:
+        return datetime.timedelta(hours=2) + self.dst(dt)
+
+    def tzname(self, dt: Optional[datetime.datetime]) -> str:
+        return "EEST" if self.dst(dt) else "EET"
+
+
+def _get_kyiv_tz() -> datetime.tzinfo:
+    for key in ("Europe/Kyiv", "Europe/Kiev"):
+        try:
+            return ZoneInfo(key)
+        except Exception:
+            continue
+    return _KyivDstFallbackTz()
+
+
+KYIV_TZ: datetime.tzinfo = _get_kyiv_tz()
 
 
 class GoogleCalendarService:
@@ -48,11 +86,53 @@ class GoogleCalendarService:
         db_service.set_setting("google_client_secret", client_secret.strip())
         db_service.log_event("system", "google", "save_credentials", {"client_id": client_id[:6]})
 
+    @staticmethod
+    def validate_ical_url(url: str) -> str:
+        """Захист від SSRF: дозволяє лише публічні HTTP(S) адреси зовнішніх iCal-серверів."""
+        clean = (url or "").strip()
+        if not clean:
+            raise ValueError("URL iCal не може бути порожнім")
+        parsed = urllib.parse.urlparse(clean)
+        if parsed.scheme.lower() not in ("http", "https"):
+            raise ValueError("Дозволені лише http:// або https:// посилання iCal")
+        host = (parsed.hostname or "").strip().lower()
+        if not host:
+            raise ValueError("Некоректний домен iCal")
+        if host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".internal", ".localhost")):
+            raise ValueError("Локальні адреси заборонені з міркувань безпеки (SSRF)")
+
+        def _check_ip(ip_str: str) -> None:
+            ip_obj = ipaddress.ip_address(ip_str)
+            if (
+                ip_obj.is_private
+                or ip_obj.is_loopback
+                or ip_obj.is_link_local
+                or ip_obj.is_multicast
+                or ip_obj.is_reserved
+                or ip_obj.is_unspecified
+            ):
+                raise ValueError(f"Приватна або службова IP-адреса заборонена (SSRF): {ip_str}")
+
+        try:
+            _check_ip(host)
+        except ValueError as err:
+            if "SSRF" in str(err):
+                raise
+            # Це доменне ім'я — перевіряємо, чи не резолвиться у приватну/metadata IP
+            try:
+                infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+                for info in infos:
+                    _check_ip(info[4][0])
+            except socket.gaierror:
+                pass
+        return clean
+
     def save_ical_url(self, url: str) -> None:
         """Зберігає приватне iCal-посилання Google Календаря для 1-клік синхронізації без OAuth."""
-        db_service.set_setting("google_calendar_ical_url", url.strip())
+        clean = self.validate_ical_url(url)
+        db_service.set_setting("google_calendar_ical_url", clean)
         self._cached_event = None
-        db_service.log_event("system", "google", "save_ical_url", {"url": url[:30]})
+        db_service.log_event("system", "google", "save_ical_url", {"url": clean[:30]})
 
     def __init__(self) -> None:
         self._access_token: Optional[str] = None
@@ -75,6 +155,7 @@ class GoogleCalendarService:
             "redirect_uri": self._get_redirect_uri(base_url),
             "response_type": "code",
             "scope": self.SCOPES,
+            "state": generate_oauth_state("google"),
             "access_type": "offline",
             "prompt": "consent",
         }
@@ -170,8 +251,17 @@ class GoogleCalendarService:
         if not url:
             return []
         try:
+            import asyncio
+            await asyncio.to_thread(self.validate_ical_url, url)
             client = http_pool.get()
-            res = await client.get(url, timeout=10.0, follow_redirects=True)
+            res = await client.get(url, timeout=10.0, follow_redirects=False)
+            if res.status_code in (301, 302, 303, 307, 308):
+                loc = res.headers.get("location", "")
+                if not loc:
+                    return []
+                next_url = urllib.parse.urljoin(url, loc)
+                await asyncio.to_thread(self.validate_ical_url, next_url)
+                res = await client.get(next_url, timeout=10.0, follow_redirects=False)
             if res.status_code != 200:
                 return []
             content = res.text
@@ -195,11 +285,11 @@ class GoogleCalendarService:
 
             try:
                 if len(raw_start) == 8:
-                    dt = datetime.datetime.strptime(raw_start, "%Y%m%d").replace(tzinfo=datetime.timezone.utc)
+                    dt = datetime.datetime.strptime(raw_start, "%Y%m%d").replace(tzinfo=KYIV_TZ)
                 elif raw_start.endswith("Z"):
                     dt = datetime.datetime.strptime(raw_start, "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc)
                 else:
-                    dt = datetime.datetime.strptime(raw_start, "%Y%m%dT%H%M%S").replace(tzinfo=datetime.timezone.utc)
+                    dt = datetime.datetime.strptime(raw_start, "%Y%m%dT%H%M%S").replace(tzinfo=KYIV_TZ)
             except Exception:
                 continue
 
@@ -207,8 +297,7 @@ class GoogleCalendarService:
             if start_ts < (now_ts - 1800):
                 continue
 
-            kyiv_tz = datetime.timezone(datetime.timedelta(hours=2))
-            kyiv_dt = dt.astimezone(kyiv_tz)
+            kyiv_dt = dt.astimezone(KYIV_TZ)
             time_str = kyiv_dt.strftime("%H:%M")
             date_str = kyiv_dt.strftime("%d.%m")
             diff_sec = start_ts - now_ts
@@ -261,37 +350,40 @@ class GoogleCalendarService:
             if not items:
                 return None
 
-                item = items[0]
-                summary = item.get("summary", "Подія")
-                start_raw = item.get("start", {}).get("dateTime") or item.get("start", {}).get("date")
+            item = items[0]
+            summary = item.get("summary", "Подія")
+            start_raw = item.get("start", {}).get("dateTime") or item.get("start", {}).get("date")
 
-                start_ts = now
-                time_display = "--:--"
-                date_display = ""
-                if start_raw:
-                    try:
-                        dt = datetime.datetime.fromisoformat(str(start_raw).replace("Z", "+00:00"))
-                        start_ts = dt.timestamp()
-                        time_display = dt.strftime("%H:%M")
-                        date_display = dt.strftime("%d.%m")
-                    except Exception:
-                        if "T" in str(start_raw):
-                            time_display = str(start_raw).split("T")[1][:5]
+            start_ts = now
+            time_display = "--:--"
+            date_display = ""
+            if start_raw:
+                try:
+                    dt = datetime.datetime.fromisoformat(str(start_raw).replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=KYIV_TZ)
+                    kyiv_dt = dt.astimezone(KYIV_TZ)
+                    start_ts = kyiv_dt.timestamp()
+                    time_display = kyiv_dt.strftime("%H:%M")
+                    date_display = kyiv_dt.strftime("%d.%m")
+                except Exception:
+                    if "T" in str(start_raw):
+                        time_display = str(start_raw).split("T")[1][:5]
 
-                diff_sec = start_ts - now
-                min_until = int(diff_sec // 60)
+            diff_sec = start_ts - now
+            min_until = int(diff_sec // 60)
 
-                return {
-                    "id": item.get("id", f"g_{int(start_ts)}"),
-                    "summary": summary[:32],
-                    "time": time_display,
-                    "date": date_display,
-                    "start_ts": start_ts,
-                    "is_today": True,
-                    "is_soon": (0 <= diff_sec <= 900),  # <= 15 хвилин
-                    "min_until": max(0, min_until),
-                    "source": "google",
-                }
+            return {
+                "id": item.get("id", f"g_{int(start_ts)}"),
+                "summary": summary[:32],
+                "time": time_display,
+                "date": date_display,
+                "start_ts": start_ts,
+                "is_today": True,
+                "is_soon": (0 <= diff_sec <= 900),  # <= 15 хвилин
+                "min_until": max(0, min_until),
+                "source": "google",
+            }
         except Exception as e:
             logger.warning("Google Calendar fetch error: %s", e)
             return None
@@ -362,13 +454,13 @@ class GoogleCalendarService:
                 }
                 headers = {"Authorization": f"Bearer {self._access_token}", "Content-Type": "application/json"}
                 try:
-                    async with httpx.AsyncClient(timeout=8.0) as client:
-                        res = await client.post(self.CALENDAR_API, json=body, headers=headers)
-                        if res.status_code in (200, 201):
-                            g_data = res.json()
-                            event_id = g_data.get("id", event_id)
-                            source = "google"
-                            logger.info("Event successfully created in Google Calendar: %s", summary)
+                    client = http_pool.get()
+                    res = await client.post(self.CALENDAR_API, json=body, headers=headers, timeout=8.0)
+                    if res.status_code in (200, 201):
+                        g_data = res.json()
+                        event_id = g_data.get("id", event_id)
+                        source = "google"
+                        logger.info("Event successfully created in Google Calendar: %s", summary)
                 except Exception as e:
                     logger.warning("Failed to push event to Google Calendar: %s", e)
 
@@ -394,8 +486,7 @@ class GoogleCalendarService:
             try:
                 headers = {"Authorization": f"Bearer {self._access_token}"}
                 url = f"{self.CALENDAR_API}/{event_id}"
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    await client.delete(url, headers=headers)
+                await http_pool.get().delete(url, headers=headers, timeout=8.0)
             except Exception as e:
                 logger.warning("Failed to delete event from Google Calendar: %s", e)
 
@@ -425,31 +516,34 @@ class GoogleCalendarService:
                 }
                 headers = {"Authorization": f"Bearer {self._access_token}"}
                 try:
-                    async with httpx.AsyncClient(timeout=8.0) as client:
-                        res = await client.get(self.CALENDAR_API, params=params, headers=headers)
-                        if res.status_code == 200:
-                            for item in res.json().get("items", []):
-                                summary = item.get("summary", "Без назви")
-                                start_raw = item.get("start", {}).get("dateTime") or item.get("start", {}).get("date")
-                                time_display = "--:--"
-                                date_display = ""
-                                start_ts = now
-                                if start_raw:
-                                    try:
-                                        dt = datetime.datetime.fromisoformat(str(start_raw).replace("Z", "+00:00"))
-                                        start_ts = dt.timestamp()
-                                        time_display = dt.strftime("%H:%M")
-                                        date_display = dt.strftime("%d.%m")
-                                    except Exception:
-                                        pass
-                                events.append({
-                                    "id": item.get("id", ""),
-                                    "summary": summary,
-                                    "date": date_display,
-                                    "time": time_display,
-                                    "start_ts": start_ts,
-                                    "source": "google",
-                                })
+                    client = http_pool.get()
+                    res = await client.get(self.CALENDAR_API, params=params, headers=headers, timeout=8.0)
+                    if res.status_code == 200:
+                        for item in res.json().get("items", []):
+                            summary = item.get("summary", "Без назви")
+                            start_raw = item.get("start", {}).get("dateTime") or item.get("start", {}).get("date")
+                            time_display = "--:--"
+                            date_display = ""
+                            start_ts = now
+                            if start_raw:
+                                try:
+                                    dt = datetime.datetime.fromisoformat(str(start_raw).replace("Z", "+00:00"))
+                                    if dt.tzinfo is None:
+                                        dt = dt.replace(tzinfo=KYIV_TZ)
+                                    kyiv_dt = dt.astimezone(KYIV_TZ)
+                                    start_ts = kyiv_dt.timestamp()
+                                    time_display = kyiv_dt.strftime("%H:%M")
+                                    date_display = kyiv_dt.strftime("%d.%m")
+                                except Exception:
+                                    pass
+                            events.append({
+                                "id": item.get("id", ""),
+                                "summary": summary,
+                                "date": date_display,
+                                "time": time_display,
+                                "start_ts": start_ts,
+                                "source": "google",
+                            })
                 except Exception as e:
                     logger.warning("Error fetching upcoming Google events: %s", e)
 

@@ -189,7 +189,7 @@ public:
         state.triggerLedNotification(NOTIFY_CYAN_WAVE, false);
     }
 
-    static void buildStatusJson(AppState& state, char* out, size_t max_len) {
+    static void buildStatusJson(AppState& state, char* out, size_t max_len, bool consume_events = false) {
         char t_str[10];
         state.getTimeString(t_str, sizeof(t_str));
 
@@ -202,20 +202,24 @@ public:
         if (state.oracle_online && state.oracle_manages_bot) {
             ack_flag = state.cmd_send_tg_ack;
             ping_val = state.cmd_send_meme_ping;
-            state.cmd_send_tg_ack    = false;
-            state.cmd_send_meme_ping = 0;
+            if (consume_events) {
+                state.cmd_send_tg_ack    = false;
+                state.cmd_send_meme_ping = 0;
+            }
         }
         sp_act = state.cmd_spotify_action;
-        state.cmd_spotify_action = 0;
         alarm_off_flag = state.alarm_dismissed;
-        state.alarm_dismissed = false;
+        if (consume_events) {
+            state.cmd_spotify_action = 0;
+            state.alarm_dismissed = false;
+        }
         portEXIT_CRITICAL(&state.mux);
 
-        // Відсікання відправки дефолтної заглушки 750 мм до першого успішного читання BMP280
-        float send_p = (state.bmp_connected && fabs(state.pressure - 750.0f) >= 0.05f) ? state.pressure : 0.0f;
+        // Чесна передача тиску за прапорцем pressure_valid (не відкидаємо реальні 750.0 мм!)
+        float send_p = state.pressure_valid ? state.pressure : 0.0f;
 
         snprintf(out, max_len,
-                 "{\"fw\":\"%s\",\"t\":%.1f,\"h\":%.0f,\"p\":%.0f,\"p_diff\":%.1f,\"l\":%d,"
+                 "{\"fw\":\"%s\",\"t\":%.1f,\"h\":%.0f,\"p\":%.1f,\"p_diff\":%.1f,\"l\":%d,"
                  "\"m\":%d,\"m_name\":\"%s\","
                  "\"auto_b\":%s,\"b_idx\":%d,\"b_pct\":%d,"
                  "\"vol\":%u,\"muted\":%s,\"t_beep\":%s,\"t_prof\":%u,\"dnd\":%s,"
@@ -228,10 +232,10 @@ public:
                  "\"claim\":\"%s\","
                  "\"alarm_off\":%s,"
                  "\"ack\":%s,\"ping\":%u,"
-                 "\"ota\":%u,\"ws_rec\":%u,\"scr_ang\":%d,\"sav_f\":%u,\"anm_f\":%u,"
+                 "\"ota\":%u,\"ota_pct\":%u,\"ws_rec\":%u,\"scr_ang\":%d,\"sav_f\":%u,\"anm_f\":%u,"
                  "\"cpu_mhz\":%u,\"chip_t\":%.1f,"
                  "\"stk_net\":%lu,\"stk_cld\":%lu,\"stk_led\":%lu,"
-                 "\"led_bot\":%u,\"led_bak\":%u,\"led_cnt\":%u,\"led_off\":%u,\"led_rev\":%s,\"led_ma\":%u,\"t_off\":%.1f,\"h_off\":%.0f,\"p_off\":%.0f}",
+                 "\"led_bot\":%u,\"led_bak\":%u,\"led_cnt\":%u,\"led_off\":%u,\"led_rev\":%s,\"led_ma\":%u,\"t_off\":%.1f,\"h_off\":%.0f,\"p_off\":%.0f,\"up\":%lu,\"ota_sha\":\"%s\"}",
                  Config::FW_VERSION,
                  state.temperature, state.humidity, send_p, state.pressure_diff, state.light_percent,
                  state.light_mode, getModeNameUa(state.light_mode),
@@ -249,20 +253,23 @@ public:
                  state.claim_secret,
                  alarm_off_flag ? "true" : "false",
                  ack_flag ? "true" : "false", ping_val,
-                 state.ota_in_progress ? 1 : 0, (unsigned int)state.ws_reconnect_cnt,
+                 state.ota_in_progress ? 1 : 0, (unsigned int)state.ota_progress.load(), (unsigned int)state.ws_reconnect_cnt,
                  (int)state.screen_angle, (unsigned int)state.saver_num_frames, (unsigned int)state.anim_frames_count,
-                 (unsigned int)getCpuFrequencyMhz(), (float)temperatureRead(),
+                 (unsigned int)getCpuFrequencyMhz(), (float)state.chip_temp,
                  (unsigned long)state.stk_net, (unsigned long)state.stk_cloud, (unsigned long)state.stk_led,
                  (unsigned int)state.led_layout.bottom_count, (unsigned int)state.led_layout.back_count,
                  (unsigned int)state.led_layout.totalCount(), (unsigned int)state.led_layout.bottom_offset,
                  state.led_layout.reversed ? "true" : "false",
                  (unsigned int)(state.led_layout.max_current_ma_div10 * 10),
-                  state.temp_offset, state.humidity_offset, state.pressure_offset);
+                  state.temp_offset, state.humidity_offset, state.pressure_offset,
+                  (unsigned long)(millis() / 1000UL), state.last_ota_sha256);
     }
 
     static void buildInboxJson(AppState& state, char* out, size_t max_len) {
         size_t pos = snprintf(out, max_len, "{\"unread\":%s,\"messages\":[", state.tg_unread ? "true" : "false");
+        if (pos >= max_len) pos = max_len > 0 ? max_len - 1 : 0;
         for (uint8_t i = 0; i < state.inbox_count; i++) {
+            if (pos + 8 >= max_len) break;
             char raw_s[36], raw_m[128], tm[8];
             portENTER_CRITICAL(&state.mux);
             strncpy(raw_s, state.inbox[i].sender, sizeof(raw_s) - 1); raw_s[sizeof(raw_s) - 1] = '\0';
@@ -274,11 +281,12 @@ public:
             sanitizeJsonStr(raw_s, safe_s, sizeof(safe_s));
             sanitizeJsonStr(raw_m, safe_m, sizeof(safe_m));
 
-            int w = snprintf(out + pos, max_len - pos - 4,
+            size_t avail = max_len - pos - 4;
+            int w = snprintf(out + pos, avail,
                              "%s{\"sender\":\"%s\",\"text\":\"%s\",\"time\":\"%s\"}",
                              (i == 0) ? "" : ",", safe_s, safe_m, tm);
-            if (w > 0 && pos + w < max_len - 4) pos += w;
+            if (w > 0 && (size_t)w < avail) pos += (size_t)w;
         }
-        snprintf(out + pos, max_len - pos, "]}");
+        if (pos < max_len) snprintf(out + pos, max_len - pos, "]}");
     }
 };

@@ -11,6 +11,7 @@ from fastapi import UploadFile, HTTPException
 
 from app.core.config import settings
 from app.core.memory_guard import memory_guard
+from app.core.security import sign_box_url
 from app.services.database_service import db_service
 from app.services.state_service import state_service
 
@@ -234,11 +235,12 @@ class MediaService:
         raw_bytes: bytes,
         save_name: str = "",
         reaction_slot: int = 0,
+        allow_video_fallback: bool = True,
     ) -> Dict[str, Any]:
         from PIL import Image
 
         is_video = (len(raw_bytes) > 8 and raw_bytes[4:8] == b"ftyp") or raw_bytes[:4] == b"\x1a\x45\xdf\xa3"
-        if is_video:
+        if is_video and allow_video_fallback:
             return cls._process_video_note_sync(raw_bytes, save_name, reaction_slot)
 
         frames_bytes: List[bytes] = []
@@ -249,8 +251,10 @@ class MediaService:
 
         try:
             img = Image.open(io.BytesIO(raw_bytes))
-        except Exception:
-            return cls._process_video_note_sync(raw_bytes, save_name, reaction_slot)
+        except Exception as img_err:
+            if allow_video_fallback:
+                return cls._process_video_note_sync(raw_bytes, save_name, reaction_slot)
+            raise ValueError(f"Unsupported or corrupted media format: {img_err}") from img_err
 
         with img:
             is_anim = getattr(img, "is_animated", False) and getattr(img, "n_frames", 1) > 1
@@ -303,13 +307,26 @@ class MediaService:
                 out_pattern,
             ]
             try:
-                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            except Exception:
-                return cls._process_media_sync(raw_bytes, save_name, reaction_slot)
+                subprocess.run(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=True,
+                    timeout=25.0,
+                )
+            except Exception as ff_err:
+                try:
+                    return cls._process_media_sync(
+                        raw_bytes, save_name, reaction_slot, allow_video_fallback=False
+                    )
+                except Exception:
+                    raise ValueError(f"Failed to decode video or image media: {ff_err}") from ff_err
 
             frame_files = sorted(glob.glob(os.path.join(tmpdir, "frame_*.png")))
             if not frame_files:
-                return cls._process_media_sync(raw_bytes, save_name, reaction_slot)
+                return cls._process_media_sync(
+                    raw_bytes, save_name, reaction_slot, allow_video_fallback=False
+                )
 
             frames_bytes: List[bytes] = []
             ambi_rgb = (56, 189, 248)
@@ -351,8 +368,9 @@ class MediaService:
 
     @staticmethod
     def _resolve_media_host(base_url: str) -> str:
-        host = state_service.resolve_public_url(base_url)
-        return host if "89.168.126.103" in host else "http://89.168.126.103:8000"
+        if settings.OTA_BASE_URL:
+            return settings.OTA_BASE_URL.rstrip("/")
+        return state_service.resolve_public_url(base_url).rstrip("/")
 
     async def process_video_note_and_enqueue(
         self,
@@ -365,8 +383,8 @@ class MediaService:
     ) -> Dict[str, Any]:
         meta = await asyncio.to_thread(self._process_video_note_sync, raw_bytes, save_name, reaction_slot)
         host = self._resolve_media_host(base_url)
-        media_url = f"{host}/api/v5/media/{meta['name']}.mbx?c={meta['crc']}"
-        frame_url = f"{host}/api/v1/media/frame.rgb565?v={int(time.time())}"
+        media_url = sign_box_url(f"{host}/api/v5/media/{meta['name']}.mbx?c={meta['crc']}", ttl_sec=86400)
+        frame_url = sign_box_url(f"{host}/api/v1/media/frame.rgb565?v={int(time.time())}", ttl_sec=86400)
         state_service.enqueue_raw(self._build_media_cmd(meta, media_url, frame_url, set_as_saver, media_timer_min))
         meta["media_url"] = media_url
         return meta
@@ -383,12 +401,10 @@ class MediaService:
         meta = await asyncio.to_thread(self._process_media_sync, raw_bytes, save_name, reaction_slot)
         host = self._resolve_media_host(base_url)
         slug = meta["name"] if (save_name or reaction_slot > 0) else "live"
-        media_url = f"{host}/api/v5/media/{slug}.mbx?c={meta['crc']}"
-        frame_url = f"{host}/api/v1/media/frame.rgb565?v={int(time.time())}"
+        media_url = sign_box_url(f"{host}/api/v5/media/{slug}.mbx?c={meta['crc']}", ttl_sec=86400)
+        frame_url = sign_box_url(f"{host}/api/v1/media/frame.rgb565?v={int(time.time())}", ttl_sec=86400)
         cmd_dict = self._build_media_cmd(meta, media_url, frame_url, set_as_saver, media_timer_min)
         state_service.enqueue_raw(cmd_dict)
-        from app.core.events import realtime_hub
-        await realtime_hub.push_to_box(cmd_dict)
         meta["media_url"] = media_url
         return meta
 
@@ -423,8 +439,8 @@ class MediaService:
                 f_dst.write(raw_mbx[16:16 + 115200])
 
         host = self._resolve_media_host(base_url)
-        media_url = f"{host}/api/v5/media/{safe_name}.mbx?c={info['crc32_hex']}"
-        frame_url = f"{host}/api/v1/media/frame.rgb565?v={int(time.time())}"
+        media_url = sign_box_url(f"{host}/api/v5/media/{safe_name}.mbx?c={info['crc32_hex']}", ttl_sec=86400)
+        frame_url = sign_box_url(f"{host}/api/v1/media/frame.rgb565?v={int(time.time())}", ttl_sec=86400)
         ambi = [info["ambi_r"], info["ambi_g"], info["ambi_b"]]
         meta = {
             "name": safe_name,
@@ -438,14 +454,6 @@ class MediaService:
         cmd_dict = self._build_media_cmd(meta, media_url, frame_url, set_as_saver, media_timer_min)
 
         state_service.enqueue_raw(cmd_dict)
-        from app.core.events import realtime_hub
-        try:
-            import asyncio
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                asyncio.create_task(realtime_hub.push_to_box(cmd_dict))
-        except Exception:
-            pass
         return {
             "ok": True,
             "name": safe_name,

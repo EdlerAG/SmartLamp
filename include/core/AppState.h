@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include <atomic>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include "Config.h"
@@ -36,7 +37,7 @@ struct AppState {
     // Системні стани інтерфейсу (Рівень А)
     volatile SystemUiState sys_ui_state         = SystemUiState::SYS_BOOT_SPLASH;
     volatile uint32_t      boot_splash_start_ms = 0;
-    volatile bool          onboarded            = false;
+    std::atomic<bool>      onboarded{false};
     volatile OnboardingStep onboarding_step     = OnboardingStep::WIZ_STEP_WELCOME_SOUND;
     volatile uint32_t      onboarding_ready_ms  = 0;
     volatile uint32_t      diag_opened_ms       = 0;
@@ -51,6 +52,7 @@ struct AppState {
     volatile bool  sht_connected   = false;
     volatile bool  bmp_connected   = false;
     volatile bool  sensors_valid   = false;
+    volatile bool  pressure_valid  = false;
     volatile float temp_offset     = -0.8f; // Базове зміщення для компенсації тепла ESP32+LCD всередині корпусу (-2.2°C)
     volatile float humidity_offset = 0.0f;  // Калібрувальне зміщення вологості (%)
     volatile float pressure_offset = 0.0f;  // Калібрувальне зміщення тиску (мм рт. ст.)
@@ -205,7 +207,7 @@ struct AppState {
     // Активність користувача та мережі
     volatile uint32_t last_user_activity_ms = 0;
     volatile uint32_t last_net_activity_ms  = 0;
-    volatile bool     ui_force_dirty        = true;
+    std::atomic<bool> ui_force_dirty{true};
 
     // --- МУЛЬТИКАДРОВИЙ ПРОГРАВАЧ ГІФОК ТА НАЛІПОК У PSRAM (v4.5) ---
     uint8_t*          psram_anim_buf        = nullptr; // Буфер під активні стріми (до 36 кадрів)
@@ -367,19 +369,19 @@ struct AppState {
 
     // --- ЗВУКОВА ПІДСИСТЕМА I2S ТА МУТЕ-КОНТРОЛЬ (v4.5) ---
     volatile uint8_t  audio_volume             = Config::DEFAULT_VOLUME; // 0..21
-    volatile bool     audio_muted              = false; // Повне відключення звуку (100% тиша)
-    volatile bool     touch_beep_enabled       = true;  // Тактильні кліки сенсорних кнопок
+    std::atomic<bool> audio_muted{false};       // Повне відключення звуку (100% тиша)
+    std::atomic<bool> touch_beep_enabled{true}; // Тактильні кліки сенсорних кнопок
     volatile uint8_t  touch_click_profile      = 0;     // 0: Apple Tock, 1: Wood Tap, 2: Soft Pop
-    volatile bool     audio_settings_dirty     = false;
+    std::atomic<bool> audio_settings_dirty{false};
     volatile uint32_t audio_settings_change_ms = 0;
-    volatile bool     dnd_mode                 = false; // Режим "Не турбувати" (DND)
+    std::atomic<bool> dnd_mode{false};          // Режим "Не турбувати" (DND)
 
     // --- ОСОБИСТИЙ КАЛЕНДАР НАСТІ ТА ТИХІ ГОДИНИ (v5.0) ---
     char              cal_summary[36]       = "";
     char              cal_time[10]          = "";
     volatile bool     cal_is_soon           = false;
     volatile bool     cal_active            = false;
-    volatile bool     quiet_hours_active    = false;
+    std::atomic<bool> quiet_hours_active{false};
 
     // --- POMODORO ФОКУС-ТАЙМЕР (v5.1 - v5.3) ---
     volatile bool     pomo_active           = false;
@@ -401,44 +403,51 @@ struct AppState {
     volatile bool     birthday_celebrate_active = false;
     volatile uint32_t birthday_celebrate_end_ms = 0;
 
-    // Процедурні тригери синтезатора
-    volatile bool     trig_boot_chord       = false;
-    volatile bool     trig_notify_bell      = false;
-    volatile uint8_t  trig_reaction_synth   = 0; // 2..6
+    // Процедурні тригери синтезатора (lock-free між ядрами)
+    std::atomic<bool>    trig_boot_chord{false};
+    std::atomic<bool>    trig_notify_bell{false};
+    std::atomic<uint8_t> trig_reaction_synth{0}; // 2..6
 
     // Відкладене збереження в NVS
-    volatile bool     settings_dirty     = false;
+    std::atomic<bool> settings_dirty{false};
     volatile uint32_t settings_change_ms = 0;
-    volatile bool     tg_config_dirty    = false;
-    volatile bool     cloud_config_dirty = false;
+    std::atomic<bool> tg_config_dirty{false};
+    std::atomic<bool> cloud_config_dirty{false};
+    std::atomic<bool> cmd_mark_onboarded{false};
 
     // Стан сенсорних кнопок
     volatile bool btn_l_pressed = false;
     volatile bool btn_t_pressed = false;
     volatile bool btn_r_pressed = false;
 
-    // Мережа, TLS-захист та Oracle Cloud
-    volatile bool    wifi_connected      = false;
-    volatile bool    ap_mode_active      = false;
-    volatile uint8_t ap_clients          = 0;
-    volatile bool    wifi_sleeping       = false;
-    volatile int8_t  wifi_rssi           = -60;
-    volatile bool    cmd_start_ap        = false;
-    volatile bool    cmd_reboot          = false;
-    volatile bool    cmd_clear_cache     = false;
-    volatile bool    time_synced         = false;
-    volatile bool    had_blackout_drop   = false;
-    volatile bool    tls_in_flight       = false;
-    volatile bool    oracle_online       = false;
-    volatile bool    oracle_manages_bot  = false;
-    volatile bool    has_more_cloud_cmds = false;
-    volatile bool    audio_playing       = false;
-    char             reset_reason[16]    = "UNKNOWN";
-    volatile uint32_t last_cloud_sync_ms = 0;
-    volatile uint32_t last_screen_switch_ms = 0;
-    volatile uint16_t cloud_sync_ok_cnt  = 0;
-    volatile uint16_t cloud_sync_err_cnt = 0;
-    volatile uint16_t ws_reconnect_cnt   = 0;
+    // Мережа, TLS-захист та Oracle Cloud (std::atomic для між'ядерної безпеки Core 0 <-> Core 1)
+    std::atomic<bool>     wifi_connected{false};
+    std::atomic<bool>     ap_mode_active{false};
+    volatile uint8_t      ap_clients          = 0;
+    volatile bool         wifi_sleeping       = false;
+    volatile int8_t       wifi_rssi           = -60;
+    std::atomic<bool>     cmd_start_ap{false};
+    std::atomic<bool>     cmd_connect_wifi{false};
+    std::atomic<bool>     cmd_reboot{false};
+    std::atomic<bool>     cmd_rollback{false};
+    std::atomic<bool>     cmd_factory_reset{false};
+    std::atomic<bool>     cmd_reload_cloud_ws{false};
+    std::atomic<bool>     cmd_clear_cache{false};
+    std::atomic<bool>     has_saved_wifi{false};
+    std::atomic<bool>     time_synced{false};
+    volatile float        chip_temp           = 0.0f;
+    volatile bool         had_blackout_drop   = false;
+    std::atomic<bool>     tls_in_flight{false};
+    std::atomic<bool>     oracle_online{false};
+    std::atomic<bool>     oracle_manages_bot{false};
+    std::atomic<bool>     has_more_cloud_cmds{false};
+    std::atomic<bool>     audio_playing{false};
+    char                  reset_reason[16]    = "UNKNOWN";
+    volatile uint32_t     last_cloud_sync_ms  = 0;
+    volatile uint32_t     last_screen_switch_ms = 0;
+    std::atomic<uint16_t> cloud_sync_ok_cnt{0};
+    std::atomic<uint16_t> cloud_sync_err_cnt{0};
+    std::atomic<uint16_t> ws_reconnect_cnt{0};
 
     char wifi_ssid[33]  = "Підключення...";
     char ip_address[20] = "0.0.0.0";
@@ -446,8 +455,8 @@ struct AppState {
     char date_str[16]   = "---";
 
     // Черги URL для OTA, Аудіо (I2S) та Анімацій (.mbx / .rgb565)
-    volatile bool    ota_in_progress = false;
-    volatile uint8_t ota_progress    = 0;
+    std::atomic<bool>    ota_in_progress{false};
+    std::atomic<uint8_t> ota_progress{0};
 
     // Touch Ripple & WiFi Combo states (v5.6)
     volatile int16_t  touch_ripple_angle = -999; // -90 (Left), 0 (Top), +90 (Right)
@@ -459,10 +468,11 @@ struct AppState {
         touch_ripple_ms = millis();
     }
 
-    char pending_ota_url[160]        = "";
+    char pending_ota_url[256]        = "";
     char pending_ota_sha256[65]      = "";
-    char pending_audio_url[160]      = "";
-    char pending_media_url[160]      = "";
+    char last_ota_sha256[65]         = "";
+    char pending_audio_url[256]      = "";
+    char pending_media_url[256]      = "";
     char pending_media_name[32]      = "";
     char pending_media_crc[16]       = "";
     volatile bool pending_media_is_saver = false;
@@ -529,7 +539,7 @@ struct AppState {
 
     bool isAlarmActive(uint32_t now) {
         if (!alarm_active) return false;
-        if (alarm_active_until_ms > 0 && now >= alarm_active_until_ms) {
+        if (alarm_active_until_ms > 0 && (int32_t)(now - alarm_active_until_ms) >= 0) {
             portENTER_CRITICAL(&mux);
             alarm_active = false;
             alarm_active_until_ms = 0;
@@ -689,7 +699,8 @@ struct AppState {
         } else {
             pomo_paused = true;
             pomo_paused_at_ms = now;
-            pomo_paused_rem_ms = (pomo_end_ms > now) ? (pomo_end_ms - now) : 0;
+            int32_t rem = (int32_t)(pomo_end_ms - now);
+            pomo_paused_rem_ms = (rem > 0) ? (uint32_t)rem : 0;
         }
         portEXIT_CRITICAL(&mux);
         ui_force_dirty = true;
@@ -713,8 +724,9 @@ struct AppState {
         if (!pomo_active) return 0;
         if (pomo_paused) return (uint16_t)(pomo_paused_rem_ms / 1000);
         uint32_t now = millis();
-        if (now >= pomo_end_ms) return 0;
-        return (uint16_t)((pomo_end_ms - now) / 1000);
+        int32_t rem = (int32_t)(pomo_end_ms - now);
+        if (rem <= 0) return 0;
+        return (uint16_t)((uint32_t)rem / 1000);
     }
 
     void updatePomodoroLifecycle(uint32_t now) {
@@ -726,7 +738,7 @@ struct AppState {
             }
             return;
         }
-        if (now >= pomo_end_ms) {
+        if ((int32_t)(now - pomo_end_ms) >= 0) {
             portENTER_CRITICAL(&mux);
             if (!pomo_is_break) {
                 pomo_is_break = true;

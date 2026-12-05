@@ -11,8 +11,13 @@ class SharedHttpClient:
 
     def get(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            limits = httpx.Limits(max_connections=8, max_keepalive_connections=3, keepalive_expiry=45.0)
-            self._client = httpx.AsyncClient(limits=limits, timeout=10.0)
+            limits = httpx.Limits(max_connections=20, max_keepalive_connections=8, keepalive_expiry=45.0)
+            self._client = httpx.AsyncClient(
+                limits=limits,
+                timeout=10.0,
+                follow_redirects=True,
+                headers={"User-Agent": "SmartLamp-Cloud/8.0"},
+            )
         return self._client
 
     async def close(self) -> None:

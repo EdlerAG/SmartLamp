@@ -48,8 +48,8 @@ function setCachedValue(id, val) {
 function renderNativeClimateChart(rawCh) {
   const canvas = document.getElementById('climateCanvas');
   if (!canvas || !rawCh || rawCh.length < 2) return;
-  // Фільтрація артефактних дефолтних заглушок 750.0 мм та 22.0°C
-  const ch = rawCh.filter(pt => pt && Math.abs(pt.p - 750.0) >= 0.2 && !(Math.abs(pt.t - 22.0) < 0.05 && Math.abs(pt.h - 50.0) < 0.1));
+  // Фільтрація лише точного дефолтного stub-триплету та нереальних меж барометра
+  const ch = rawCh.filter(pt => pt && pt.p >= 650.0 && pt.p <= 850.0 && !(Math.abs(pt.t - 22.0) < 0.05 && Math.abs(pt.h - 50.0) < 0.1 && Math.abs(pt.p - 750.0) < 0.05));
   if (ch.length < 2) return;
   try { localStorage.setItem('mb_climate_cache', JSON.stringify(ch)); } catch(_) {}
   const rect = canvas.getBoundingClientRect();
@@ -160,25 +160,41 @@ function renderNativeClimateChart(rawCh) {
   ctx.fillText('● Барометр (мм)', w - padR, 14);
 }
 
-// Tab Switching System (Zero-Reload / Instant Response)
+// Tab Switching System (Progressive View Transitions API + Instant Response)
 function switchTab(tabId) {
-  const tabs = ['music', 'light', 'climate', 'routine', 'system'];
-  tabs.forEach(t => {
-    const view = document.getElementById('view-' + t);
-    if (view) view.style.display = (t === tabId) ? 'block' : 'none';
-    const topBtn = document.getElementById('tab-btn-' + t);
-    if (topBtn) topBtn.classList.toggle('active', t === tabId);
-    const botBtn = document.getElementById('bnav-' + t);
-    if (botBtn) botBtn.classList.toggle('active', t === tabId);
-  });
-  localStorage.setItem('mb_active_tab', tabId);
-  if (tabId === 'climate') {
-    if (!window._lastClimateData || window._lastClimateData.length <= 1) {
-      pollState(true);
-    } else {
-      setTimeout(() => { if (window._lastClimateData) renderNativeClimateChart(window._lastClimateData); }, 60);
+  const applySwitch = () => {
+    const tabs = ['music', 'light', 'climate', 'routine', 'system'];
+    tabs.forEach(t => {
+      const view = document.getElementById('view-' + t);
+      if (view) view.style.display = (t === tabId) ? 'block' : 'none';
+      const topBtn = document.getElementById('tab-btn-' + t);
+      if (topBtn) topBtn.classList.toggle('active', t === tabId);
+      const botBtn = document.getElementById('bnav-' + t);
+      if (botBtn) botBtn.classList.toggle('active', t === tabId);
+    });
+    localStorage.setItem('mb_active_tab', tabId);
+    if (tabId === 'light') {
+      renderLedRing(currentLightMode, currentBrtPct);
+    } else if (tabId === 'climate') {
+      if (!window._lastClimateData || window._lastClimateData.length <= 1) {
+        pollState(true);
+      } else {
+        setTimeout(() => { if (window._lastClimateData) renderNativeClimateChart(window._lastClimateData); }, 60);
+      }
     }
+  };
+
+  const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (typeof document.startViewTransition === 'function' && !reducedMotion) {
+    try {
+      document.startViewTransition(applySwitch);
+    } catch (_) {
+      applySwitch();
+    }
+  } else {
+    applySwitch();
   }
+
   if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
     try { window.Telegram.WebApp.HapticFeedback.impactOccurred('light'); } catch(_) {}
   }
@@ -228,7 +244,7 @@ function isSliderLocked(id) {
 }
 
 function bindSliderLockGuards() {
-  const ids = ['brtSlider', 'speedSlider', 'sliderR', 'sliderG', 'sliderB', 'sliderW', 'volSlider', 'scrAngleSlider', 'cfgMaxMa'];
+  const ids = ['brtSlider', 'speedSlider', 'sliderR', 'sliderG', 'sliderB', 'sliderW', 'volSlider', 'scrAngleSlider', 'cfgMaxMa', 'cfgBottomCount', 'cfgBackCount', 'cfgFrontOffset'];
   ids.forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
@@ -242,8 +258,9 @@ function bindSliderLockGuards() {
   });
 }
 
-// 🔧 LED Calibrator & Interactive Topology Controller
-let ledRingNodes = [];
+// 🔧 Hardware-Accelerated Canvas 2D LED Ring & Admin Calibrator
+let ledRingLayout = []; // [{ x, y, idx, zone, baseR }]
+let ledCanvasBound = false;
 let calSelectedPixel = -1;
 let calUntilTime = 0;
 let currentLedReverse = false;
@@ -253,6 +270,7 @@ function onLedNodeClick(idx, evt) {
     evt.preventDefault();
     evt.stopPropagation();
   }
+  if (window._currentUserRole !== 'admin') return;
   if (window.Telegram?.WebApp?.HapticFeedback) {
     try { window.Telegram.WebApp.HapticFeedback.impactOccurred('medium'); } catch(_) {}
   }
@@ -264,7 +282,7 @@ function onLedNodeClick(idx, evt) {
   const modeLabel = document.getElementById('ledRingMode');
   if (modeLabel) modeLabel.innerText = 'Калібратор';
   const badge = document.getElementById('calActiveBadge');
-  if (badge) badge.innerText = `Обрано LED #${idx}`;
+  if (badge) badge.innerText = `LED #${idx}`;
 
   sendCmd({ led_cal_px: idx });
   toast(`🔧 LED #${idx} світить бірюзовим маяком на шкатулці`);
@@ -313,7 +331,6 @@ function applyTopologyFromUi() {
     front_offset: ((off % 60) + 60) % 60,
     reversed: currentLedReverse,
     max_ma: Math.min(2500, Math.max(500, ma)),
-    // Застарілі поля для сумісності
     led_count: bot + bak,
     led_offset: off,
     led_reverse: currentLedReverse,
@@ -322,165 +339,184 @@ function applyTopologyFromUi() {
 
   sendCmd(payload);
   buildLedRing();
+  renderLedRing();
   toast(`Топологія: Дно ${payload.bottom_count} + Стіна ${payload.back_count} LED, зсув ${payload.front_offset}`);
 }
 
 function buildLedRing() {
-  const svg = document.getElementById('ledRingSvg');
-  if (!svg) return;
-  svg.innerHTML = '';
-  ledRingNodes = [];
+  const canvas = document.getElementById('ledRingCanvas');
+  if (!canvas) return;
 
+  ledRingLayout = [];
   const cx = 110, cy = 110;
-  const botCnt = parseInt(document.getElementById('cfgBottomCount')?.value || 36, 10);
-  const bakCnt = parseInt(document.getElementById('cfgBackCount')?.value || 24, 10);
+  const botCnt = Math.min(60, Math.max(1, parseInt(document.getElementById('cfgBottomCount')?.value || 36, 10)));
+  const bakCnt = Math.min(60, Math.max(0, parseInt(document.getElementById('cfgBackCount')?.value || 24, 10)));
 
-  // 1. Зона 1: Внутрішнє коло (Дно / Underglow на стіл)
-  const rBot = 65;
+  // Зона 1: Внутрішнє коло (Дно / Underglow)
+  const rBot = 66;
   for (let i = 0; i < botCnt; i++) {
-    // 0 index знаходиться під екраном (внизу: angle = PI/2)
     const angle = (i / botCnt) * 2 * Math.PI + (Math.PI / 2);
-    const x = cx + rBot * Math.cos(angle);
-    const y = cy + rBot * Math.sin(angle);
-
-    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    circle.setAttribute('cx', x.toFixed(2));
-    circle.setAttribute('cy', y.toFixed(2));
-    circle.setAttribute('r', '3.8');
-    circle.setAttribute('class', 'led-ring-node led-zone-bot');
-    circle.setAttribute('fill', '#38bdf8');
-    circle.setAttribute('opacity', '0.7');
-    circle.setAttribute('data-idx', String(i));
-    circle.setAttribute('title', `Дно #${i}`);
-
-    const hitCircle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    hitCircle.setAttribute('cx', x.toFixed(2));
-    hitCircle.setAttribute('cy', y.toFixed(2));
-    hitCircle.setAttribute('r', '9');
-    hitCircle.setAttribute('class', 'led-ring-hit');
-    hitCircle.addEventListener('click', (e) => onLedNodeClick(i, e));
-    hitCircle.addEventListener('touchstart', (e) => onLedNodeClick(i, e), { passive: false });
-
-    svg.appendChild(circle);
-    svg.appendChild(hitCircle);
-    ledRingNodes.push(circle);
+    ledRingLayout.push({
+      x: cx + rBot * Math.cos(angle),
+      y: cy + rBot * Math.sin(angle),
+      idx: i,
+      zone: 'bot',
+      baseR: 3.8
+    });
   }
 
-  // 2. Зона 2: Зовнішня дуга (Задня стінка / Wall-Wash на стіну)
-  const rBak = 94;
+  // Зона 2: Зовнішня дуга (Задня стінка / Wall-Wash)
+  const rBak = 95;
   for (let k = 0; k < bakCnt; k++) {
-    const globalIdx = botCnt + k;
-    // Дуга зверху (від 135° до 45° через верх, тобто від -3*PI/4 до -PI/4 або розмах 180°)
     const spanFrac = bakCnt > 1 ? (k / (bakCnt - 1)) : 0.5;
-    const arcAngle = (Math.PI * 0.85) - spanFrac * (Math.PI * 1.7); // верхня дуга
-    const x = cx + rBak * Math.cos(arcAngle);
-    const y = cy - rBak * Math.sin(arcAngle);
+    const arcAngle = (Math.PI * 0.85) - spanFrac * (Math.PI * 1.7);
+    ledRingLayout.push({
+      x: cx + rBak * Math.cos(arcAngle),
+      y: cy - rBak * Math.sin(arcAngle),
+      idx: botCnt + k,
+      zone: 'bak',
+      baseR: 4.3
+    });
+  }
 
-    const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    circle.setAttribute('cx', x.toFixed(2));
-    circle.setAttribute('cy', y.toFixed(2));
-    circle.setAttribute('r', '4.4');
-    circle.setAttribute('class', 'led-ring-node led-zone-bak');
-    circle.setAttribute('fill', '#f59e0b');
-    circle.setAttribute('opacity', '0.7');
-    circle.setAttribute('data-idx', String(globalIdx));
-    circle.setAttribute('title', `Стіна #${globalIdx}`);
-
-    const hitCircle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    hitCircle.setAttribute('cx', x.toFixed(2));
-    hitCircle.setAttribute('cy', y.toFixed(2));
-    hitCircle.setAttribute('r', '10');
-    hitCircle.setAttribute('class', 'led-ring-hit');
-    hitCircle.addEventListener('click', (e) => onLedNodeClick(globalIdx, e));
-    hitCircle.addEventListener('touchstart', (e) => onLedNodeClick(globalIdx, e), { passive: false });
-
-    svg.appendChild(circle);
-    svg.appendChild(hitCircle);
-    ledRingNodes.push(circle);
+  if (!ledCanvasBound) {
+    ledCanvasBound = true;
+    canvas.addEventListener('pointerdown', (e) => {
+      if (window._currentUserRole !== 'admin') return;
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const sx = ((e.clientX - rect.left) / rect.width) * 220;
+      const sy = ((e.clientY - rect.top) / rect.height) * 220;
+      let nearest = -1;
+      let bestDist2 = 144; // 12px logical hit radius
+      for (let i = 0; i < ledRingLayout.length; i++) {
+        const dx = ledRingLayout[i].x - sx;
+        const dy = ledRingLayout[i].y - sy;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestDist2) {
+          bestDist2 = d2;
+          nearest = ledRingLayout[i].idx;
+        }
+      }
+      if (nearest >= 0) onLedNodeClick(nearest, e);
+    });
   }
 }
 
-// 🌈 Live 20 FPS Client-Side Animation Loop
+function drawLedRingCanvas(mode, brt, step, isCalibrating) {
+  const canvas = document.getElementById('ledRingCanvas');
+  if (!canvas || !ledRingLayout.length) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const pxSize = Math.round(210 * dpr);
+  if (canvas.width !== pxSize || canvas.height !== pxSize) {
+    canvas.width = pxSize;
+    canvas.height = pxSize;
+  }
+
+  const scale = pxSize / 220;
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.clearRect(0, 0, 220, 220);
+
+  const isOff = (mode === 10 || brt === 0);
+  const total = ledRingLayout.length;
+  const baseOpacity = isOff ? 0.25 : Math.max(0.4, brt / 100);
+  const pulse = isCalibrating ? ((Math.sin(step * 0.25) + 1.0) * 0.5) : 0;
+
+  for (let i = 0; i < total; i++) {
+    const pt = ledRingLayout[i];
+    let fill = '#f59e0b';
+    let alpha = baseOpacity;
+    let r = pt.baseR;
+
+    if (isCalibrating) {
+      if (pt.idx === calSelectedPixel) {
+        fill = `hsl(175, 100%, ${45 + Math.round(pulse * 30)}%)`;
+        alpha = 1.0;
+        r = 5.2 + pulse * 2.2;
+      } else if (pt.idx % 10 === 0) {
+        fill = '#38bdf8';
+        alpha = 0.6;
+        r = 3.8;
+      } else {
+        fill = '#1e2536';
+        alpha = 0.2;
+        r = 2.8;
+      }
+    } else if (isOff) {
+      fill = '#1e2536';
+      alpha = 0.25;
+      r = 3.0;
+    } else {
+      switch (mode) {
+        case 0: fill = '#ff9820'; break;
+        case 1: fill = (i % 2 === 0) ? '#ff6600' : '#ff9900'; break;
+        case 2: fill = '#ffaa11'; break;
+        case 3: {
+          const fl = Math.sin(step * 0.3 + i * 0.4) * 0.25;
+          const hue = 15 + Math.floor((Math.sin(step * 0.15 + i * 0.8) + 1.0) * 15);
+          fill = `hsl(${hue}, 100%, ${45 + fl * 20}%)`;
+          alpha = Math.min(1.0, baseOpacity + fl);
+          break;
+        }
+        case 4: fill = (i / total < 0.5) ? '#e11d48' : '#f59e0b'; break;
+        case 5: fill = (i % 2 === 0) ? '#f43f5e' : '#ec4899'; break;
+        case 6: {
+          const w = (Math.sin(step * 0.1 + i * 0.2) + 1.0) * 0.5;
+          fill = `hsl(${Math.floor(150 + w * 40)}, 90%, ${45 + w * 20}%)`;
+          break;
+        }
+        case 7: fill = (i % 2 === 0) ? '#0284c7' : '#38bdf8'; break;
+        case 8: {
+          const head = Math.floor((step * 0.6) % total);
+          const dist = (i - head + total) % total;
+          if (dist === 0) { fill = '#ffffff'; alpha = 1.0; r = 5.0; }
+          else if (dist < 8) { fill = '#38bdf8'; alpha = Math.max(0.2, (1 - dist / 8) * baseOpacity); r = 4.0; }
+          else { fill = '#0c4a6e'; alpha = 0.3; r = 3.0; }
+          break;
+        }
+        case 9:
+          fill = `hsl(${Math.floor(((i + step * 0.5) % total) * (360 / total))}, 90%, 55%)`;
+          break;
+        case 11:
+          fill = window._spotifyCol1 ? ((i >= total * 0.25 && i <= total * 0.75) ? window._spotifyCol1 : (window._spotifyCol2 || '#f59e0b')) : '#1ed760';
+          break;
+        default:
+          fill = computeRgbwCss(customR, customG, customB, customW);
+          break;
+      }
+    }
+
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1.0;
+}
+
+// 🌈 Live 20 FPS Client-Side Canvas Loop (0% CPU when hidden or on other tabs!)
 let ringAnimStep = 0;
 function animateLedRingFrame() {
   if (document.hidden) return;
-  const activeTab = document.querySelector('.tab-content.active');
-  if (activeTab && activeTab.id !== 'tab-light') return;
-  if (!ledRingNodes.length) return;
+  const lightView = document.getElementById('view-light');
+  if (!lightView || lightView.style.display === 'none') return;
+  if (!ledRingLayout.length) buildLedRing();
+
   const now = Date.now();
   const isCalibrating = (now < calUntilTime && calSelectedPixel >= 0);
+  const animatedModes = (currentLightMode === 3 || currentLightMode === 6 || currentLightMode === 8 || currentLightMode === 9);
+  if (!isCalibrating && (!animatedModes || currentLightMode === 10 || currentBrtPct === 0)) return;
 
-  if (isCalibrating) {
-    const pulse = (Math.sin(ringAnimStep * 0.25) + 1.0) * 0.5;
-    const beaconColor = `hsl(175, 100%, ${45 + Math.round(pulse * 30)}%)`;
-
-    ledRingNodes.forEach((node, i) => {
-      if (i === calSelectedPixel) {
-        node.setAttribute('fill', beaconColor);
-        node.setAttribute('opacity', '1.0');
-        node.setAttribute('r', String(5 + pulse * 2.5));
-      } else if (i % 10 === 0) {
-        node.setAttribute('fill', '#38bdf8');
-        node.setAttribute('opacity', '0.6');
-        node.setAttribute('r', '4');
-      } else {
-        node.setAttribute('fill', '#1e2536');
-        node.setAttribute('opacity', '0.2');
-        node.setAttribute('r', '3');
-      }
-    });
-    ringAnimStep++;
-    return;
-  }
-
-  if (currentLightMode === 10 || currentBrtPct === 0) return;
-
-  const baseOpacity = Math.max(0.4, currentBrtPct / 100);
   ringAnimStep++;
-
-  if (currentLightMode === 9) {
-    ledRingNodes.forEach((node, i) => {
-      const hue = Math.floor(((i + ringAnimStep * 0.5) % 60) * 6);
-      node.setAttribute('fill', `hsl(${hue}, 90%, 55%)`);
-      node.setAttribute('opacity', String(baseOpacity));
-    });
-  } else if (currentLightMode === 8) {
-    const cometHead = Math.floor((ringAnimStep * 0.6) % 60);
-    ledRingNodes.forEach((node, i) => {
-      const dist = (i - cometHead + 60) % 60;
-      if (dist === 0) {
-        node.setAttribute('fill', '#ffffff');
-        node.setAttribute('opacity', '1.0');
-        node.setAttribute('r', '5');
-      } else if (dist < 8) {
-        node.setAttribute('fill', '#38bdf8');
-        node.setAttribute('opacity', String(Math.max(0.2, (1 - dist / 8) * baseOpacity)));
-        node.setAttribute('r', '4');
-      } else {
-        node.setAttribute('fill', '#0c4a6e');
-        node.setAttribute('opacity', '0.3');
-        node.setAttribute('r', '3');
-      }
-    });
-  } else if (currentLightMode === 3) {
-    ledRingNodes.forEach((node, i) => {
-      const flicker = Math.sin(ringAnimStep * 0.3 + i * 0.4) * 0.25;
-      const hue = 15 + Math.floor((Math.sin(ringAnimStep * 0.15 + i * 0.8) + 1.0) * 15);
-      node.setAttribute('fill', `hsl(${hue}, 100%, ${45 + flicker * 20}%)`);
-      node.setAttribute('opacity', String(Math.min(1.0, baseOpacity + flicker)));
-    });
-  } else if (currentLightMode === 6) {
-    ledRingNodes.forEach((node, i) => {
-      const w = (Math.sin(ringAnimStep * 0.1 + i * 0.2) + 1.0) * 0.5;
-      const hue = Math.floor(150 + w * 40);
-      node.setAttribute('fill', `hsl(${hue}, 90%, ${45 + w * 20}%)`);
-      node.setAttribute('opacity', String(baseOpacity));
-    });
-  }
+  drawLedRingCanvas(currentLightMode, currentBrtPct, ringAnimStep, isCalibrating);
 }
 
 function startLedRingLiveAnimation() {
-  setInterval(animateLedRingFrame, 50); // 20 FPS
+  setInterval(animateLedRingFrame, 50); // 20 FPS only when Light tab is visible
 }
 
 function computeRgbwCss(r, g, b, w) {
@@ -494,7 +530,7 @@ function computeRgbwCss(r, g, b, w) {
 }
 
 function renderLedRing(mode = currentLightMode, brt = currentBrtPct) {
-  if (!ledRingNodes.length) buildLedRing();
+  if (!ledRingLayout.length) buildLedRing();
   const isOff = (mode === 10 || brt === 0);
   const center = document.getElementById('ledRingCenter');
   const icon = document.getElementById('ledPwrIcon');
@@ -502,56 +538,18 @@ function renderLedRing(mode = currentLightMode, brt = currentBrtPct) {
   const modeLabel = document.getElementById('ledRingMode');
   const haloBadge = document.getElementById('haloModeBadge');
 
-  if (center) {
-    if (isOff) center.classList.remove('lamp-on');
-    else center.classList.add('lamp-on');
-  }
+  if (center) center.classList.toggle('lamp-on', !isOff);
   if (icon) icon.innerText = isOff ? '🌑' : '💡';
   if (brtLabel) brtLabel.innerText = isOff ? '0%' : `${brt}%`;
   if (modeLabel) modeLabel.innerText = MODES[mode] ? MODES[mode].replace(/^[^\w\sа-яіїєА-ЯІЇЄ]+/, '').trim() : 'Лампа';
   if (haloBadge) haloBadge.innerText = isOff ? 'ВИМКНЕНО' : (MODES[mode] ? MODES[mode].split(' ')[1] || 'СВІТЛО' : '60x SK6812');
 
-  const baseOpacity = isOff ? 0.2 : Math.max(0.4, brt / 100);
-
-  ledRingNodes.forEach((node, i) => {
-    if (isOff) {
-      node.setAttribute('fill', '#1e2536');
-      node.setAttribute('opacity', '0.25');
-      node.setAttribute('r', '3');
-      return;
-    }
-
-    let color = '#f59e0b';
-    switch (mode) {
-      case 0: color = '#ff9820'; break;
-      case 1: color = (i % 2 === 0) ? '#ff6600' : '#ff9900'; break;
-      case 2: color = '#ffaa11'; break;
-      case 3: color = (i % 3 === 0) ? '#ff2200' : ((i % 3 === 1) ? '#ff5500' : '#ff9900'); break;
-      case 4: color = (i / 60 < 0.5) ? '#e11d48' : '#f59e0b'; break;
-      case 5: color = (i % 2 === 0) ? '#f43f5e' : '#ec4899'; break;
-      case 6: color = (i / 60 < 0.5) ? '#10b981' : '#06b6d4'; break;
-      case 7: color = (i % 2 === 0) ? '#0284c7' : '#38bdf8'; break;
-      case 8: color = (i >= 25 && i <= 35) ? '#e0f2fe' : '#0369a1'; break;
-      case 9: color = `hsl(${Math.floor((i / 60) * 360)}, 90%, 55%)`; break;
-      case 11:
-        if (window._spotifyCol1) {
-          color = (i >= 15 && i <= 45) ? window._spotifyCol1 : (window._spotifyCol2 || '#f59e0b');
-        } else {
-          color = '#1ed760';
-        }
-        break;
-      default:
-        color = computeRgbwCss(customR, customG, customB, customW);
-        break;
-    }
-    node.setAttribute('fill', color);
-    node.setAttribute('opacity', String(baseOpacity));
-    node.setAttribute('r', '4');
-  });
+  const isCalibrating = (Date.now() < calUntilTime && calSelectedPixel >= 0);
+  drawLedRingCanvas(mode, brt, ringAnimStep, isCalibrating);
 }
 
 function onBrtSlider(val) {
-  const pct = parseInt(val, 10) || 1;
+  const pct = Math.max(1, Math.min(100, parseInt(val, 10) || 1));
   currentBrtPct = pct;
   const label = document.getElementById('brtVal');
   if (label) label.innerText = `${pct}%`;
@@ -559,7 +557,7 @@ function onBrtSlider(val) {
 
   clearTimeout(brtDebounceTimer);
   brtDebounceTimer = setTimeout(() => {
-    sendCmd({set_brt: String(pct)});
+    sendCmd({brt_pct: pct});
     toast(`Яскравість: ${pct}%`);
   }, 60);
 }
@@ -649,29 +647,76 @@ function toggleLampPower() {
 let currentMuted = false;
 let currentTouchBeep = true;
 
+let _toastTimer = null;
 function toast(msg){
   const t = document.getElementById('toast');
+  if (!t) return;
   t.innerText = msg;
   t.style.display = 'block';
-  setTimeout(() => t.style.display = 'none', 2400);
+  clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => { t.style.display = 'none'; }, 2400);
 }
 
-function openHellcatModal(){
-  const m = document.getElementById('hellcatModal');
-  if(m) m.style.display = 'flex';
+function openLoginModal() {
+  const lm = document.getElementById('loginModal');
+  if (!lm) return;
+  if (typeof lm.showModal === 'function') {
+    if (!lm.open) lm.showModal();
+  } else {
+    lm.style.display = 'flex';
+  }
+  const pwd = document.getElementById('pwdInput');
+  if (pwd) {
+    pwd.value = '';
+    setTimeout(() => pwd.focus(), 120);
+  }
 }
-function closeHellcatModal(){
-  const m = document.getElementById('hellcatModal');
-  if(m) m.style.display = 'none';
+
+function closeLoginModal() {
+  const lm = document.getElementById('loginModal');
+  if (!lm) return;
+  if (typeof lm.close === 'function') {
+    if (lm.open) lm.close();
+  } else {
+    lm.style.display = 'none';
+  }
 }
-function dismissHellcatWelcome(){
-  localStorage.setItem('smartlamp_welcomed', 'true');
-  closeHellcatModal();
+
+function updateQueueBanner(count) {
+  const n = Math.max(0, parseInt(count, 10) || 0);
+  setCachedText('queueTxt', n);
+  const banner = document.getElementById('queueBanner');
+  const cntEl = document.getElementById('queueBannerCount');
+  if (cntEl) cntEl.textContent = String(n);
+  if (banner) banner.style.display = (n > 0) ? 'flex' : 'none';
 }
-function checkHellcatFirstLaunch(){
-  if (Boolean(window.Telegram?.WebApp?.initData)) return;
-  if(!localStorage.getItem('smartlamp_welcomed')){
-    openHellcatModal();
+
+function clearOfflineQueue() {
+  fetch('/api/v5/queue/clear', { method: 'POST' })
+    .then(r => r.json())
+    .then(d => {
+      if (d && d.ok) {
+        updateQueueBanner(0);
+        toast(`Чергу очищено (${d.cleared || 0})`);
+      } else {
+        toast('Не вдалося очистити чергу');
+      }
+    })
+    .catch(() => toast('Помилка очищення черги'));
+}
+
+function updateOtaBanner(active, pct) {
+  const banner = document.getElementById('otaBanner');
+  if (!banner) return;
+  const p = Math.max(0, Math.min(100, parseInt(pct, 10) || 0));
+  if (active && p < 100) {
+    banner.style.display = 'flex';
+    const pctEl = document.getElementById('otaBannerPct');
+    const fillEl = document.getElementById('otaBannerFill');
+    if (pctEl) pctEl.textContent = `${p}%`;
+    if (fillEl) fillEl.style.width = `${p}%`;
+  } else {
+    banner.style.display = 'none';
   }
 }
 
@@ -683,8 +728,10 @@ function doLogin(){
     body: JSON.stringify({password: p})
   }).then(r => {
     if(r.ok){
-      document.getElementById('loginModal').style.display = 'none';
+      closeLoginModal();
+      isAuthReady = true;
       pollState();
+      initStudioWebSocket();
     } else {
       alert('Невірний пароль');
     }
@@ -834,17 +881,22 @@ function saveVoiceConfig(e){
 function renderVoicePresets(presets){
   const list = document.getElementById('voicePresetsList');
   if(!list) return;
-  list.innerHTML = '';
+  list.textContent = '';
   presets.forEach(p => {
+    const label = p.title || p.name || 'Пресет';
     const b = document.createElement('button');
     b.className = 'btn';
     b.style.fontSize = '11px';
     b.style.padding = '4px 8px';
-    b.innerText = p.title;
+    b.textContent = label;
     b.onclick = () => {
-      fetch(`/api/v1/audio/tts?text=${encodeURIComponent(p.text)}`, {method:'POST'})
+      const url = p.name
+        ? `/api/v5/audio/preset/${encodeURIComponent(p.name)}/play`
+        : `/api/v1/audio/tts?text=${encodeURIComponent(p.text || label)}`;
+      fetch(url, {method:'POST'})
         .then(r => r.json())
-        .then(d => toast(`Озвучено: "${p.title}"`));
+        .then(d => toast(d && d.ok === false ? (d.detail || 'Помилка відтворення') : `Озвучено: "${label}"`))
+        .catch(() => toast('Помилка відтворення пресету'));
     };
     list.appendChild(b);
   });
@@ -885,7 +937,7 @@ function uploadMedia(e){
       nameInput.value = '';
       pollState();
     } else {
-      alert('Помилка: ' + (d.error || 'невідома'));
+      alert('Помилка: ' + (d.detail || d.error || 'невідома'));
     }
   });
 }
@@ -893,32 +945,77 @@ function uploadMedia(e){
 function renderGallery(list){
   const g = document.getElementById('mediaGrid');
   if(!g) return;
-  g.innerHTML = '';
-  list.forEach(m => {
+  g.textContent = '';
+  list.filter(m => m && m.media_type !== 'sound' && m.media_type !== 'voice').forEach(m => {
+    const rgb = Array.isArray(m.ambi_rgb) && m.ambi_rgb.length >= 3
+      ? [Number(m.ambi_rgb[0]) || 0, Number(m.ambi_rgb[1]) || 0, Number(m.ambi_rgb[2]) || 0]
+      : (m.ambi_r !== undefined
+        ? [Number(m.ambi_r) || 0, Number(m.ambi_g) || 0, Number(m.ambi_b) || 0]
+        : [56, 189, 248]);
+    const rgbStr = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+    const safeName = String(m.name || '');
+    const displayTitle = String(m.title || safeName);
+
     const card = document.createElement('div');
     card.className = 'media-item';
-    const rgbStr = `rgb(${m.ambi_rgb[0]},${m.ambi_rgb[1]},${m.ambi_rgb[2]})`;
-    card.innerHTML = `
-      <div style="display:flex;gap:10px;align-items:center">
-        <div style="width:52px;height:52px;border-radius:50%;overflow:hidden;border:2px solid ${rgbStr};flex-shrink:0;background:var(--bg-surface);display:flex;align-items:center;justify-content:center;box-shadow:0 0 10px rgba(${m.ambi_rgb[0]},${m.ambi_rgb[1]},${m.ambi_rgb[2]},0.35)">
-          <img src="/api/v5/media/thumb/${encodeURIComponent(m.name)}" style="width:100%;height:100%;object-fit:cover" onerror="this.style.display='none'">
-        </div>
-        <div style="flex:1;min-width:0">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:2px">
-            <b style="font-size:12px;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${m.name}</b>
-            <span class="ambi-dot" style="background:${rgbStr}" title="Колір Ambi: ${rgbStr}"></span>
-          </div>
-          <div class="mono" style="font-size:10px;color:var(--text-muted)">
-            ${m.frames} кадр. · ${m.fps} FPS · ${m.media_type === 'video_note' ? '🌟 Наліпка' : '🖼 GIF'}
-          </div>
-        </div>
-      </div>
-      <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:8px">
-        <button class="btn btn-cool" style="padding:5px 8px;font-size:10px;flex:1" onclick="triggerMedia('${m.name}')">▶ Вивести</button>
-        <button class="btn" style="padding:5px 8px;font-size:10px" onclick="setAsSaver('${m.name}')">📌 Заставка</button>
-        <button class="btn btn-danger" style="padding:5px 6px;font-size:10px" onclick="deleteMedia('${m.name}')">✕</button>
-      </div>
-    `;
+
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:10px;align-items:center';
+
+    const thumbWrap = document.createElement('div');
+    thumbWrap.style.cssText = `width:52px;height:52px;border-radius:50%;overflow:hidden;border:2px solid ${rgbStr};flex-shrink:0;background:var(--bg-surface);display:flex;align-items:center;justify-content:center;box-shadow:0 0 10px rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.35)`;
+    const img = document.createElement('img');
+    img.src = `/api/v5/media/thumb/${encodeURIComponent(safeName)}`;
+    img.alt = displayTitle;
+    img.style.cssText = 'width:100%;height:100%;object-fit:cover';
+    img.onerror = () => { img.style.display = 'none'; };
+    thumbWrap.appendChild(img);
+
+    const info = document.createElement('div');
+    info.style.cssText = 'flex:1;min-width:0';
+
+    const titleRow = document.createElement('div');
+    titleRow.style.cssText = 'display:flex;justify-content:space-between;align-items:center;margin-bottom:2px';
+    const bName = document.createElement('b');
+    bName.style.cssText = 'font-size:12px;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+    bName.textContent = displayTitle;
+    const dot = document.createElement('span');
+    dot.className = 'ambi-dot';
+    dot.style.background = rgbStr;
+    dot.title = `Колір Ambi: ${rgbStr}`;
+    titleRow.append(bName, dot);
+
+    const meta = document.createElement('div');
+    meta.className = 'mono';
+    meta.style.cssText = 'font-size:10px;color:var(--text-muted)';
+    meta.textContent = `${Number(m.frames) || 1} кадр. · ${Number(m.fps) || 0} FPS · ${m.media_type === 'video_note' ? '🌟 Наліпка' : '🖼 GIF'}`;
+
+    info.append(titleRow, meta);
+    row.append(thumbWrap, info);
+
+    const actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;gap:4px;flex-wrap:wrap;margin-top:8px';
+
+    const btnPlay = document.createElement('button');
+    btnPlay.className = 'btn btn-cool';
+    btnPlay.style.cssText = 'padding:5px 8px;font-size:10px;flex:1';
+    btnPlay.textContent = '▶ Вивести';
+    btnPlay.addEventListener('click', () => triggerMedia(safeName));
+
+    const btnSaver = document.createElement('button');
+    btnSaver.className = 'btn';
+    btnSaver.style.cssText = 'padding:5px 8px;font-size:10px';
+    btnSaver.textContent = '📌 Заставка';
+    btnSaver.addEventListener('click', () => setAsSaver(safeName));
+
+    const btnDel = document.createElement('button');
+    btnDel.className = 'btn btn-danger';
+    btnDel.style.cssText = 'padding:5px 6px;font-size:10px';
+    btnDel.textContent = '✕';
+    btnDel.addEventListener('click', () => deleteMedia(safeName));
+
+    actions.append(btnPlay, btnSaver, btnDel);
+    card.append(row, actions);
     g.appendChild(card);
   });
 }
@@ -1077,7 +1174,7 @@ function tickSpotifyProgress() {
     }
   }
 }
-setInterval(tickSpotifyProgress, 500);
+setInterval(() => { if (!document.hidden) tickSpotifyProgress(); }, 500);
 
 function updateSpotifyUI(sp) {
   if (!sp) return;
@@ -1106,11 +1203,16 @@ function updateSpotifyUI(sp) {
 
       if (spTitleEl) spTitleEl.innerText = sp.title;
       if (spDisc) {
-        if (sp.cover_url) {
+        if (sp.cover_url && /^https?:\/\//i.test(String(sp.cover_url))) {
           let discImg = spDisc.querySelector('img');
           if (!discImg) {
-            spDisc.innerHTML = `<img src="${sp.cover_url}" alt="Cover" style="width:100%;height:100%;border-radius:50%;object-fit:cover;box-shadow:inset 0 0 10px rgba(0,0,0,0.8);">`;
-          } else if (discImg.src !== sp.cover_url) {
+            spDisc.textContent = '';
+            discImg = document.createElement('img');
+            discImg.alt = 'Cover';
+            discImg.style.cssText = 'width:100%;height:100%;border-radius:50%;object-fit:cover;box-shadow:inset 0 0 10px rgba(0,0,0,0.8);';
+            spDisc.appendChild(discImg);
+          }
+          if (discImg.src !== sp.cover_url) {
             discImg.src = sp.cover_url;
           }
         }
@@ -1309,11 +1411,13 @@ function triggerMorningBrief() {
     .then(d => {
       const box = document.getElementById('morningBriefBox');
       if (box) {
-        box.innerText = d.brief || d.advice || 'Вдалого та світлого дня!';
+        const raw = String(d.brief || d.advice || 'Вдалого та світлого дня!');
+        box.innerText = raw.replace(/<[^>]+>/g, '');
         box.style.display = 'block';
       }
-      toast('Пораду озвучено шкатулкою!');
-    });
+      toast('Ранкову пораду сформовано ✨');
+    })
+    .catch(() => toast('Помилка запиту ранкової поради'));
 }
 
 function adjustPomoInput(delta) {
@@ -1387,22 +1491,28 @@ function sendSilentPush() {
 function loadSchedule() {
   const cont = document.getElementById('scheduleContainer');
   if (!cont) return;
-  cont.innerHTML = 'Завантаження розкладу...';
+  cont.textContent = 'Завантаження розкладу...';
   fetch('/api/v5/admin/routine/calendar-view')
     .then(r => r.json())
     .then(d => {
+      cont.textContent = '';
       if (!d.ok || !d.events || d.events.length === 0) {
-        cont.innerHTML = 'Немає запланованих подій у найближчі 48 годин.';
+        cont.textContent = 'Немає запланованих подій у найближчі 48 годин.';
         return;
       }
-      let html = '<ul style="padding-left:16px;margin:0">';
+      const ul = document.createElement('ul');
+      ul.style.cssText = 'padding-left:16px;margin:0';
       d.events.forEach(ev => {
-        html += `<li style="margin-bottom:4px"><b>${ev.time || ''}</b>: ${ev.summary || 'Без назви'}</li>`;
+        const li = document.createElement('li');
+        li.style.marginBottom = '4px';
+        const b = document.createElement('b');
+        b.textContent = ev.time || '';
+        li.append(b, document.createTextNode(`: ${ev.summary || 'Без назви'}`));
+        ul.appendChild(li);
       });
-      html += '</ul>';
-      cont.innerHTML = html;
+      cont.appendChild(ul);
     })
-    .catch(() => { cont.innerHTML = 'Помилка завантаження розкладу'; });
+    .catch(() => { cont.textContent = 'Помилка завантаження розкладу'; });
 }
 const loadNastyaSchedule = loadSchedule;
 
@@ -1435,8 +1545,9 @@ function updatePomodoroUI(pomo) {
   const timerEl = document.getElementById('pomoTimer');
   if (statusEl) {
     if (pomo.active) {
-      statusEl.innerText = pomo.is_break ? 'ПЕРЕРВА ☕' : 'ФОКУС 📚';
-      statusEl.style.color = pomo.is_break ? 'var(--accent-success)' : 'var(--accent-warm)';
+      const isBreak = Boolean(pomo.is_break || pomo.mode === 'break');
+      statusEl.innerText = isBreak ? 'ПЕРЕРВА ☕' : 'ФОКУС 📚';
+      statusEl.style.color = isBreak ? 'var(--accent-success)' : 'var(--accent-warm)';
     } else {
       statusEl.innerText = 'НЕАКТИВНИЙ';
       statusEl.style.color = 'var(--text-muted)';
@@ -1507,7 +1618,7 @@ function updateGoogleUI(linked, nextEvt) {
 
   if (nextEl) {
     if (nextEvt && nextEvt.summary) {
-      nextEl.innerText = `📅 Найближча: ${nextEvt.summary} (${nextEvt.start || '--:--'})`;
+      nextEl.innerText = `📅 Найближча: ${nextEvt.summary} (${nextEvt.time || nextEvt.start || '--:--'})`;
       nextEl.style.color = 'var(--accent-cool)';
     } else {
       nextEl.innerText = linked ? '📅 Немає подій на сьогодні' : '📅 Календар не синхронізовано';
@@ -1559,31 +1670,45 @@ function loadCalendarEvents() {
   fetch('/api/v5/calendar/events')
     .then(r => r.json())
     .then(d => {
+      listEl.textContent = '';
       if (!d.ok || !d.events || d.events.length === 0) {
-        listEl.innerHTML = '<div style="color:var(--text-muted);padding:4px 0">Немає запланованих подій.</div>';
+        const empty = document.createElement('div');
+        empty.style.cssText = 'color:var(--text-muted);padding:4px 0';
+        empty.textContent = 'Немає запланованих подій.';
+        listEl.appendChild(empty);
         return;
       }
-      let html = '';
       d.events.forEach(ev => {
-        const timeStr = ev.start || 'Цілий день';
-        const isPast = ev.is_past ? 'opacity:0.45;' : '';
-        const delBtn = window._currentUserRole === 'admin'
-          ? ''
-          : `<button class="btn btn-danger" style="padding:2px 6px;font-size:10px" onclick="deleteCalendarEvent('${ev.id}')">✕</button>`;
-        html += `
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid var(--border-hairline);${isPast}">
-            <div>
-              <b class="mono" style="color:var(--accent-cool);margin-right:6px">${escapeHtml(timeStr)}</b>
-              <span>${escapeHtml(ev.summary || 'Без назви')}</span>
-            </div>
-            ${delBtn}
-          </div>
-        `;
+        const row = document.createElement('div');
+        row.style.cssText = `display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid var(--border-hairline);${ev.is_past ? 'opacity:0.45;' : ''}`;
+        const left = document.createElement('div');
+        const bTime = document.createElement('b');
+        bTime.className = 'mono';
+        bTime.style.cssText = 'color:var(--accent-cool);margin-right:6px';
+        bTime.textContent = ev.start || ev.time || 'Цілий день';
+        const span = document.createElement('span');
+        span.textContent = ev.summary || 'Без назви';
+        left.append(bTime, span);
+        row.appendChild(left);
+
+        if (window._currentUserRole !== 'admin' && ev.id) {
+          const delBtn = document.createElement('button');
+          delBtn.className = 'btn btn-danger';
+          delBtn.style.cssText = 'padding:2px 6px;font-size:10px';
+          delBtn.textContent = '✕';
+          const evId = String(ev.id);
+          delBtn.addEventListener('click', () => deleteCalendarEvent(evId));
+          row.appendChild(delBtn);
+        }
+        listEl.appendChild(row);
       });
-      listEl.innerHTML = html;
     })
     .catch(() => {
-      listEl.innerHTML = '<div style="color:var(--accent-danger);padding:4px 0">Помилка завантаження подій.</div>';
+      listEl.textContent = '';
+      const err = document.createElement('div');
+      err.style.cssText = 'color:var(--accent-danger);padding:4px 0';
+      err.textContent = 'Помилка завантаження подій.';
+      listEl.appendChild(err);
     });
 }
 
@@ -1627,17 +1752,24 @@ function deleteCalendarEvent(id) {
 function systemAction(action) {
   const msgs = {
     reboot: 'Перезавантажити контролер ESP32-S3 шкатулки?',
+    rollback: 'Відкотити прошивку ESP32-S3 на попередній перевірений слот OTA?',
     clear_cache: 'Очистити кеш поточної заставки та перезавантажити графіку?',
-    start_ap: 'Перевести шкатулку в режим тимчасової точки доступу Wi-Fi (AP Config)?'
+    start_ap: 'Перевести шкатулку в режим тимчасової точки доступу Wi-Fi (AP Config)?',
+    factory_reset: 'УВАГА! Повністю скинути Wi-Fi та налаштування ESP32-S3 до заводських?'
   };
   if (!confirm(msgs[action] || 'Виконати системну дію?')) return;
   fetch('/api/v5/system/action', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: action })
-  }).then(r => r.json()).then(d => {
-    toast(d.message || 'Команду надіслано до ESP32');
-  });
+  }).then(async r => {
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      toast(d.detail || 'Помилка виконання системної команди');
+      return;
+    }
+    toast(d.message || `Команду ${action} надіслано до ESP32`);
+  }).catch(() => toast('Помилка мережі'));
 }
 
 // --- ATMOSPHERIC MOOD THEMES & ONBOARDING SUITE ---
@@ -1725,6 +1857,12 @@ function loadOnboardingState() {
           badge.style.color = 'var(--accent-success)';
         }
       }
+      const onboardCard = document.getElementById('onboardingCard');
+      if (onboardCard && doneCount === 6 && localStorage.getItem('mb_onboard_open') !== '1') {
+        onboardCard.style.display = 'none';
+      } else if (onboardCard) {
+        onboardCard.style.display = 'block';
+      }
 
       function updateStepUI(id, isDone, text) {
         const item = document.getElementById(id);
@@ -1796,16 +1934,13 @@ function applyState(d) {
   const on = d.is_online !== undefined ? d.is_online : true;
   setCachedClass('onlineDot', 'pulse ' + (on ? 'on' : 'off'));
   setCachedText('onlineTxt', on ? 'MAGICBOX SOVEREIGN' : 'MAGICBOX OFFLINE');
+  const diagSt = getEl('diagStatus');
+  if (diagSt) {
+    diagSt.innerText = on ? 'Підключено' : 'Офлайн';
+    diagSt.style.color = on ? 'var(--accent-success)' : 'var(--accent-danger)';
+  }
   if (d.server_version) setCachedText('verBadge', `v${d.server_version} ⚡ Live`);
-  if (d.pending_commands !== undefined) setCachedText('queueTxt', d.pending_commands);
-
-  const res = d.resources || {};
-  if (res.ram_rss_mb !== undefined || res.rss_mb !== undefined) {
-    setCachedText('ramTxt', (res.ram_rss_mb !== undefined ? res.ram_rss_mb : (res.rss_mb || 0)).toFixed(1) + ' MB');
-  }
-  if (res.storage_used_mb !== undefined || res.disk_used_mb !== undefined) {
-    setCachedText('diskTxt', (res.storage_used_mb !== undefined ? res.storage_used_mb : (res.disk_used_mb || 0)).toFixed(1) + ' MB');
-  }
+  if (d.pending_commands !== undefined) updateQueueBanner(d.pending_commands);
 
   // Spotify Hub Update
   if (d.spotify) updateSpotifyUI(d.spotify);
@@ -1813,11 +1948,6 @@ function applyState(d) {
   const t = d.telemetry || {};
   if (t.t !== undefined) {
     applyTelemetryInPlace(t);
-    if (t.heap !== undefined) {
-      setCachedText('diagHeap', Math.round(t.heap / 1024));
-      setCachedText('diagPsram', Math.round((t.psram_free || 0) / 1024));
-      setCachedText('diagRst', t.rst || 'NORMAL');
-    }
   }
 
   if(!personaLoaded && d.ai_persona){
@@ -1828,7 +1958,8 @@ function applyState(d) {
 
   if(!configLoaded && d.tts_config){
     configLoaded = true;
-    document.getElementById('ttsProviderSelect').value = d.tts_config.provider || 'edge-tts';
+    const normProv = (d.tts_config.provider === 'edge-tts' || !d.tts_config.provider) ? 'edge' : d.tts_config.provider;
+    document.getElementById('ttsProviderSelect').value = normProv;
     document.getElementById('edgeVoiceSelect').value = d.tts_config.edge_voice || 'uk-UA-OstapNeural';
     if(d.tts_config.clone_voice_id){
       document.getElementById('cloneVoiceIdInput').value = d.tts_config.clone_voice_id;
@@ -1865,28 +1996,29 @@ function applyState(d) {
   }
 
   window._currentUserRole = d.user_role;
+  const calLinked = Boolean(d.google_calendar_linked);
   if (d.user_role === 'admin') {
     const ap = document.getElementById('adminPanel');
     if (ap) ap.style.display = 'block';
     const rb = document.getElementById('roleBadge');
-    if (rb) { rb.innerText = '🛡️ VIEWER'; rb.style.color = 'var(--accent-cool)'; }
-    const cvb = document.getElementById('calViewerBadge');
-    if (cvb) cvb.style.display = 'inline-block';
-    const car = document.getElementById('calAddEventRow');
-    if (car) car.style.display = 'none';
-    const cdb = document.getElementById('calDisconnectBtn');
-    if (cdb) cdb.style.display = 'none';
-  } else {
-    const ap = document.getElementById('adminPanel');
-    if (ap) ap.style.display = 'none';
-    const rb = document.getElementById('roleBadge');
-    if (rb) { rb.innerText = '👑 OWNER'; rb.style.color = 'var(--accent-pink)'; }
+    if (rb) { rb.innerText = '👑 ADMIN'; rb.style.color = 'var(--accent-cool)'; }
     const cvb = document.getElementById('calViewerBadge');
     if (cvb) cvb.style.display = 'none';
     const car = document.getElementById('calAddEventRow');
     if (car) car.style.display = 'grid';
     const cdb = document.getElementById('calDisconnectBtn');
-    if (cdb) cdb.style.display = 'inline-block';
+    if (cdb) cdb.style.display = calLinked ? 'inline-flex' : 'none';
+  } else {
+    const ap = document.getElementById('adminPanel');
+    if (ap) ap.style.display = 'none';
+    const rb = document.getElementById('roleBadge');
+    if (rb) { rb.innerText = '✨ OWNER'; rb.style.color = 'var(--accent-pink)'; }
+    const cvb = document.getElementById('calViewerBadge');
+    if (cvb) cvb.style.display = 'none';
+    const car = document.getElementById('calAddEventRow');
+    if (car) car.style.display = 'grid';
+    const cdb = document.getElementById('calDisconnectBtn');
+    if (cdb) cdb.style.display = calLinked ? 'inline-flex' : 'none';
   }
 
   if (d.mood) {
@@ -1913,7 +2045,7 @@ function pollState(forceFull = false){
   fetch(url).then(r => {
     if(r.status === 401) {
       if(!window.Telegram?.WebApp?.initData) {
-        document.getElementById('loginModal').style.display = 'flex';
+        openLoginModal();
       }
       return null;
     }
@@ -2003,15 +2135,14 @@ if (isTelegramApp) {
   loadCalendarEvents();
   loadOnboardingState();
 }
-setInterval(loadCalendarEvents, 30000);
-setInterval(loadOnboardingState, 30000);
+setInterval(() => { if (!document.hidden && isAuthReady) loadCalendarEvents(); }, 30000);
+setInterval(() => { if (!document.hidden && isAuthReady) loadOnboardingState(); }, 30000);
 
 function scheduleAdaptivePoll(){
-  // If WebSocket is active, we don't need aggressive HTTP polling!
   const wsActive = Boolean(studioWs && studioWs.readyState === WebSocket.OPEN);
   const delay = wsActive ? 30000 : ((spotifyPlayback && spotifyPlayback.playing && spotifyPlayback.linked) ? 2000 : 7000);
   setTimeout(() => {
-    if (!wsActive && isAuthReady) pollState();
+    if (!document.hidden && !wsActive && isAuthReady) pollState();
     scheduleAdaptivePoll();
   }, delay);
 }
@@ -2093,6 +2224,20 @@ function applyTelemetryInPlace(t) {
   if (t.dnd !== undefined) {
     updateDndUI(Boolean(t.dnd));
   }
+  if (t.ota !== undefined || t.ota_pct !== undefined) {
+    updateOtaBanner(Boolean(t.ota), t.ota_pct || 0);
+  }
+  if (t.heap !== undefined) {
+    const heapKb = Math.round(t.heap / 1024);
+    const psramKb = Math.round((t.psram_free || 0) / 1024);
+    setCachedText('ramTxt', `${heapKb} KB`);
+    setCachedText('diskTxt', `${psramKb} KB`);
+    setCachedText('diagHeap', heapKb);
+    setCachedText('diagPsram', psramKb);
+    setCachedText('diagRst', t.rst || 'NORMAL');
+  }
+  if (t.cpu_mhz !== undefined) setCachedText('diagCpu', t.cpu_mhz);
+  if (t.chip_t !== undefined) setCachedText('diagChipT', Number(t.chip_t).toFixed(1));
   if (t.scr_ang !== undefined && !isSliderLocked('scrAngleSlider')) {
     currentScreenAngle = t.scr_ang;
     const slider = document.getElementById('scrAngleSlider');
@@ -2175,15 +2320,7 @@ async function initStudioWebSocket() {
       isAuthReady = false;
       setCachedClass('onlineDot', 'pulse');
       setCachedText('onlineTxt', 'ПОТРІБНА АВТОРИЗАЦІЯ 🔒');
-      const lm = getEl('loginModal');
-      if (lm) {
-        lm.style.display = 'flex';
-        const pwd = getEl('pwdInput');
-        if (pwd) {
-          pwd.value = '';
-          setTimeout(() => pwd.focus(), 150);
-        }
-      }
+      openLoginModal();
       return;
     }
     if (res.ok) {
@@ -2217,7 +2354,21 @@ async function initStudioWebSocket() {
         } else if (d.type === 'pomo_ack') {
           if (d.pomodoro) updatePomodoroUI(d.pomodoro);
         } else if (d.type === 'command_queued') {
-          if (d.pending_commands !== undefined) setCachedText('queueTxt', d.pending_commands);
+          if (d.pending_commands !== undefined) updateQueueBanner(d.pending_commands);
+        } else if (d.type === 'ota_progress') {
+          updateOtaBanner(Boolean(d.active !== false), d.percent ?? d.ota_pct ?? 0);
+        } else if (d.type === 'blackout') {
+          const isBlk = Boolean(d.in_blackout);
+          setCachedClass('onlineDot', 'pulse ' + (isBlk ? 'off' : 'on'));
+          setCachedText('onlineTxt', isBlk ? 'MAGICBOX OFFLINE ⚡' : 'MAGICBOX ⚡️ REALTIME');
+          const diagSt = getEl('diagStatus');
+          if (diagSt) {
+            diagSt.innerText = isBlk ? 'Блекаут / Офлайн' : 'Підключено';
+            diagSt.style.color = isBlk ? 'var(--accent-danger)' : 'var(--accent-success)';
+          }
+          if (isBlk) toast('🔌 Зник зв\'язок зі шкатулкою (можливе відключення світла)');
+        } else if (d.type === 'error' && d.error) {
+          toast('⚠️ ' + d.error);
         }
       } catch(_) {}
     };
@@ -2231,15 +2382,7 @@ async function initStudioWebSocket() {
         setCachedClass('onlineDot', 'pulse');
         setCachedText('onlineTxt', 'ПОТРІБНА АВТОРИЗАЦІЯ 🔒');
         toast('Сесію завершено (1008 Unauthorized). Авторизуйтесь знову 🔒');
-        const lm = getEl('loginModal');
-        if (lm) {
-          lm.style.display = 'flex';
-          const pwd = getEl('pwdInput');
-          if (pwd) {
-            pwd.value = '';
-            setTimeout(() => pwd.focus(), 150);
-          }
-        }
+        openLoginModal();
         return;
       }
       if (document.visibilityState !== 'hidden') {
@@ -2392,7 +2535,7 @@ function seekSpotify(e) {
   }).catch(() => {});
 
   spotifyPlayback.progress_ms = targetMs;
-  spotifyLastTick = Date.now();
+  spotifyPlayback.last_sync_ts = Date.now();
   tickSpotifyProgress();
 }
 

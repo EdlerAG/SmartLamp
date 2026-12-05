@@ -21,7 +21,7 @@ from app.services.state_service import state_service
 from app.services.routine_service import routine_service
 from app.services.setup_service import setup_service
 from app.services.spotify_service import spotify_service
-from app.services.google_calendar_service import google_calendar_service
+from app.services.google_calendar_service import google_calendar_service, KYIV_TZ
 
 
 class ReminderService:
@@ -80,7 +80,7 @@ class ReminderService:
             try:
                 tz = zoneinfo.ZoneInfo(db_service.get_setting("timezone", "Europe/Kyiv"))
             except Exception:
-                tz = zoneinfo.ZoneInfo("Europe/Kyiv")
+                tz = KYIV_TZ
 
             now_local = datetime.now(tz)
             if now_local.hour != 11:
@@ -121,7 +121,7 @@ class ReminderService:
             "фонове Ambi-освітлення під колір пісні, що грає.\n\n"
             "Хочеш підключити зараз?"
         )
-        auth_url = spotify_service.get_authorize_url(settings.PUBLIC_SERVER_URL)
+        auth_url = spotify_service.get_authorize_url(state_service.resolve_public_url())
         buttons = []
         if auth_url:
             buttons.append([{"text": "🎵 Підключити Spotify", "url": auth_url}])
@@ -150,7 +150,7 @@ class ReminderService:
             "і м'яко нагадуватиме за 15 хвилин до початку.\n\n"
             "<i>(Твої події є суто приватними і доступні лише тобі)</i>"
         )
-        auth_url = google_calendar_service.get_authorize_url(settings.PUBLIC_SERVER_URL)
+        auth_url = google_calendar_service.get_authorize_url(state_service.resolve_public_url())
         buttons = []
         if auth_url:
             buttons.append([{"text": "📅 Підключити Календар", "url": auth_url}])

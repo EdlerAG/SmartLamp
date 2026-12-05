@@ -2,7 +2,7 @@
 <html lang="uk">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>MagicBox Sovereign Studio • v{{APP_VERSION}}</title>
 <!-- Hallmark & Sovereign Protocol v{{APP_VERSION}} -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -18,17 +18,17 @@
     }
   } catch(_) {}
 </script>
-<link rel="stylesheet" href="/static/portal.css?v=5.6.0">
+<link rel="stylesheet" href="/static/portal.css?v={{APP_VERSION}}">
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#08090C">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <link rel="apple-touch-icon" href="/static/icon-192.svg">
+  <link rel="apple-touch-icon" href="/static/icon-192.png">
 </head>
 <body>
 
-<div id="loginModal">
+<dialog id="loginModal" class="native-dialog">
   <div class="login-box">
     <div style="font-size:32px;margin-bottom:8px">🪄</div>
     <h2 style="font-size:16px;margin-bottom:6px">MagicBox Studio • v{{APP_VERSION}}</h2>
@@ -36,36 +36,7 @@
     <input type="password" id="pwdInput" placeholder="Пароль доступу..." onkeydown="if(event.key==='Enter')doLogin()">
     <button class="btn btn-cool" style="width:100%;margin-top:10px" onclick="doLogin()">Увійти</button>
   </div>
-</div>
-
-<div id="hellcatModal" style="position:fixed;inset:0;background:rgba(5,6,10,0.94);backdrop-filter:blur(10px);display:none;align-items:center;justify-content:center;z-index:1000;padding:16px">
-  <div style="background:var(--bg-elevated);border:1px solid #e63946;box-shadow:0 0 35px rgba(230,57,70,0.25);border-radius:16px;max-width:420px;width:100%;padding:24px;text-align:center;position:relative">
-    <button onclick="closeHellcatModal()" style="position:absolute;top:14px;right:16px;background:none;border:none;color:var(--text-secondary);font-size:22px;cursor:pointer;line-height:1">&times;</button>
-    <div style="display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:20px;background:rgba(230,57,70,0.15);border:1px solid #e63946;color:#ff6b6b;font-size:10px;font-weight:700;letter-spacing:1px;text-transform:uppercase;margin-bottom:12px">
-      ⚡️ SOVEREIGN PROTOCOL • v{{APP_VERSION}}
-    </div>
-    <h2 style="font-size:18px;font-weight:800;color:var(--text-primary);margin-bottom:6px">
-      SmartLamp Sovereign Gateway
-    </h2>
-    <p style="font-size:12px;color:var(--text-secondary);margin-bottom:14px;line-height:1.4">
-      Відскануйте QR-код для керування шкатулкою через Telegram-бота:
-    </p>
-    <div style="background:#fff;padding:10px;border-radius:10px;display:inline-block;margin-bottom:12px">
-      <img src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&amp;margin=2&amp;data=https%3A%2F%2Ft.me%2FSmartLampEdlerAGBot" alt="QR Code" width="180" height="180" style="display:block">
-    </div>
-    <div class="mono" style="font-size:13px;font-weight:700;color:#ff6b6b;margin-bottom:14px">
-      @SmartLampEdlerAGBot
-    </div>
-    <div style="display:flex;flex-direction:column;gap:8px">
-      <a href="https://t.me/SmartLampEdlerAGBot" target="_blank" class="btn btn-cool" style="background:#e63946;color:#fff;border:none;text-decoration:none;padding:10px;border-radius:8px;font-weight:700;font-size:12px">
-        📱 Відкрити @SmartLampEdlerAGBot
-      </a>
-      <button onclick="dismissHellcatWelcome()" class="btn" style="background:var(--bg-surface);border:1px solid var(--border-hairline);padding:9px;border-radius:8px;font-size:12px">
-        ✨ Перейти до Студії
-      </button>
-    </div>
-  </div>
-</div>
+</dialog>
 
 <div class="wrap">
   <!-- Top Bar -->
@@ -84,10 +55,24 @@
     <div style="display:flex;gap:6px;align-items:center">
       <span id="roleBadge" class="mono" style="font-size:11px;padding:4px 8px;border-radius:6px;background:var(--bg-surface);border:1px solid var(--border-hairline);color:var(--accent-warm)">✨ USER</span>
       <button id="dndTopBtn" class="btn" style="padding:5px 10px;font-size:11px" onclick="toggleDnd()">🌙 DND: ВИКЛ</button>
-      <button onclick="location.reload(true)" class="btn" style="padding:5px 8px;font-size:11px" title="Оновити сторінку">🔄</button>
-      <button onclick="openHellcatModal()" class="btn" style="border-color:#e63946;color:#ff6b6b;padding:5px 8px;font-size:11px" title="QR Код">⚡️ QR</button>
-      <button onclick="doLogout()" class="btn" style="padding:5px 8px;font-size:11px">🚪</button>
+      <button onclick="location.reload()" class="btn" style="padding:5px 8px;font-size:11px" title="Оновити сторінку">🔄</button>
+      <button onclick="doLogout()" class="btn" style="padding:5px 8px;font-size:11px" title="Вийти">🚪</button>
     </div>
+  </div>
+
+  <!-- Offline Queue Banner -->
+  <div id="queueBanner" class="status-banner queue-banner" style="display:none">
+    <span class="mono" style="font-size:11px">⏳ У черзі для шкатулки: <b id="queueBannerCount">0</b></span>
+    <button class="btn btn-danger" style="padding:3px 9px;font-size:10px" onclick="clearOfflineQueue()">Очистити</button>
+  </div>
+
+  <!-- Live OTA Progress Banner -->
+  <div id="otaBanner" class="status-banner ota-banner" style="display:none">
+    <div style="display:flex;justify-content:space-between;align-items:center;width:100%;margin-bottom:5px">
+      <span style="font-size:11px;font-weight:700;color:var(--accent-cool)">🔄 Оновлення прошивки шкатулки</span>
+      <b id="otaBannerPct" class="mono" style="font-size:11px;color:var(--accent-success)">0%</b>
+    </div>
+    <div class="ota-bar-track"><div id="otaBannerFill" class="ota-bar-fill" style="width:0%"></div></div>
   </div>
 
 
@@ -214,7 +199,7 @@
           <div>
             <label style="font-size:10px;color:var(--text-secondary);text-transform:uppercase">Рушій TTS:</label>
             <select id="ttsProviderSelect" onchange="onProviderChange()">
-              <option value="edge-tts">Edge-TTS (Безкоштовно)</option>
+              <option value="edge">Edge-TTS (Безкоштовно)</option>
               <option value="elevenlabs">ElevenLabs (Клонований)</option>
               <option value="fish_audio">Fish Audio (Нейро-голос)</option>
             </select>
@@ -278,12 +263,10 @@
         <span class="badge" id="haloModeBadge" style="font-size:11px">60x SK6812 RGBW</span>
       </div>
 
-      <!-- 60-LED Ring Visualizer -->
+      <!-- 60-LED Ring Visualizer (Hardware-Accelerated Canvas 2D) -->
       <div class="led-ring-wrapper">
         <div class="led-ring-stage">
-          <svg class="led-ring-svg" id="ledRingSvg" viewBox="0 0 220 220">
-            <!-- 60 LED dots will be generated here -->
-          </svg>
+          <canvas class="led-ring-canvas" id="ledRingCanvas" width="420" height="420"></canvas>
           <div class="led-ring-center" id="ledRingCenter" onclick="toggleLampPower()" title="Натисніть для перемикання живлення">
             <div class="led-ring-pwr-icon" id="ledPwrIcon">💡</div>
             <div class="led-ring-brt-label mono" id="ledRingBrt">--%</div>
@@ -362,63 +345,6 @@
           <button class="chip-btn" onclick="setRgbwPreset(16, 220, 120, 15)">🌿 Смарагд</button>
           <button class="chip-btn" onclick="setRgbwPreset(0, 0, 0, 255)">💡 Діод W (2700K)</button>
         </div>
-      </div>
-
-      <!-- Топологія та Калібратор Стрічки (Підготовка до монтажу) -->
-      <div class="studio-slider-group" style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:12px;margin-top:12px">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-          <span style="font-size:12px;font-weight:700;color:var(--text-primary)">🔧 Калібрування та Топологія (60 LED)</span>
-          <span class="badge" id="calActiveBadge" style="font-size:10px;background:rgba(56,189,248,0.15);color:#38bdf8;border:1px solid #38bdf8">Клікніть LED на кільці</span>
-        </div>
-        
-        <div style="font-size:11px;color:var(--text-secondary);margin-bottom:10px;line-height:1.4">
-          Натискайте на будь-яку з 60 точок кільця вгорі, щоб підсвітити відповідний фізичний діод яскравим бірюзовим маяком на корпусі.
-        </div>
-
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
-          <div>
-            <div style="font-size:11px;color:var(--text-secondary);margin-bottom:4px">Зона 1: Дно (Underglow):</div>
-            <div style="display:flex;align-items:center;gap:6px">
-              <input type="number" id="cfgBottomCount" min="1" max="60" value="36" class="input" style="padding:4px 8px;font-size:13px;width:70px;text-align:center" onchange="applyTopologyFromUi()">
-              <span class="mono" style="font-size:12px">LED</span>
-            </div>
-          </div>
-          <div>
-            <div style="font-size:11px;color:var(--text-secondary);margin-bottom:4px">Зона 2: Задня стінка (Wall-Wash):</div>
-            <div style="display:flex;align-items:center;gap:6px">
-              <input type="number" id="cfgBackCount" min="0" max="60" value="24" class="input" style="padding:4px 8px;font-size:13px;width:70px;text-align:center" onchange="applyTopologyFromUi()">
-              <span class="mono" style="font-size:12px">LED</span>
-            </div>
-          </div>
-        </div>
-
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:center;margin-bottom:10px">
-          <div>
-            <div style="font-size:11px;color:var(--text-secondary);margin-bottom:4px">Центр передньої дуги:</div>
-            <div style="display:flex;align-items:center;gap:4px">
-              <button class="btn" style="padding:4px 8px;font-size:12px" onclick="adjustOffset(-1)">-1</button>
-              <input type="number" id="cfgFrontOffset" min="0" max="59" value="0" class="input" style="padding:4px 4px;font-size:13px;width:50px;text-align:center" onchange="applyTopologyFromUi()">
-              <button class="btn" style="padding:4px 8px;font-size:12px" onclick="adjustOffset(1)">+1</button>
-            </div>
-          </div>
-          <div>
-            <div style="font-size:11px;color:var(--text-secondary);margin-bottom:4px">Напрямок обходу:</div>
-            <button class="btn" id="btnLedReverse" style="width:100%;padding:5px 8px;font-size:11px" onclick="toggleLedReverse()">
-              🔄 За годинниковою (CW)
-            </button>
-          </div>
-        </div>
-
-        <div style="margin-bottom:10px">
-          <div style="font-size:11px;color:var(--text-secondary);margin-bottom:4px">
-            Ліміт струму: <b class="mono" id="cfgMaxMaVal">2000 мА</b>
-          </div>
-          <input type="range" id="cfgMaxMa" min="500" max="2500" step="100" value="2000" style="width:100%" oninput="onMaxMaInput(this.value)" onchange="applyTopologyFromUi()">
-        </div>
-
-        <button class="btn btn-primary" style="width:100%;padding:7px;font-size:12px" onclick="applyTopologyFromUi()">
-          💾 Зберегти топологію в NVS плати
-        </button>
       </div>
 
       <!-- Режими світла -->
@@ -619,7 +545,7 @@
       </div>
       <div style="font-size:11px;color:var(--text-secondary);display:flex;justify-content:space-between">
         <span>RTOS Task Watchdog: <b style="color:var(--accent-success)">20s Active</b></span>
-        <span>Wi-Fi Reset: <b>Left + Right 10s</b></span>
+        <span>Wi-Fi Reset: <b>Left + Right 5s</b></span>
       </div>
     </div>
 
@@ -704,8 +630,9 @@
 
       <div style="background:var(--bg-surface);padding:10px;border-radius:8px;border:1px solid var(--border-hairline);margin-bottom:10px">
         <div style="font-size:11px;font-weight:600;color:var(--accent-cool);margin-bottom:6px">🛠️ ОБСЛУГОВУВАННЯ ШКАТУЛКИ:</div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(130px, 1fr));gap:6px;margin-bottom:6px">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(120px, 1fr));gap:6px;margin-bottom:6px">
           <button class="btn btn-danger" style="padding:6px;font-size:10px" onclick="systemAction('reboot')">🔄 Перезапуск ESP32</button>
+          <button class="btn" style="padding:6px;font-size:10px;border-color:var(--accent-warm);color:var(--accent-warm)" onclick="systemAction('rollback')">↩️ Rollback OTA</button>
           <button class="btn" style="padding:6px;font-size:10px" onclick="systemAction('clear_cache')">🧹 Очистити кеш</button>
           <button class="btn" style="padding:6px;font-size:10px" onclick="systemAction('start_ap')">📡 Wi-Fi AP</button>
         </div>
@@ -713,6 +640,60 @@
           Стан: <span id="diagStatus" style="color:var(--accent-success)">Підключено</span> | Перезапуск: <span id="diagRst" style="color:var(--accent-warm)">--</span> | CPU: <span id="diagCpu" style="color:var(--accent-cool)">--</span> MHz | Chip: <span id="diagChipT" style="color:var(--accent-warm)">--</span>°C | Heap: <span id="diagHeap">--</span> KB, PSRAM: <span id="diagPsram">--</span> KB
         </div>
       </div>
+
+      <!-- Інженерна топологія LED (тільки для Admin, згорнуто за замовчуванням) -->
+      <details id="adminLedTopologyDetails" class="admin-details" style="margin-bottom:10px">
+        <summary style="cursor:pointer;font-size:11px;font-weight:700;color:var(--text-primary);padding:8px 10px;background:var(--bg-surface);border-radius:8px;border:1px solid var(--border-hairline);display:flex;justify-content:space-between;align-items:center">
+          <span>🔧 Інженерна топологія та Калібратор LED (SK6812)</span>
+          <span class="badge mono" id="calActiveBadge" style="font-size:10px;color:var(--accent-cool)">Admin</span>
+        </summary>
+        <div style="background:var(--bg-surface);border:1px solid var(--border-hairline);border-top:none;border-radius:0 0 8px 8px;padding:12px">
+          <div style="font-size:11px;color:var(--text-secondary);margin-bottom:10px;line-height:1.4">
+            У ролі Admin натискання на будь-яку точку LED-кільця у вкладці «Світло» підсвічує відповідний фізичний діод бірюзовим маяком.
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
+            <div>
+              <div style="font-size:11px;color:var(--text-secondary);margin-bottom:4px">Зона 1: Дно (Underglow):</div>
+              <div style="display:flex;align-items:center;gap:6px">
+                <input type="number" id="cfgBottomCount" min="1" max="60" value="36" class="input" style="padding:4px 8px;font-size:13px;width:70px;text-align:center" onchange="applyTopologyFromUi()">
+                <span class="mono" style="font-size:12px">LED</span>
+              </div>
+            </div>
+            <div>
+              <div style="font-size:11px;color:var(--text-secondary);margin-bottom:4px">Зона 2: Задня стінка:</div>
+              <div style="display:flex;align-items:center;gap:6px">
+                <input type="number" id="cfgBackCount" min="0" max="60" value="24" class="input" style="padding:4px 8px;font-size:13px;width:70px;text-align:center" onchange="applyTopologyFromUi()">
+                <span class="mono" style="font-size:12px">LED</span>
+              </div>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:center;margin-bottom:10px">
+            <div>
+              <div style="font-size:11px;color:var(--text-secondary);margin-bottom:4px">Центр передньої дуги:</div>
+              <div style="display:flex;align-items:center;gap:4px">
+                <button class="btn" style="padding:4px 8px;font-size:12px" onclick="adjustOffset(-1)">-1</button>
+                <input type="number" id="cfgFrontOffset" min="0" max="59" value="0" class="input" style="padding:4px 4px;font-size:13px;width:50px;text-align:center" onchange="applyTopologyFromUi()">
+                <button class="btn" style="padding:4px 8px;font-size:12px" onclick="adjustOffset(1)">+1</button>
+              </div>
+            </div>
+            <div>
+              <div style="font-size:11px;color:var(--text-secondary);margin-bottom:4px">Напрямок обходу:</div>
+              <button class="btn" id="btnLedReverse" style="width:100%;padding:5px 8px;font-size:11px" onclick="toggleLedReverse()">
+                🔄 За годинниковою (CW)
+              </button>
+            </div>
+          </div>
+          <div style="margin-bottom:10px">
+            <div style="font-size:11px;color:var(--text-secondary);margin-bottom:4px">
+              Ліміт струму: <b class="mono" id="cfgMaxMaVal">2000 мА</b>
+            </div>
+            <input type="range" id="cfgMaxMa" min="500" max="2500" step="100" value="2000" style="width:100%" oninput="onMaxMaInput(this.value)" onchange="applyTopologyFromUi()">
+          </div>
+          <button class="btn btn-cool" style="width:100%;padding:7px;font-size:12px" onclick="applyTopologyFromUi()">
+            💾 Зберегти топологію в NVS плати
+          </button>
+        </div>
+      </details>
 
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         <button class="btn" style="font-size:11px;padding:6px 10px" onclick="triggerAdminBackup()">📦 Бекап БД в Telegram</button>
@@ -753,6 +734,6 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite">Виконано</div>
 
-<script src="/static/portal.js?v=5.6.1" defer></script>
+<script src="/static/portal.js?v={{APP_VERSION}}" defer></script>
 </body>
 </html>

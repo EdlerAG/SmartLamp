@@ -34,9 +34,9 @@ class MaintenanceService:
         target_path = os.path.join(backup_dir, f"magicbox_backup_{stamp}.db")
 
         try:
-            # Використовуємо окреме тимчасове з'єднання для безпечного VACUUM INTO
+            # Використовуємо окреме тимчасове з'єднання для безпечного параметризованого VACUUM INTO
             conn = sqlite3.connect(settings.DB_PATH, timeout=30.0)
-            conn.execute(f"VACUUM INTO '{target_path}';")
+            conn.execute("VACUUM INTO ?;", (target_path,))
             conn.close()
             logger.info("Database backup created successfully: %s", target_path)
 
@@ -63,28 +63,32 @@ class MaintenanceService:
         if not settings.TG_BOT_TOKEN or not admin_id:
             return False
 
-        b_path = self.create_database_backup()
+        b_path = await asyncio.to_thread(self.create_database_backup)
         if not b_path or not os.path.exists(b_path):
             return False
 
         fname = os.path.basename(b_path)
         url = f"https://api.telegram.org/bot{settings.TG_BOT_TOKEN}/sendDocument"
 
+        def _read_bytes(p: str) -> bytes:
+            with open(p, "rb") as f:
+                return f.read()
+
         try:
-            async with httpx.AsyncClient(timeout=45.0) as client:
-                with open(b_path, "rb") as f:
-                    files = {"document": (fname, f, "application/octet-stream")}
-                    data = {
-                        "chat_id": admin_id,
-                        "caption": f"📦 <b>Щотижневий автоматичний бекап MagicBox</b>\nДата: <code>{datetime.datetime.now().strftime('%d.%m.%Y %H:%M')}</code>",
-                        "parse_mode": "HTML",
-                    }
-                    res = await client.post(url, data=data, files=files)
-                    if res.status_code == 200:
-                        logger.info("Weekly backup sent to admin Telegram successfully")
-                        return True
-                    logger.warning("Telegram sendDocument failed (%d): %s", res.status_code, res.text)
-                    return False
+            raw_bytes = await asyncio.to_thread(_read_bytes, b_path)
+            from app.core.http_client import http_pool
+            files = {"document": (fname, raw_bytes, "application/octet-stream")}
+            data = {
+                "chat_id": admin_id,
+                "caption": f"📦 <b>Щотижневий автоматичний бекап MagicBox</b>\nДата: <code>{datetime.datetime.now().strftime('%d.%m.%Y %H:%M')}</code>",
+                "parse_mode": "HTML",
+            }
+            res = await http_pool.get().post(url, data=data, files=files, timeout=45.0)
+            if res.status_code == 200:
+                logger.info("Weekly backup sent to admin Telegram successfully")
+                return True
+            logger.warning("Telegram sendDocument failed (%d): %s", res.status_code, res.text)
+            return False
         except Exception as e:
             logger.error("Failed sending backup to Telegram: %s", e)
             return False
@@ -144,27 +148,28 @@ class MaintenanceService:
         end_ts = int(end_dt.timestamp())
 
         try:
-            conn = db_service._get_conn()
-            # 1. Клімат за добу
-            clim = conn.execute(
-                "SELECT MIN(temp) as min_t, MAX(temp) as max_t, AVG(temp) as avg_t, "
-                "AVG(hum) as avg_h, AVG(pres) as avg_p FROM climate_history "
-                "WHERE ts >= ? AND ts <= ?",
-                (start_ts, end_ts),
-            ).fetchone()
+            with db_service._lock:
+                conn = db_service._get_conn()
+                # 1. Клімат за добу
+                clim = conn.execute(
+                    "SELECT MIN(temp) as min_t, MAX(temp) as max_t, AVG(temp) as avg_t, "
+                    "AVG(hum) as avg_h, AVG(pres) as avg_p FROM climate_history "
+                    "WHERE ts >= ? AND ts <= ?",
+                    (start_ts, end_ts),
+                ).fetchone()
 
-            # 2. Відключення світла за добу
-            outg = conn.execute(
-                "SELECT COUNT(*) as cnt, COALESCE(SUM(duration_sec), 0) as sec "
-                "FROM power_outages WHERE disconnected_at >= ? AND disconnected_at <= ?",
-                (start_ts, end_ts),
-            ).fetchone()
+                # 2. Відключення світла за добу
+                outg = conn.execute(
+                    "SELECT COUNT(*) as cnt, COALESCE(SUM(duration_sec), 0) as sec "
+                    "FROM power_outages WHERE disconnected_at >= ? AND disconnected_at <= ?",
+                    (start_ts, end_ts),
+                ).fetchone()
 
-            # 3. Ребути плати за добу
-            reboots = conn.execute(
-                "SELECT COUNT(*) as cnt FROM event_log WHERE category = 'boot' AND ts >= ? AND ts <= ?",
-                (float(start_ts), float(end_ts)),
-            ).fetchone()
+                # 3. Ребути плати за добу
+                reboots = conn.execute(
+                    "SELECT COUNT(*) as cnt FROM event_log WHERE category = 'boot' AND ts >= ? AND ts <= ?",
+                    (float(start_ts), float(end_ts)),
+                ).fetchone()
 
             rollup_data = {
                 "temp_min": round(clim["min_t"], 1) if clim and clim["min_t"] is not None else None,

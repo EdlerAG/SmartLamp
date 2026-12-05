@@ -38,6 +38,7 @@ class BoxTelemetryPayload(BaseModel):
     rst: Optional[str] = "UNKNOWN" # Причина останнього перезапуску ESP32
     alarm_off: bool = False # Будильник вимкнено фізичною кнопкою на шкатулці
     ota: int = 0 # 1: оновлення в процесі
+    ota_pct: Optional[int] = 0 # Прогрес OTA 0..100%
     ws_rec: int = 0 # Лічильник реконектів WebSocket
     claim: Optional[str] = None # Секрет першого підключення (base32) від плати
     scr_ang: Optional[int] = 0 # Поточний кут орієнтації екрана (0..359°)
@@ -58,6 +59,8 @@ class BoxTelemetryPayload(BaseModel):
     t_off: Optional[float] = -0.8
     h_off: Optional[float] = 0.0
     p_off: Optional[float] = 0.0
+    up: Optional[int] = 0       # Аптайм ESP32 у секундах
+    ota_sha: Optional[str] = "" # SHA256 останньої встановленої OTA-прошивки
 
 
 class CommandPayload(BaseModel):
@@ -71,19 +74,27 @@ class CommandPayload(BaseModel):
     custom_b: Optional[int] = Field(None, ge=0, le=255)
     custom_w: Optional[int] = Field(None, ge=0, le=255)
     set_brt: Optional[str] = Field(None, description="'auto' або '0'..'3'")
+    brt_pct: Optional[int] = Field(None, ge=0, le=100, description="Точна яскравість у відсотках 0..100")
+    brt_preset: Optional[int] = Field(None, ge=0, le=3, description="Індекс пресету яскравості 0..3")
     screen_angle: Optional[int] = Field(None, ge=0, le=359, description="Кут повороту екрана 0..359°")
     set_screen: Optional[int] = Field(None, ge=0, le=3, description="Номер активного екрана 0..3")
     sleep: Optional[int] = Field(None, ge=0, le=180)
     volume: Optional[int] = Field(None, ge=0, le=21)
     muted: Optional[bool] = None
     touch_beep: Optional[bool] = None
+    touch_profile: Optional[int] = Field(None, ge=0, le=2)
     stop_media: Optional[bool] = None
+    clear_saver: Optional[bool] = None
     media_timer: Optional[int] = None
+    cl_bg: Optional[int] = Field(None, ge=0, le=5)
+    sp_bg: Optional[int] = Field(None, ge=0, le=5)
     react: Optional[int] = Field(None, ge=2, le=6)
     sender: Optional[str] = Field(None, max_length=32)
     msg: Optional[str] = Field(None, max_length=120)
     ota_url: Optional[str] = None
     ota_sha256: Optional[str] = None
+    set_oracle_url: Optional[str] = None
+    set_oracle_key: Optional[str] = None
     play_url: Optional[str] = None
     media_name: Optional[str] = None
     media_url: Optional[str] = None
@@ -93,15 +104,24 @@ class CommandPayload(BaseModel):
     ambi_rgb: Optional[List[int]] = None
     ambi2_rgb: Optional[List[int]] = None
     ambi3_rgb: Optional[List[int]] = None
-    led_cal_px: Optional[int] = Field(None, ge=0, le=59, description="Індекс пікселя для калібрування 0..59")
-    led_count: Optional[int] = Field(None, ge=1, le=60, description="Кількість активних LED 1..60")
-    led_offset: Optional[int] = Field(None, ge=0, le=59, description="Зміщення стартового LED 0..59")
+    led_cal_px: Optional[int] = Field(None, ge=0, le=119, description="Індекс пікселя для калібрування 0..119")
+    led_count: Optional[int] = Field(None, ge=1, le=120, description="Кількість активних LED 1..120")
+    led_offset: Optional[int] = Field(None, ge=0, le=119, description="Зміщення стартового LED 0..119")
     led_reverse: Optional[bool] = Field(None, description="Реверс напрямку обходу")
-    led_max_ma: Optional[int] = Field(None, ge=500, le=2500, description="Ліміт струму живлення в мА")
+    led_max_ma: Optional[int] = Field(None, ge=500, le=3000, description="Ліміт струму живлення в мА")
+    set_led_topology: Optional[bool] = None
+    bottom_count: Optional[int] = Field(None, ge=1, le=120)
+    back_count: Optional[int] = Field(None, ge=0, le=120)
+    front_offset: Optional[int] = Field(None, ge=0, le=119)
+    reversed: Optional[bool] = None
+    max_ma: Optional[int] = Field(None, ge=500, le=3000)
+    t_off: Optional[float] = Field(None, ge=-10.0, le=10.0)
+    h_off: Optional[float] = Field(None, ge=-30.0, le=30.0)
+    p_off: Optional[float] = Field(None, ge=-50.0, le=50.0)
     set_saver: Optional[bool] = None
     sp_action: Optional[str] = None
     spotify: Optional[Dict[str, Any]] = None
-    sys_cmd: Optional[str] = Field(None, description="'reboot', 'clear_cache', 'start_ap', 'eco_sleep'")
+    sys_cmd: Optional[str] = Field(None, description="'reboot', 'rollback', 'clear_cache', 'start_ap', 'factory_reset', 'eco_sleep'")
     birthday_celebrate: Optional[bool] = None
     pomo_action: Optional[str] = None
     pomo_min: Optional[int] = None

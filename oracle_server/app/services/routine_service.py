@@ -4,6 +4,7 @@ import datetime
 from typing import Dict, Any, List
 from app.core.config import settings
 from app.core.logger import logger
+from app.core.security import sign_box_url
 from app.services.database_service import db_service
 from app.services.state_service import state_service
 
@@ -204,7 +205,7 @@ class RoutineService:
                         "pomo_min": "5",
                         "set_mode": 7,  # Океанський спокійний бриз
                         "media_timer": 5,
-                        "play_url": f"{settings.PUBLIC_SERVER_URL}/api/v1/media/sound/notification.mp3",
+                        "play_url": sign_box_url(f"{settings.PUBLIC_SERVER_URL}/api/v1/media/sound/notification.mp3", ttl_sec=3600) if settings.PUBLIC_SERVER_URL else "",
                     })
             else:
                 self.stop_pomodoro()

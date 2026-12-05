@@ -1,13 +1,13 @@
-# Файл: oracle_server/deploy_native.sh
 #!/usr/bin/env bash
+# Файл: oracle_server/deploy_native.sh
 set -e
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 USER_NAME="$(whoami)"
 
-echo "🚀 [1/4] Перевірка системних пакетів Python venv..."
+echo "🚀 [1/4] Перевірка системних пакетів Python venv та ffmpeg..."
 sudo apt-get update -qq
-sudo apt-get install -y python3-venv python3-pip -qq
+sudo apt-get install -y python3-venv python3-pip ffmpeg -qq
 
 echo "📦 [2/4] Оновлення віртуального оточення .venv..."
 cd "$APP_DIR"
@@ -22,10 +22,10 @@ if [ ! -f .env ]; then
     echo "⚠️ Створено файл .env із шаблону. Відредагуй його: nano .env"
 fi
 
-echo "⚙️ [3/4] Налаштування фонової служби smartlamp.service (HyperLight v5.0, ліміт RAM: 110MB)..."
+echo "⚙️ [3/4] Налаштування фонової служби smartlamp.service (Sovereign Cloud, ліміт RAM: 360MB)..."
 sudo tee /etc/systemd/system/smartlamp.service > /dev/null <<EOF
 [Unit]
-Description=SmartLamp Sovereign Cloud v5.0
+Description=SmartLamp Sovereign Cloud v8.0
 After=network.target network-online.target
 
 [Service]
@@ -39,9 +39,11 @@ Environment="OMP_NUM_THREADS=1"
 Environment="OPENBLAS_NUM_THREADS=1"
 Environment="MALLOC_TRIM_THRESHOLD_=65536"
 Environment="MALLOC_ARENA_MAX=2"
-MemoryHigh=85M
-MemoryMax=120M
-ExecStart=$APP_DIR/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000 --loop uvloop --http httptools --no-access-log --limit-concurrency 24
+MemoryHigh=240M
+MemoryMax=360M
+TimeoutStopSec=15
+LimitNOFILE=4096
+ExecStart=$APP_DIR/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000 --loop uvloop --http httptools --proxy-headers --forwarded-allow-ips=127.0.0.1 --no-access-log --limit-concurrency 24
 Restart=always
 RestartSec=3
 
@@ -52,8 +54,8 @@ EOF
 # Сумісність для magicbox.service
 sudo ln -sf /etc/systemd/system/smartlamp.service /etc/systemd/system/magicbox.service
 
-# Дозвіл для фонового самооновлення сервера ("OTA для Сервера") без паролю sudo
-echo "$USER_NAME ALL=(ALL) NOPASSWD: /bin/systemctl restart smartlamp, /bin/systemctl restart magicbox, /bin/systemctl status smartlamp, /bin/systemctl status magicbox" | sudo tee /etc/sudoers.d/smartlamp > /dev/null
+# Дозвіл для фонового самооновлення сервера ("OTA для Сервера") без паролю sudo (підтримка /bin та /usr/bin)
+echo "$USER_NAME ALL=(ALL) NOPASSWD: /bin/systemctl restart smartlamp, /bin/systemctl restart magicbox, /bin/systemctl status smartlamp, /bin/systemctl status magicbox, /usr/bin/systemctl restart smartlamp, /usr/bin/systemctl restart magicbox, /usr/bin/systemctl status smartlamp, /usr/bin/systemctl status magicbox" | sudo tee /etc/sudoers.d/smartlamp > /dev/null
 sudo chmod 0440 /etc/sudoers.d/smartlamp
 
 # Безпека для Git операцій від імені процесу
@@ -64,5 +66,5 @@ sudo systemctl daemon-reload
 sudo systemctl enable smartlamp
 sudo systemctl restart smartlamp
 
-echo "✅ SmartLamp Sovereign Cloud v5.0 запущено! Перевірка статусу:"
+echo "✅ SmartLamp Sovereign Cloud v8.0 запущено! Перевірка статусу:"
 sudo systemctl status smartlamp --no-pager

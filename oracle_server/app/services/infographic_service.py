@@ -212,10 +212,11 @@ class InfographicService:
 
         box_y = 206
         if recent_outages:
+            from app.services.google_calendar_service import KYIV_TZ
             for idx, outg in enumerate(recent_outages[:5]):
                 d_at = outg.get("disconnected_at", 0)
                 dur_s = outg.get("duration_sec", 0)
-                dt_obj = datetime.fromtimestamp(d_at, tz=timezone(timedelta(hours=3)))
+                dt_obj = datetime.fromtimestamp(d_at, tz=KYIV_TZ)
                 date_str = dt_obj.strftime("%d.%m %H:%M")
                 dur_lbl = self._format_duration_ua(dur_s)
 

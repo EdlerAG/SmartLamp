@@ -29,18 +29,22 @@ public:
     }
 
     static bool canRollback() {
-        return Update.canRollBack();
+        return esp_ota_check_rollback_is_possible();
     }
 
     static bool rollback(String* err_out = nullptr) {
-        if (!Update.canRollBack()) {
-            if (err_out) *err_out = "Попередній розділ Flash відсутній.";
+        if (!esp_ota_check_rollback_is_possible()) {
+            if (err_out) *err_out = "Попередній валідний розділ Flash відсутній.";
             return false;
+        }
+        esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot();
+        if (err == ESP_OK) {
+            return true;
         }
         if (Update.rollBack()) {
             return true;
         }
-        if (err_out) *err_out = "Помилка Update.rollBack().";
+        if (err_out) *err_out = "Помилка rollback (0x" + String((unsigned)err, HEX) + ").";
         return false;
     }
 
@@ -57,7 +61,8 @@ public:
                             const char* expected_sha256 = nullptr,
                             OtaProgressCallback cb = nullptr,
                             String* err_out = nullptr,
-                            bool auto_restart = true) {
+                            bool auto_restart = true,
+                            const char* device_key = nullptr) {
         if (!url || strlen(url) < 10) {
             if (err_out) *err_out = "Порожній або занадто короткий URL прошивки.";
             return false;
@@ -84,25 +89,31 @@ public:
 
         if (is_https) {
             sec_client.setInsecure();
-            sec_client.setTimeout(20);
+            sec_client.setTimeout(10);
             sec_client.setNoDelay(true);
         } else {
             net_client.setNoDelay(true);
         }
 
-        http.setConnectTimeout(10000);
-        http.setTimeout(25000);
+        http.setConnectTimeout(7000);
+        http.setTimeout(10000);
         http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
         http.addHeader("ngrok-skip-browser-warning", "1");
-        http.addHeader("User-Agent", "MagicBox-OTA/5.6");
+        http.addHeader("User-Agent", "MagicBox-OTA/7.7");
+        if (device_key && device_key[0] != '\0') {
+            http.addHeader("X-Device-Key", device_key);
+        }
 
+        esp_task_wdt_reset();
         bool begun = is_https ? http.begin(sec_client, str_url) : http.begin(net_client, str_url);
         if (!begun) {
             if (err_out) *err_out = "Не вдалося ініціалізувати HTTP-з'єднання.";
             return false;
         }
 
+        esp_task_wdt_reset();
         int http_code = http.GET();
+        esp_task_wdt_reset();
         if (http_code != HTTP_CODE_OK) {
             http.end();
             if (err_out) *err_out = "Помилка HTTP сервера: " + String(http_code);
@@ -133,6 +144,8 @@ public:
         WiFiClient* stream = http.getStreamPtr();
         size_t written = 0;
         bool header_checked = false;
+        uint8_t hdr_buf[16];
+        size_t hdr_len = 0;
         uint32_t last_data_ms = millis();
         uint32_t last_yield_ms = millis();
         uint8_t last_pct = 0;
@@ -159,17 +172,33 @@ public:
                 int c = stream->readBytes(buff, to_read);
                 if (c <= 0) break;
 
-                // Перевірка магічного байта 0xE9 заголовка ESP32 у першому блоці
+                // Накопичуємо перші >=14 байт для гарантованої перевірки 0xE9 та chip_id ESP32-S3 (0x0009 LE)
                 if (!header_checked) {
-                    header_checked = true;
-                    if (buff[0] != 0xE9) {
+                    size_t need = (hdr_len < 14) ? (14 - hdr_len) : 0;
+                    size_t take = ((size_t)c < need) ? (size_t)c : need;
+                    if (take > 0) {
+                        memcpy(hdr_buf + hdr_len, buff, take);
+                        hdr_len += take;
+                    }
+                    if (hdr_len >= 1 && hdr_buf[0] != 0xE9) {
                         mbedtls_sha256_free(&sha_ctx);
                         http.end();
                         free(buff);
                         if (err_out) *err_out = "Файл не є прошивкою ESP32 (немає магічного байта 0xE9).";
                         return false;
                     }
-
+                    if (hdr_len < 14) {
+                        // Чекаємо наступну порцію заголовка перед Update.begin()
+                        continue;
+                    }
+                    uint16_t chip_id = (uint16_t)hdr_buf[12] | ((uint16_t)hdr_buf[13] << 8);
+                    if (chip_id != 0x0009) {
+                        mbedtls_sha256_free(&sha_ctx);
+                        http.end();
+                        free(buff);
+                        if (err_out) *err_out = "Несумісний чіп прошивки (очікується ESP32-S3 0x0009, отримано 0x" + String(chip_id, HEX) + ").";
+                        return false;
+                    }
                     if (!Update.begin(total_len > 0 ? total_len : UPDATE_SIZE_UNKNOWN, U_FLASH)) {
                         mbedtls_sha256_free(&sha_ctx);
                         http.end();
@@ -177,21 +206,48 @@ public:
                         if (err_out) *err_out = "Update.begin failed (недостатньо місця у розділі).";
                         return false;
                     }
+                    header_checked = true;
+
+                    // Записуємо накопичений заголовок + хвіст поточного чанка
+                    mbedtls_sha256_update(&sha_ctx, hdr_buf, hdr_len);
+                    esp_task_wdt_reset();
+                    if (Update.write(hdr_buf, hdr_len) != hdr_len) {
+                        Update.abort();
+                        mbedtls_sha256_free(&sha_ctx);
+                        http.end();
+                        free(buff);
+                        if (err_out) *err_out = "Помилка запису заголовка у Flash.";
+                        return false;
+                    }
+                    written += hdr_len;
+
+                    if ((size_t)c > take) {
+                        size_t rem = (size_t)c - take;
+                        mbedtls_sha256_update(&sha_ctx, buff + take, rem);
+                        esp_task_wdt_reset();
+                        if (Update.write(buff + take, rem) != rem) {
+                            Update.abort();
+                            mbedtls_sha256_free(&sha_ctx);
+                            http.end();
+                            free(buff);
+                            if (err_out) *err_out = "Помилка запису у Flash-пам'ять.";
+                            return false;
+                        }
+                        written += rem;
+                    }
+                } else {
+                    mbedtls_sha256_update(&sha_ctx, buff, c);
+                    esp_task_wdt_reset();
+                    if (Update.write(buff, c) != (size_t)c) {
+                        Update.abort();
+                        mbedtls_sha256_free(&sha_ctx);
+                        http.end();
+                        free(buff);
+                        if (err_out) *err_out = "Помилка запису у Flash-пам'ять.";
+                        return false;
+                    }
+                    written += c;
                 }
-
-                mbedtls_sha256_update(&sha_ctx, buff, c);
-
-                esp_task_wdt_reset();
-                if (Update.write(buff, c) != (size_t)c) {
-                    Update.abort();
-                    mbedtls_sha256_free(&sha_ctx);
-                    http.end();
-                    free(buff);
-                    if (err_out) *err_out = "Помилка запису у Flash-пам'ять.";
-                    return false;
-                }
-
-                written += c;
                 if (total_len > 0) {
                     uint8_t pct = (uint8_t)(((uint64_t)written * 100ULL) / (uint64_t)total_len);
                     if (pct != last_pct) {
@@ -249,7 +305,17 @@ public:
             }
         }
 
-        if (!Update.end(true) || Update.hasError()) {
+        // Сувора перевірка повноти завантаження (захист від обірваного TCP без expected_sha256)
+        if (!header_checked || written < 150000 || (total_len > 0 && written != (size_t)total_len)) {
+            Update.abort();
+            if (err_out) {
+                *err_out = "Неповне завантаження прошивки (" + String((unsigned long)written) +
+                           " / " + String(total_len) + " байт).";
+            }
+            return false;
+        }
+
+        if (!Update.end(total_len <= 0) || Update.hasError()) {
             if (err_out) *err_out = "Помилка фіналізації Flash (Update.end failed).";
             return false;
         }
@@ -262,112 +328,5 @@ public:
             ESP.restart();
         }
         return true;
-    }
-
-    static bool checkAndFlashFromTelegram(const char* bot_token,
-                                         const char* admin_id,
-                                         OtaProgressCallback cb = nullptr,
-                                         String* err_out = nullptr) {
-        if (!bot_token || strlen(bot_token) < 15) {
-            if (err_out) *err_out = "Невірний TG_BOT_TOKEN.";
-            return false;
-        }
-        if (WiFi.status() != WL_CONNECTED) {
-            if (err_out) *err_out = "Wi-Fi не підключено.";
-            return false;
-        }
-
-        WiFiClientSecure sec_client;
-        sec_client.setInsecure();
-        sec_client.setTimeout(12);
-        HTTPClient http;
-
-        String get_updates_url = "https://api.telegram.org/bot" + String(bot_token) + "/getUpdates?limit=5&offset=-1";
-        if (!http.begin(sec_client, get_updates_url)) {
-            if (err_out) *err_out = "Не вдалося з'єднатися з Telegram API.";
-            return false;
-        }
-
-        int code = http.GET();
-        if (code != HTTP_CODE_OK) {
-            http.end();
-            if (err_out) *err_out = "Telegram getUpdates HTTP " + String(code);
-            return false;
-        }
-
-        String json = http.getString();
-        http.end();
-
-        // Пошук документа .bin або команди /ota від admin_id
-        if (admin_id && strlen(admin_id) > 0 && json.indexOf(admin_id) == -1) {
-            if (err_out) *err_out = "Немає повідомлень від адміністратора.";
-            return false;
-        }
-
-        int doc_idx = json.lastIndexOf("\"document\"");
-        if (doc_idx == -1) {
-            if (err_out) *err_out = "У Telegram не знайдено прикріплених документів.";
-            return false;
-        }
-
-        String doc_part = json.substring(doc_idx);
-        int fn_idx = doc_part.indexOf("\"file_name\":\"");
-        if (fn_idx == -1) {
-            if (err_out) *err_out = "Не знайдено file_name.";
-            return false;
-        }
-
-        int fn_end = doc_part.indexOf("\"", fn_idx + 13);
-        String file_name = doc_part.substring(fn_idx + 13, fn_end);
-        file_name.toLowerCase();
-
-        if (!file_name.endsWith(".bin")) {
-            if (err_out) *err_out = "Знайдений документ не має розширення .bin (" + file_name + ")";
-            return false;
-        }
-
-        int fid_idx = doc_part.indexOf("\"file_id\":\"");
-        if (fid_idx == -1) {
-            if (err_out) *err_out = "Не знайдено file_id у документі.";
-            return false;
-        }
-
-        int fid_end = doc_part.indexOf("\"", fid_idx + 11);
-        String file_id = doc_part.substring(fid_idx + 11, fid_end);
-
-        // Отримуємо file_path через getFile
-        String get_file_url = "https://api.telegram.org/bot" + String(bot_token) + "/getFile?file_id=" + file_id;
-        if (!http.begin(sec_client, get_file_url)) {
-            if (err_out) *err_out = "Не вдалося викликати getFile.";
-            return false;
-        }
-
-        int gf_code = http.GET();
-        if (gf_code != HTTP_CODE_OK) {
-            http.end();
-            if (err_out) *err_out = "getFile HTTP " + String(gf_code);
-            return false;
-        }
-
-        String gf_json = http.getString();
-        http.end();
-
-        int fp_idx = gf_json.indexOf("\"file_path\":\"");
-        if (fp_idx == -1) {
-            if (err_out) *err_out = "У відповіді getFile відсутній file_path.";
-            return false;
-        }
-
-        int fp_end = gf_json.indexOf("\"", fp_idx + 13);
-        String file_path = gf_json.substring(fp_idx + 13, fp_end);
-
-        String download_url = "https://api.telegram.org/file/bot" + String(bot_token) + "/" + file_path;
-        Serial.println("[StandaloneOTA] Downloading TG firmware: " + download_url);
-
-        return flashFromUrl(download_url.c_str(), nullptr, cb, err_out, true);
-    }
-
-    static void tick() {
-        // Допоміжний неблокуючий тік для інтеграції в цикл loop()
     }
 };

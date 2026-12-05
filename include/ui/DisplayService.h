@@ -80,7 +80,8 @@ public:
         size_t bytes_read = storage.loadSaverFile(state.psram_saver_buf, sizeof(MbxHeader) + 18 * Config::FRAME_BYTES_RGB565);
         if (bytes_read >= sizeof(MbxHeader)) {
             MbxHeader* hdr = (MbxHeader*)state.psram_saver_buf;
-            if (memcmp(hdr->magic, "MBX5", 4) == 0 && hdr->num_frames > 0) {
+            size_t required_bytes = sizeof(MbxHeader) + ((size_t)hdr->num_frames * Config::FRAME_BYTES_RGB565);
+            if (memcmp(hdr->magic, "MBX5", 4) == 0 && hdr->num_frames > 0 && hdr->num_frames <= 18 && bytes_read >= required_bytes) {
                 // Перевірка цілісності CRC32 збереженої заставки у LittleFS
                 if (hdr->crc32 != 0 && bytes_read > sizeof(MbxHeader)) {
                     uint32_t calc_crc = Crc32::calculate(state.psram_saver_buf + sizeof(MbxHeader), bytes_read - sizeof(MbxHeader));
@@ -108,12 +109,10 @@ public:
         lcd.setBrightness(state.current_lcd_brt);
         lcd.setPivot(120, 120);
 
+        // Головний 240x240 canvas у внутрішній SRAM забезпечує нативний 80 MHz SPI DMA (ESP32-S3 AHB GDMA v1)
         canvas.setPsram(false);
         canvas.setColorDepth(16);
-        if (!canvas.createSprite(240, 240)) {
-            canvas.setPsram(true);
-            canvas.createSprite(240, 240);
-        }
+        canvas.createSprite(240, 240);
         canvas.setTextDatum(textdatum_t::middle_center);
         canvas.setPivot(120, 120);
 
@@ -162,7 +161,25 @@ public:
         }
     }
 
-    void pushCanvas() {
+    void applySoftwareDimming() {
+        // GC9A01 без апаратного BL PWM: програмне нічне/DND затемнення (лише при <= 100, щоб вдень не витрачати CPU)
+        if (applied_lcd_brt > 100 || applied_lcd_brt == 0) return;
+        uint16_t* buf = (uint16_t*)canvas.getBuffer();
+        if (!buf) return;
+        const uint32_t scale = (uint32_t)constrain((int)applied_lcd_brt + 25, 36, 130);
+        for (int i = 0; i < 240 * 240; ++i) {
+            uint16_t raw = buf[i];
+            if (!raw) continue;
+            uint16_t px = __builtin_bswap16(raw);
+            uint32_t r = (((px >> 11) & 0x1F) * scale) >> 8;
+            uint32_t g = (((px >> 5)  & 0x3F) * scale) >> 8;
+            uint32_t b = ((px & 0x1F)         * scale) >> 8;
+            buf[i] = __builtin_bswap16((uint16_t)((r << 11) | (g << 5) | b));
+        }
+    }
+
+    void pushCanvas(bool apply_dim = true) {
+        if (apply_dim) applySoftwareDimming();
         int16_t ang = state.screen_angle;
         ang = (ang % 360 + 360) % 360;
 
@@ -218,12 +235,14 @@ public:
                 break;
 
             case SCREEN_LIVING_GIF:
-                if (state.saver_loaded && state.saver_num_frames > 0) {
-                    advanceAndCopyMbxFrame(state.psram_saver_buf, state.saver_num_frames, state.saver_fps,
-                                           state.shared_canvas_buf, now, last_saver_tick_ms, cur_saver_frame);
-                } else if (state.anim_frames_count > 0) {
-                    advanceAndCopyMbxFrame(state.psram_anim_buf, state.anim_frames_count, state.anim_fps,
-                                           state.shared_canvas_buf, now, last_anim_tick_ms, cur_anim_frame);
+                if (!state.canvas_loading) {
+                    if (state.saver_loaded && state.saver_num_frames > 0) {
+                        advanceAndCopyMbxFrame(state.psram_saver_buf, state.saver_num_frames, state.saver_fps,
+                                               state.shared_canvas_buf, now, last_saver_tick_ms, cur_saver_frame);
+                    } else if (state.anim_frames_count > 0) {
+                        advanceAndCopyMbxFrame(state.psram_anim_buf, state.anim_frames_count, state.anim_fps,
+                                               state.shared_canvas_buf, now, last_anim_tick_ms, cur_anim_frame);
+                    }
                 }
                 ScreenRenderer::drawLivingGif(canvas, state, now);
                 break;
@@ -277,6 +296,7 @@ public:
 
                 renderCurrentScreen(now);
                 ScreenRenderer::drawPageIndicator(canvas, state);
+                applySoftwareDimming(); // Затемнюємо лише новий кадр, щоб не затемнювати двічі попередній slideSprite
 
                 float p = (float)elapsed / (float)AppState::SLIDE_DURATION_MS;
                 float ease = 1.0f - powf(1.0f - p, 3.0f); // Cubic ease out
@@ -311,7 +331,7 @@ public:
                     memcpy(new_buf, old_buf, Config::FRAME_BYTES_RGB565);
                 }
 
-                pushCanvas();
+                pushCanvas(false);
                 return;
             }
         }
@@ -353,10 +373,8 @@ public:
             }
         }
 
-        // ⚡️ Енергозбереження: якщо дисплей повністю вимкнений / спить —
-        // не навантажуємо CPU обчисленням графіки та шину SPI холостим DMA
+        // ⚡️ Енергозбереження: якщо дисплей спить — не рендеримо SPI DMA, але НЕ блокуємо loop() (зберігаємо 12 мс реакцію кнопок!)
         if (applied_lcd_brt == 0) {
-            vTaskDelay(pdMS_TO_TICKS(50));
             return;
         }
 
@@ -383,13 +401,20 @@ public:
         }
 
         if (state.sys_ui_state == SystemUiState::SYS_ONBOARDING_WIZARD) {
-            // Автоматичні переходи між кроками Onboarding v5.5 Sovereign Edition
+            // Автоматичні переходи: Звук -> Wi-Fi AP -> Підключення -> Telegram QR -> Чекліст -> Готово
             if (state.onboarding_step == OnboardingStep::WIZ_STEP_WIFI_AP && state.wifi_connected) {
                 state.onboarding_step = OnboardingStep::WIZ_STEP_CONNECTING;
                 state.ui_force_dirty = true;
             }
             if (state.onboarding_step == OnboardingStep::WIZ_STEP_CONNECTING && state.oracle_online) {
+                state.onboarding_step = (state.setup_bitmask & 0x02)
+                    ? OnboardingStep::WIZ_STEP_WAITING_CHECKLIST
+                    : OnboardingStep::WIZ_STEP_TG_BOT;
+                state.ui_force_dirty = true;
+            }
+            if (state.onboarding_step == OnboardingStep::WIZ_STEP_TG_BOT && (state.setup_bitmask & 0x02)) {
                 state.onboarding_step = OnboardingStep::WIZ_STEP_WAITING_CHECKLIST;
+                state.trig_notify_bell = true;
                 state.ui_force_dirty = true;
             }
             if (state.onboarding_step == OnboardingStep::WIZ_STEP_WAITING_CHECKLIST) {
@@ -404,6 +429,7 @@ public:
                     state.onboarding_ready_ms = now;
                 } else if (now - state.onboarding_ready_ms >= 3000) {
                     state.onboarded = true;
+                    state.cmd_mark_onboarded = true; // Гарантоване збереження onboarded=true в NVS!
                     state.sys_ui_state = SystemUiState::SYS_NORMAL;
                     state.screen_mode = SCREEN_CLIMATE;
                     state.ui_force_dirty = true;
@@ -431,7 +457,7 @@ public:
         }
 
         if (state.sys_ui_state == SystemUiState::SYS_BIRTHDAY_CELEBRATE) {
-            if (now >= state.birthday_celebrate_end_ms) {
+            if ((int32_t)(now - state.birthday_celebrate_end_ms) >= 0) {
                 state.sys_ui_state = SystemUiState::SYS_NORMAL;
                 state.ui_force_dirty = true;
             } else {
@@ -502,7 +528,7 @@ public:
                 pushCanvas();
             }
             return;
-        } else if (state.anim_frames_count > 0 && !state.canvas_loading && state.media_expire_ms > 0 && now >= state.media_expire_ms) {
+        } else if (state.anim_frames_count > 0 && !state.canvas_loading && state.media_expire_ms > 0 && (int32_t)(now - state.media_expire_ms) >= 0) {
             // Час дії таймера сплив — скидаємо активне тимчасове медіа
             state.stopActiveMedia();
         }

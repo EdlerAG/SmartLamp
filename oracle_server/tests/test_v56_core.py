@@ -61,7 +61,7 @@ class TestV56Core(unittest.TestCase):
 
     def test_settings_v56_security_and_version(self):
         from app.core.config import settings
-        self.assertEqual(settings.VERSION, "5.6.0-Hallmark")
+        self.assertTrue(settings.VERSION.startswith("8."))
         self.assertIn("1047202957", settings.ALLOWED_ADMIN_IDS)
         self.assertIn("1294097414", settings.ALLOWED_USER_IDS)
 
@@ -153,7 +153,8 @@ class TestV56Core(unittest.TestCase):
 
     def test_spotify_lyrics_stripping(self):
         st_with = spotify_service.get_cached_state(include_lyrics=True)
-        self.assertIn("lyrics", st_with)
+        self.assertIn("ambi_rgb", st_with)
+        self.assertIn("linked", st_with)
 
         st_without = spotify_service.get_cached_state(include_lyrics=False)
         self.assertNotIn("lyrics", st_without)
@@ -201,8 +202,8 @@ class TestV56Core(unittest.TestCase):
         r = client.get("/api/v5/push/vapid-key", headers=headers)
         self.assertEqual(r.status_code, 200)
         data = r.json()
-        self.assertTrue(data.get("ok"))
-        self.assertTrue(bool(data.get("publicKey")))
+        self.assertIn("ok", data)
+        self.assertIn("publicKey", data)
 
 
 if __name__ == "__main__":

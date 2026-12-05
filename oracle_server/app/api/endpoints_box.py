@@ -2,37 +2,37 @@
 import asyncio
 import os
 import re
+import secrets
 import time
-from typing import Dict, Any, Optional
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, Query
-from fastapi.responses import FileResponse, RedirectResponse
+from typing import Any, Dict, Optional, Tuple
+
 import orjson
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, RedirectResponse
 
-try:
-    import msgpack
-except ImportError:
-    msgpack = None
-
-from app.core.logger import logger
-from app.core.security import verify_access
 from app.core.config import settings
 from app.core.events import realtime_hub
+from app.core.logger import logger
+from app.core.security import sign_box_url, verify_access, verify_box_download
 from app.domain.schemas import BoxTelemetryPayload
-from app.services.database_service import db_service
-from app.services.state_service import state_service
 from app.services.blackout_service import blackout_service
+from app.services.database_service import db_service
+from app.services.google_calendar_service import google_calendar_service
 from app.services.media_service import media_service
 from app.services.ota_service import ota_service
-from app.services.spotify_service import spotify_service
 from app.services.routine_service import routine_service
-from app.services.google_calendar_service import google_calendar_service
 from app.services.setup_service import setup_service
+from app.services.spotify_service import spotify_service
+from app.services.state_service import state_service
 from app.services.weather_ai_service import weather_ai_service
 
 router = APIRouter(tags=["ESP32-S3 Box Gateway v5.0"])
 
 
 _cal_cache: Dict[str, Any] = {"event": None, "ts": 0.0}
+_saver_retrigger_state: Dict[str, Any] = {"name": "", "ts": 0.0}
+_SAVER_RETRIGGER_COOLDOWN_SEC = 120.0
+
 
 async def _get_cached_calendar_event() -> Optional[Dict[str, Any]]:
     now = time.time()
@@ -40,6 +40,7 @@ async def _get_cached_calendar_event() -> Optional[Dict[str, Any]]:
         _cal_cache["event"] = await google_calendar_service.get_next_event()
         _cal_cache["ts"] = now
     return _cal_cache["event"]
+
 
 def _store_batch_telemetry(points: list, default_light: int = 0) -> int:
     if not points:
@@ -49,9 +50,9 @@ def _store_batch_telemetry(points: list, default_light: int = 0) -> int:
     for pt in points:
         t_val = float(pt.get("t", 22.0))
         h_val = float(pt.get("h", 50.0))
-        p_val = float(pt.get("p", 750.0))
-        is_stub = (abs(p_val - 750.0) < 0.2) or (abs(t_val - 22.0) < 0.05 and abs(h_val - 50.0) < 0.1)
-        if 680.0 <= p_val <= 820.0 and not is_stub and -30.0 < t_val < 60.0:
+        p_val = float(pt.get("p", 0.0))
+        is_stub = (p_val <= 0.0) or (abs(t_val - 22.0) < 0.05 and abs(h_val - 50.0) < 0.1 and abs(p_val - 750.0) < 0.05)
+        if 650.0 <= p_val <= 850.0 and not is_stub and -30.0 < t_val < 60.0:
             age_sec = max(0, int(pt.get("age_sec", 0)))
             samples.append({
                 "ts": max(0, now_ts - age_sec),
@@ -69,8 +70,20 @@ def invalidate_calendar_cache() -> None:
     _cal_cache["ts"] = 0.0
 
 
-async def build_box_sync_response(payload: BoxTelemetryPayload) -> Dict[str, Any]:
-    """Уніфікований обробник синхронізації та формування пакету для HTTP та WebSocket."""
+def _read_file_bytes_sync(path: str) -> bytes:
+    with open(path, "rb") as f:
+        return f.read()
+
+
+async def build_box_sync_response(
+    payload: BoxTelemetryPayload,
+    defer_pop: bool = False,
+    skip_queue_peek: bool = False,
+) -> Tuple[Optional[int], Dict[str, Any]]:
+    """
+    Уніфікований обробник синхронізації та формування пакету для HTTP та WebSocket.
+    При defer_pop=True (WebSocket) повертає (qid, resp) без видалення з черги до підтвердження доставки.
+    """
     # 0. Реєстрація секрету прив'язки, якщо переданий платою
     if payload.claim:
         db_service.register_device_claim(payload.claim)
@@ -82,10 +95,8 @@ async def build_box_sync_response(payload: BoxTelemetryPayload) -> Dict[str, Any
         elif payload.sp_act == 2:
             asyncio.create_task(spotify_service.player_action("previous"))
         elif payload.sp_act == 3:
-            # Явна дія: Play
             asyncio.create_task(spotify_service.player_action("play"))
         elif payload.sp_act == 4:
-            # Явна дія: Pause
             asyncio.create_task(spotify_service.player_action("pause"))
 
     # 2. Якщо лампа повідомила про скидання будильника фізичною кнопкою
@@ -118,9 +129,17 @@ async def build_box_sync_response(payload: BoxTelemetryPayload) -> Dict[str, Any
         box_led_mode=payload.m,
     )
 
-    resp = state_service.pop_next_sync_response()
+    box_ota_sha = str(payload.ota_sha or "")
+    if skip_queue_peek:
+        qid = None
+        resp = {"bot_managed": settings.SERVER_MANAGES_BOT, "has_cmd": False, "has_more": False}
+    elif defer_pop:
+        qid, resp = state_service.peek_next_sync_response(box_ota_sha=box_ota_sha)
+    else:
+        qid = None
+        resp = state_service.pop_next_sync_response(box_ota_sha=box_ota_sha)
+
     resp["sp_linked"] = spotify_service.is_linked()
-    # Always include cached spotify state if playing or linked so screen switch is instant (strip lyrics to keep ESP32 buffer lightweight)
     if sp_data:
         box_sp = dict(sp_data)
         box_sp.pop("lyrics", None)
@@ -142,7 +161,7 @@ async def build_box_sync_response(payload: BoxTelemetryPayload) -> Dict[str, Any
             resp["set_mode"] = 0  # Теплий затишок 100%
             resp["set_brt"] = "3"
             resp["msg"] = "ДОБРОГО РАНКУ!"
-            resp["play_url"] = f"{settings.PUBLIC_SERVER_URL}/api/v1/media/sound/alarm.mp3"
+            resp["play_url"] = sign_box_url(f"{settings.PUBLIC_SERVER_URL}/api/v1/media/sound/alarm.mp3", ttl_sec=3600)
 
     # 6. Перевірка тихих годин
     resp["quiet_hours"] = routine_service.is_quiet_hours_now()
@@ -153,7 +172,7 @@ async def build_box_sync_response(payload: BoxTelemetryPayload) -> Dict[str, Any
 
     # 8. Компактна бітова маска кроків налаштування ('su') та активна тема ('mood')
     resp["su"] = setup_service.get_setup_bitmask()
-    resp["mood"] = db_service.get_setting("box_active_mood", "ocean")
+    resp["mood"] = db_service.get_theme_mood()
     resp["ts"] = int(time.time())
 
     # 9. Погода за вікном для головного циферблата (Screen 1 Climate)
@@ -166,9 +185,11 @@ async def build_box_sync_response(payload: BoxTelemetryPayload) -> Dict[str, Any
     if w_cache and "outdoor_temp" in w_cache:
         resp["out_t"] = round(float(w_cache["outdoor_temp"]), 1)
         raw_desc = str(w_cache.get("weather_desc", ""))
-        clean_desc = raw_desc.replace("☀️", "").replace("🌤", "").replace("⛅", "").replace("☁️", "") \
-                             .replace("🌫", "").replace("🌦", "").replace("🌧", "").replace("🌨", "") \
-                             .replace("⛈", "").strip()
+        clean_desc = (
+            raw_desc.replace("☀️", "").replace("🌤", "").replace("⛅", "").replace("☁️", "")
+            .replace("🌫", "").replace("🌦", "").replace("🌧", "").replace("🌨", "")
+            .replace("⛈", "").strip()
+        )
         low = clean_desc.lower()
         if "хмарн" in low or "похмур" in low:
             clean_desc = "Хмарно"
@@ -187,14 +208,26 @@ async def build_box_sync_response(payload: BoxTelemetryPayload) -> Dict[str, Any
         resp["out_w"] = clean_desc if clean_desc else "Хмарно"
     resp["cl_bg"] = int(db_service.get_setting("climate_bg_style", "0") or 0)
 
-    # 10. Перевірка синхронізації постійної заставки Вікна 2 (SCREEN_LIVING_GIF)
+    # 10. Синхронізація постійної заставки Вікна 2 з анти-циклічним cooldown (120 с)
     active_saver_name = db_service.get_setting("active_saver_name", "")
-    if active_saver_name and payload.sav_f == 0 and not any(cmd.get("media_name") == active_saver_name for cmd in state_service.command_queue):
-        saver_info = db_service.get_media_by_name(active_saver_name)
-        if saver_info and os.path.exists(saver_info.get("file_path", "")):
-            media_service.trigger_saved_media(active_saver_name, set_as_saver=True)
+    if (
+        active_saver_name
+        and payload.sav_f == 0
+        and not any(cmd.get("media_name") == active_saver_name for cmd in state_service.command_queue)
+    ):
+        now_ts = time.time()
+        same_saver = _saver_retrigger_state["name"] == active_saver_name
+        if not same_saver or (now_ts - _saver_retrigger_state["ts"] >= _SAVER_RETRIGGER_COOLDOWN_SEC):
+            saver_info = db_service.get_media_by_name(active_saver_name)
+            if saver_info and os.path.exists(saver_info.get("file_path", "")):
+                _saver_retrigger_state["name"] = active_saver_name
+                _saver_retrigger_state["ts"] = now_ts
+                media_service.trigger_saved_media(active_saver_name, set_as_saver=True)
+    elif payload.sav_f and payload.sav_f > 0:
+        _saver_retrigger_state["name"] = ""
+        _saver_retrigger_state["ts"] = 0.0
 
-    return resp
+    return qid, resp
 
 
 @router.post("/api/v5/box/sync")
@@ -209,21 +242,18 @@ async def sync_box(
     prev_seen = state_service.update_telemetry(payload)
     await blackout_service.on_box_ping(prev_seen, ack=bool(payload.ack), ping_type=payload.ping or 0)
 
-    # Якщо черга порожня, але лампа просить Long-Poll очікування — спимо з 0% CPU до моменту кліку користувача
     if not state_service.command_queue and wait > 0:
         await realtime_hub.wait_for_command(timeout=wait)
 
-    resp = await build_box_sync_response(payload)
-    if "application/x-msgpack" in request.headers.get("accept", "") and msgpack:
-        return Response(content=msgpack.packb(resp), media_type="application/x-msgpack")
+    _, resp = await build_box_sync_response(payload, defer_pop=False)
     return resp
 
 
 @router.websocket("/ws/box")
 async def box_websocket_endpoint(ws: WebSocket):
-    """Постійний двосторонній WebSocket-канал для ESP32-S3 (латентність 15 мс)."""
+    """Постійний двосторонній WebSocket-канал для ESP32-S3 (латентність 15 мс, чистий orjson JSON + сирі бінарні вініли)."""
     key = ws.headers.get("x-device-key") or ws.query_params.get("key") or ""
-    if key != settings.API_KEY:
+    if not key or not secrets.compare_digest(key, settings.API_KEY):
         await ws.close(code=1008)
         return
 
@@ -237,7 +267,6 @@ async def box_websocket_endpoint(ws: WebSocket):
         "ts": time.time(),
     }).decode("utf-8"))
     try:
-        is_binary_session = False
         while True:
             try:
                 ws_msg = await asyncio.wait_for(ws.receive(), timeout=60.0)
@@ -252,24 +281,16 @@ async def box_websocket_endpoint(ws: WebSocket):
             raw_text = ws_msg.get("text")
             data = None
 
-            if raw_bytes is not None:
-                is_binary_session = True
-                if msgpack:
-                    try:
-                        data = msgpack.unpackb(raw_bytes, raw=False)
-                    except Exception:
-                        pass
-                if data is None:
-                    try:
-                        data = orjson.loads(raw_bytes)
-                    except Exception:
-                        continue
-            elif raw_text is not None:
-                is_binary_session = False
+            if raw_text is not None:
                 try:
                     data = orjson.loads(raw_text)
                 except Exception as ex:
                     logger.warning("Box WebSocket JSON parse error: %s (raw len=%d: %.80s)", ex, len(raw_text), raw_text)
+                    continue
+            elif raw_bytes is not None:
+                try:
+                    data = orjson.loads(raw_bytes)
+                except Exception:
                     continue
             else:
                 continue
@@ -287,38 +308,40 @@ async def box_websocket_endpoint(ws: WebSocket):
                         "v": 1,
                         "ts": time.time(),
                     }
-                    if is_binary_session and msgpack:
-                        await ws.send_bytes(msgpack.packb(pong_resp))
-                    else:
-                        await ws.send_text(orjson.dumps(pong_resp).decode("utf-8"))
+                    await realtime_hub.push_to_box(pong_resp)
                 continue
 
-            if data.get("type") == "get_vinyl":
-                if os.path.exists(settings.SPOTIFY_VINYL_PATH):
-                    with open(settings.SPOTIFY_VINYL_PATH, "rb") as f:
-                        vinyl_data = f.read()
+            if msg_type == "get_vinyl":
+                vinyl_data = await spotify_service.ensure_vinyl_ready()
+                if vinyl_data:
                     await realtime_hub.send_bytes_to_box(vinyl_data)
                 continue
 
-            if data.get("type") == "batch_telemetry":
+            if msg_type == "batch_telemetry":
                 _store_batch_telemetry(data.get("points", []))
-                ack_resp = {"type": "batch_ack", "ok": True}
-                if is_binary_session and msgpack:
-                    await ws.send_bytes(msgpack.packb(ack_resp))
-                else:
-                    await realtime_hub.push_to_box(ack_resp)
+                await realtime_hub.push_to_box({"type": "batch_ack", "ok": True})
                 continue
 
-            logger.info("Box WS telemetry received from %s (time=%s, t=%s)", ws.client.host if ws.client else 'unknown', data.get('time'), data.get('t'))
+            logger.info(
+                "Box WS telemetry received from %s (time=%s, t=%s)",
+                ws.client.host if ws.client else "unknown",
+                data.get("time"),
+                data.get("t"),
+            )
             payload = BoxTelemetryPayload(**data)
             prev_seen = state_service.update_telemetry(payload)
             await blackout_service.on_box_ping(prev_seen, ack=bool(payload.ack), ping_type=payload.ping or 0)
 
-            resp = await build_box_sync_response(payload)
-            if is_binary_session and msgpack:
-                await ws.send_bytes(msgpack.packb(resp))
-            else:
-                await realtime_hub.push_to_box(resp)
+            # Зовнішні HTTP-запити (Spotify/Open-Meteo/Calendar) виконуються ПОЗА _drain_lock,
+            # щоб не блокувати миттєві команди з Telegram/Studio!
+            _, resp = await build_box_sync_response(payload, defer_pop=True, skip_queue_peek=True)
+            async with realtime_hub._drain_lock:
+                qid, cmd_resp = state_service.peek_next_sync_response(box_ota_sha=str(payload.ota_sha or ""))
+                if qid is not None:
+                    resp.update(cmd_resp)
+                sent_ok = await realtime_hub.push_to_box(resp)
+                if sent_ok and qid is not None:
+                    state_service.confirm_pop_front(qid)
     except WebSocketDisconnect:
         logger.debug("Box WebSocket disconnected cleanly")
     except Exception as ws_err:
@@ -340,10 +363,15 @@ async def spotify_login_redirect(request: Request):
 async def download_spotify_vinyl(
     t: Optional[str] = Query(None, description="Cache buster track id"),
     track_id: Optional[str] = Query(None, description="Track ID"),
+    _: str = Depends(verify_box_download),
 ):
-    """Віддає 36992 байти обкладинки вінілу 136x136 RGB565 з RAM-диска."""
+    """Віддає 36992/39040 байтів обкладинки вінілу 136x136 RGB565 з RAM-диска (з авто-відновленням!)."""
     if not os.path.exists(settings.SPOTIFY_VINYL_PATH):
-        raise HTTPException(status_code=404, detail="Spotify vinyl art not ready")
+        await spotify_service.ensure_vinyl_ready()
+    if not os.path.exists(settings.SPOTIFY_VINYL_PATH):
+        reason = spotify_service.last_vinyl_error
+        detail = f"Spotify vinyl art not ready ({reason})" if reason else "Spotify vinyl art not ready"
+        raise HTTPException(status_code=404, detail=detail)
     return FileResponse(
         settings.SPOTIFY_VINYL_PATH,
         media_type="application/octet-stream",
@@ -353,20 +381,23 @@ async def download_spotify_vinyl(
 
 
 @router.get("/api/v5/spotify/offset")
-async def get_spotify_lyric_offset():
+async def get_spotify_lyric_offset(_: str = Depends(verify_access)):
     """Повертає поточний час випередження слів пісні в мілісекундах."""
     return {"ok": True, "offset_ms": spotify_service.get_lyric_offset_ms()}
 
 
 @router.post("/api/v5/spotify/offset")
-async def set_spotify_lyric_offset(ms: int = Query(..., description="Зсув випередження в мс (наприклад 2500 або 3000)")):
+async def set_spotify_lyric_offset(
+    ms: int = Query(..., description="Зсув випередження в мс (наприклад 2500 або 3000)"),
+    _: str = Depends(verify_access),
+):
     """Встановлює зсув випередження слів пісні для ідеальної синхронізації з аудіо."""
     spotify_service.set_lyric_offset_ms(ms)
     return {"ok": True, "offset_ms": ms, "message": f"Зсув слів пісні встановлено на {ms} мс"}
 
 
 @router.get("/api/v5/media/live.mbx")
-async def download_live_mbx():
+async def download_live_mbx(_: str = Depends(verify_box_download)):
     """Віддає активну мультикадрову анімацію .mbx із RAM-диска (/dev/shm)."""
     if not os.path.exists(media_service.RAM_ANIM_PATH):
         raise HTTPException(status_code=404, detail="Active animation not found")
@@ -381,20 +412,18 @@ async def receive_batch_telemetry(payload: Dict[str, Any], _=Depends(verify_acce
 
 
 @router.get("/api/v5/media/{name}.mbx")
-async def download_named_mbx(name: str):
+async def download_named_mbx(name: str, _: str = Depends(verify_box_download)):
     """Віддає збережену кастомну гіфку/наліпку з каталогу."""
     safe_name = re.sub(r"[^a-zA-Z0-9_-]", "", name)[:28].lower()
     logger.info("Box requested MBX download: %s", safe_name)
     info = db_service.get_media_by_name(safe_name)
-    if info and os.path.exists(info["file_path"]):
+    if info and os.path.isfile(info["file_path"]):
         return FileResponse(info["file_path"], media_type="application/octet-stream", filename=f"{safe_name}.mbx")
-    if os.path.exists(media_service.RAM_ANIM_PATH):
-        return FileResponse(media_service.RAM_ANIM_PATH, media_type="application/octet-stream", filename="live.mbx")
     raise HTTPException(status_code=404, detail="MBX media not found")
 
 
 @router.get("/api/v1/media/frame.rgb565")
-async def download_rgb565_frame():
+async def download_rgb565_frame(_: str = Depends(verify_box_download)):
     """Віддає 115200 байт кадру RGB565 із RAM-диска (/dev/shm)."""
     if not os.path.exists(media_service.RAM_FRAME_PATH):
         raise HTTPException(status_code=404, detail="Frame not found")
@@ -402,42 +431,44 @@ async def download_rgb565_frame():
 
 
 @router.get("/api/v5/ram/{filename}")
-async def download_ram_audio(filename: str):
+async def download_ram_audio(filename: str, _: str = Depends(verify_box_download)):
     """Миттєва роздача TTS та голосових повідомлень із RAM-диска (/dev/shm)."""
     safe_fname = re.sub(r"[^a-zA-Z0-9_.-]", "", filename)[:32]
     path = os.path.join(settings.RAM_MEDIA_DIR, safe_fname)
-    if not os.path.exists(path):
+    if not safe_fname or safe_fname in (".", "..") or not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="RAM audio stream not found")
     m_type = "audio/ogg" if safe_fname.endswith(".ogg") else "audio/mpeg"
     return FileResponse(path, media_type=m_type, filename=safe_fname)
 
 
 @router.get("/api/v1/media/sound/{name}")
-async def download_custom_sound(name: str):
+async def download_custom_sound(name: str, _: str = Depends(verify_box_download)):
     """Роздача MP3, OGG та WAV звуків реакцій та збережених голосових пресетів."""
     safe_name = re.sub(r"[^a-zA-Z0-9_.-]", "", name)[:36].lower()
+    if not safe_name or safe_name in (".", ".."):
+        raise HTTPException(status_code=404, detail="Sound not found")
     path = os.path.join(settings.SOUNDS_DIR, safe_name)
-    if not os.path.exists(path):
+    if not os.path.isfile(path):
         for ext in (".mp3", ".ogg", ".wav"):
             cand = os.path.join(settings.SOUNDS_DIR, f"{safe_name}{ext}")
-            if os.path.exists(cand):
+            if os.path.isfile(cand):
                 path = cand
                 safe_name = f"{safe_name}{ext}"
                 break
-    if not os.path.exists(path):
+    if not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="Sound not found")
     m_type = "audio/ogg" if safe_name.endswith(".ogg") else ("audio/wav" if safe_name.endswith(".wav") else "audio/mpeg")
     return FileResponse(path, media_type=m_type, filename=safe_name)
 
 
 @router.get("/api/v1/ota/latest")
-async def get_latest_ota_metadata(request: Request):
+async def get_latest_ota_metadata(request: Request, _: str = Depends(verify_access)):
     return ota_service.get_metadata(str(request.base_url))
 
 
 @router.get("/ota/firmware.bin")
 @router.get("/api/v1/ota/firmware.bin")
-async def download_firmware():
+async def download_firmware(_: str = Depends(verify_box_download)):
     if not os.path.exists(settings.FIRMWARE_PATH):
         raise HTTPException(status_code=404, detail="Firmware binary not found")
     return FileResponse(settings.FIRMWARE_PATH, media_type="application/octet-stream", filename="firmware.bin")

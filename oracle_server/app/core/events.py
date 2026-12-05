@@ -13,13 +13,14 @@ class RealtimeHub:
     - Двостороння WebSocket-трансляція для відкритих вкладок Web-Студії (/ws/dashboard).
     """
 
-    __slots__ = ("_box_ws", "_dashboard_clients", "_cmd_wakeup_event", "_box_lock", "_spotify_poll_task")
+    __slots__ = ("_box_ws", "_dashboard_clients", "_cmd_wakeup_event", "_box_lock", "_drain_lock", "_spotify_poll_task")
 
     def __init__(self) -> None:
         self._box_ws: Optional[WebSocket] = None
         self._dashboard_clients: Set[WebSocket] = set()
         self._cmd_wakeup_event: asyncio.Event = asyncio.Event()
         self._box_lock: asyncio.Lock = asyncio.Lock()
+        self._drain_lock: asyncio.Lock = asyncio.Lock()
         self._spotify_poll_task: Optional[asyncio.Task] = None
 
     @property
@@ -43,7 +44,14 @@ class RealtimeHub:
 
     async def register_box_ws(self, ws: WebSocket) -> None:
         await ws.accept()
-        self._box_ws = ws
+        async with self._box_lock:
+            old_ws = self._box_ws
+            self._box_ws = ws
+        if old_ws is not None and old_ws is not ws:
+            try:
+                await old_ws.close(code=1001)
+            except Exception:
+                pass
         if self._spotify_poll_task is None or self._spotify_poll_task.done():
             self._spotify_poll_task = asyncio.create_task(self._demand_spotify_worker())
 
@@ -56,28 +64,32 @@ class RealtimeHub:
         if self._box_ws is None:
             return False
         async with self._box_lock:
-            if self._box_ws is None:
+            target = self._box_ws
+            if target is None:
                 return False
             try:
-                await self._box_ws.send_text(orjson.dumps(payload).decode("utf-8"))
+                await target.send_text(orjson.dumps(payload).decode("utf-8"))
                 return True
             except Exception as e:
                 logger.debug("Failed sending text to box WS: %s", e)
-                self._box_ws = None
+                if self._box_ws is target:
+                    self._box_ws = None
                 return False
 
     async def send_bytes_to_box(self, data: bytes) -> bool:
         if self._box_ws is None or not data:
             return False
         async with self._box_lock:
-            if self._box_ws is None:
+            target = self._box_ws
+            if target is None:
                 return False
             try:
-                await self._box_ws.send_bytes(data)
+                await target.send_bytes(data)
                 return True
             except Exception as e:
                 logger.debug("Failed sending binary to box WS: %s", e)
-                self._box_ws = None
+                if self._box_ws is target:
+                    self._box_ws = None
                 return False
 
     async def register_dashboard_ws(self, ws: WebSocket) -> None:
@@ -147,12 +159,27 @@ class RealtimeHub:
             pass
 
     async def _async_push_pending_to_box(self) -> None:
+        """
+        Транзакційна доставка команд у WebSocket лампи (Peek -> Send -> Confirm Pop):
+        якщо сокет обірвався під час send_text(), команда НЕ втрачається й лишається в черзі!
+        """
         if self._box_ws is None:
             return
-        from app.services.state_service import state_service
-        next_cmd = state_service.pop_next_sync_response()
-        if next_cmd.get("has_cmd") or next_cmd.get("spotify") or next_cmd.get("cal_event"):
-            await self.push_to_box(next_cmd)
+        async with self._drain_lock:
+            from app.services.state_service import state_service
+            box_ota_sha = str(state_service.latest_telemetry.get("ota_sha") or "")
+            while self._box_ws is not None:
+                qid, next_cmd = state_service.peek_next_sync_response(box_ota_sha=box_ota_sha)
+                if qid is None:
+                    break
+                sent = await self.push_to_box(next_cmd)
+                if not sent:
+                    # Сокет відвалився — команда безпечно залишається в черзі до реконекту
+                    break
+                state_service.confirm_pop_front(qid)
+                # Якщо надіслали OTA, даємо платі зупинити WS та почати оновлення
+                if next_cmd.get("ota_url"):
+                    break
 
     def emit_spotify_to_box(self, spotify_state: Dict[str, Any]) -> None:
         if self._box_ws is None:
@@ -201,11 +228,11 @@ class RealtimeHub:
             pass
 
     async def broadcast_to_dashboards(self, data: Dict[str, Any]) -> None:
-        # 1. Трансляція для WebSocket
+        # 1. Трансляція для WebSocket (ітеруємо по snapshot, щоб уникнути RuntimeError під час await)
         if self._dashboard_clients:
             msg = orjson.dumps(data).decode("utf-8")
             dead = []
-            for ws in self._dashboard_clients:
+            for ws in list(self._dashboard_clients):
                 try:
                     await ws.send_text(msg)
                 except Exception as ws_err:

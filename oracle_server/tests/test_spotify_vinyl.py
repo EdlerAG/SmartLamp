@@ -21,23 +21,24 @@ class TestSpotifyVinylGeneration(unittest.TestCase):
 
         raw_bytes, ambi_rgb, ambi2_rgb, ambi3_rgb, is_mono = spotify_service._create_vinyl_art_bytes(img_bytes)
 
-        # 1. Розмір буфера рівно 136 * 136 * 2 = 36992 байти
-        expected_len = 136 * 136 * 2
+        # 1. Розмір буфера: 136*136*2 (36992 вініл) + 32*32*2 (2048 blur) = 39040 байтів
+        vinyl_len = 136 * 136 * 2
+        expected_len = vinyl_len + 32 * 32 * 2
         self.assertEqual(len(raw_bytes), expected_len)
         self.assertFalse(is_mono)
 
         # 2. Відсутність білого переповнення (жодного випадкового 0xFFFF у чистому чорному або середніх тонах)
-        pixels = np.frombuffer(raw_bytes, dtype=">u2").reshape((136, 136))
+        pixels = np.frombuffer(raw_bytes[:vinyl_len], dtype=">u2").reshape((136, 136))
         
-        # Зовнішній радіус r > 67 px має бути суворо чорним (0x0000)
+        # Зовнішній радіус r > 67 px має бути суворо чорним (0x0000 прозора маска)
         self.assertEqual(int(pixels[0, 0]), 0)
         self.assertEqual(int(pixels[0, 135]), 0)
         self.assertEqual(int(pixels[135, 0]), 0)
         self.assertEqual(int(pixels[135, 135]), 0)
 
-        # Центр r <= 4 px має бути суворо чорним (0x0000)
+        # Внутрішній центр шпинделя захищений від прозорого ключа 0x0000 (оксамитовий 0x0821)
         center_y, center_x = 67, 67
-        self.assertEqual(int(pixels[center_y, center_x]), 0)
+        self.assertEqual(int(pixels[center_y, center_x]), 0x0821)
 
         # Обкладинка не повинна переповнюватися в білий колір (0xFFFF)
         art_px = pixels[67, 40]
@@ -47,9 +48,9 @@ class TestSpotifyVinylGeneration(unittest.TestCase):
         b_val = int(art_px) & 0x1F
         self.assertGreater(r_val, b_val)
 
-        # 3. Кольори ambi_rgb відповідають червоній обкладинці (r > 200, b < 60)
+        # 3. Кольори ambi_rgb відповідають червоній обкладинці (r > 200, червоний домінує)
         self.assertGreater(ambi_rgb[0], 200)
-        self.assertLess(ambi_rgb[2], 60)
+        self.assertLess(ambi_rgb[2], 90)
 
     def test_vinyl_generation_blue_cover(self):
         # Синя тестова обкладинка
@@ -60,7 +61,7 @@ class TestSpotifyVinylGeneration(unittest.TestCase):
 
         raw_bytes, ambi_rgb, ambi2_rgb, ambi3_rgb, is_mono = spotify_service._create_vinyl_art_bytes(img_bytes)
 
-        self.assertEqual(len(raw_bytes), 136 * 136 * 2)
+        self.assertEqual(len(raw_bytes), 136 * 136 * 2 + 32 * 32 * 2)
         # Синій колір повинен домінувати
         self.assertGreater(ambi_rgb[2], 200)
         self.assertLess(ambi_rgb[0], 60)

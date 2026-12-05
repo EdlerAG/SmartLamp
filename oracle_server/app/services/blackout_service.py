@@ -66,7 +66,16 @@ class BlackoutService:
             f"Ймовірно, вимкнули світло. Усі нові повідомлення, гіфки та реакції збережено в чергу!\n"
             f"🌡 Останні показники в кімнаті: {last_t}°C, {last_h}%."
         )
-        await realtime_hub.broadcast_to_dashboards({"event": "blackout", "in_blackout": True})
+        await realtime_hub.broadcast_to_dashboards({"type": "blackout", "in_blackout": True})
+        try:
+            from app.services.push_service import push_service
+            asyncio.create_task(push_service.broadcast_push(
+                "🔌 MagicBox Офлайн",
+                f"Зник зв'язок зі шкатулкою ({int(age)} с). Можливе відключення світла.",
+                tag="blackout",
+            ))
+        except Exception:
+            pass
 
     async def on_box_ping(self, prev_seen: float, ack: bool = False, ping_type: int = 0) -> None:
         now = time.time()
@@ -82,6 +91,15 @@ class BlackoutService:
                     f"⚡ Світло та домашній Wi-Fi увімкнули! Шкатулка онлайн.\n"
                     f"⏱ Тривалість відключення: ~{mins} хв ({int(duration)} с)."
                 )
+                try:
+                    from app.services.push_service import push_service
+                    asyncio.create_task(push_service.broadcast_push(
+                        "⚡ MagicBox знову онлайн!",
+                        f"Світло відновлено після ~{mins} хв відключення.",
+                        tag="blackout",
+                    ))
+                except Exception:
+                    pass
 
         if ack:
             await self.send_tg_alert("✅ Настя торкнулася кришки шкатулки — твоє повідомлення прочитано! 🔥")
@@ -96,12 +114,6 @@ class BlackoutService:
                 7: "💖 Настя відправила тобі СЕРДЕНЬКО зі шкатулки! ✨",
             }
             await self.send_tg_alert(ping_names.get(ping_type, "✨ Сигнал зі шкатулки!"))
-
-        await realtime_hub.broadcast_to_dashboards({
-            "event": "telemetry",
-            "online": True,
-            "telemetry": state_service.latest_telemetry,
-        })
 
     def shutdown(self) -> None:
         if self._deadline_handle is not None:

@@ -138,11 +138,72 @@ namespace ScreenRenderer {
     // РІВЕНЬ А: СИСТЕМНІ ВІКНА (ПОЗА ОСНОВНИМ ЦИКЛОМ)
     // ========================================================================
 
+    // Розбиття довгого UTF-8 повідомлення на кілька сторінок (до 8 рядків по 2 на сторінку) з авто-пагінацією
+    inline void drawPaginatedUtf8Message(LGFX_Sprite& canvas, const char* msg, uint32_t now, int y_single = 96, int y_line1 = 82, int y_line2 = 104, size_t max_chars = 19) {
+        if (!msg || msg[0] == '\0') return;
+        static constexpr uint8_t MAX_LINES = 8;
+        char lines[MAX_LINES][64];
+        uint8_t line_cnt = 0;
+
+        const char* p = msg;
+        while (*p != '\0' && line_cnt < MAX_LINES) {
+            while (*p == ' ') ++p;
+            if (*p == '\0') break;
+            size_t byte_idx = 0;
+            size_t char_cnt = 0;
+            size_t last_space = 0;
+            while (p[byte_idx] != '\0') {
+                uint8_t c = (uint8_t)p[byte_idx];
+                if (c == '\n') { last_space = byte_idx; break; }
+                if (c == ' ') last_space = byte_idx;
+                size_t step = (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : 4));
+                if (char_cnt >= max_chars) break;
+                byte_idx += step;
+                char_cnt++;
+            }
+            size_t take = byte_idx;
+            if (p[byte_idx] != '\0' && p[byte_idx] != '\n' && last_space > 4) {
+                take = last_space;
+            }
+            if (take >= sizeof(lines[0])) take = sizeof(lines[0]) - 1;
+            memcpy(lines[line_cnt], p, take);
+            lines[line_cnt][take] = '\0';
+            line_cnt++;
+            p += take;
+            if (*p == '\n') ++p;
+        }
+
+        if (line_cnt == 0) return;
+        uint8_t total_pages = (line_cnt + 1) / 2;
+        uint8_t page = (total_pages > 1) ? ((now / 3500UL) % total_pages) : 0;
+        uint8_t idx1 = page * 2;
+        uint8_t idx2 = idx1 + 1;
+
+        canvas.setFont(&UkrainianFont14);
+        canvas.setTextDatum(textdatum_t::middle_center);
+        canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
+        if (idx2 >= line_cnt || lines[idx2][0] == '\0') {
+            canvas.drawString(lines[idx1], 120, y_single);
+        } else {
+            canvas.drawString(lines[idx1], 120, y_line1);
+            canvas.drawString(lines[idx2], 120, y_line2);
+        }
+
+        if (total_pages > 1) {
+            int spacing = 10;
+            int start_x = 120 - ((total_pages - 1) * spacing) / 2;
+            for (uint8_t d = 0; d < total_pages; ++d) {
+                uint16_t col = (d == page) ? HallmarkTheme::ACCENT_COOL : HallmarkTheme::BORDER_HAIRLINE;
+                canvas.fillCircle(start_x + d * spacing, 126, (d == page) ? 2 : 1, col);
+            }
+        }
+    }
+
     // 1. SYS_BOOT_SPLASH (Швейцарський хронограф, тривалість 2.8 с при 60 FPS)
     inline void drawBootSplash(LGFX_Sprite& canvas, uint32_t elapsed_ms, uint32_t total_ms) {
         canvas.fillScreen(HallmarkTheme::BG_PRIMARY);
 
-        float progress = constrain((float)elapsed_ms / (float)total_ms, 0.0f, 1.0f);
+        float progress = (total_ms > 0) ? constrain((float)elapsed_ms / (float)total_ms, 0.0f, 1.0f) : 1.0f;
         int active_tick = (int)(progress * 60.0f);
 
         for (int i = 0; i < 60; ++i) {
@@ -203,10 +264,10 @@ namespace ScreenRenderer {
 
                 canvas.setFont(&UkrainianFont14);
                 canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-                canvas.drawString("Увімкнути звук колонки?", 120, 130);
+                canvas.drawString("Увімкнути звук шкатулки?", 120, 130);
 
                 canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-                canvas.drawString("I2S DAC | MAX98357A | Hi-Fi", 120, 150);
+                canvas.drawString("М'які кліки та теплі мелодії", 120, 150);
 
                 // Дві капсули-підказки над кнопками
                 canvas.fillRoundRect(22, 186, 88, 26, 13, HallmarkTheme::BG_SURFACE);
@@ -221,11 +282,11 @@ namespace ScreenRenderer {
                 break;
             }
 
-            // Крок 1: Hellcat Telegram Bot QR з deep-link claim (@SmartLampEdlerAGBot?start=c_<claim_secret>)
+            // Крок 2/2: Telegram Bot QR з deep-link claim (шкатулка вже онлайн у домашньому Wi-Fi!)
             case OnboardingStep::WIZ_STEP_TG_BOT: {
                 canvas.setFont(&UkrainianFont12Bold);
                 canvas.setTextColor(HallmarkTheme::ACCENT_AMBER);
-                canvas.drawString("КРОК 1/2 | TELEGRAM-БОТ", 120, 22);
+                canvas.drawString("КРОК 2/2 | TELEGRAM-БОТ", 120, 22);
 
                 char qr_payload[160];
                 if (strlen(state.claim_secret) >= 4) {
@@ -247,15 +308,15 @@ namespace ScreenRenderer {
 
                 canvas.setFont(&UkrainianFont14);
                 canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-                canvas.drawString("1. Скануй QR камерою", 120, 148);
+                canvas.drawString("Скануй QR для прив'язки", 120, 148);
 
                 canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-                canvas.drawString("Бот допоможе з налаштуванням", 120, 166);
+                canvas.drawString("Натисни Start у Telegram-боті", 120, 166);
 
                 canvas.fillRoundRect(24, 186, 88, 26, 13, HallmarkTheme::BG_SURFACE);
                 canvas.drawRoundRect(24, 186, 88, 26, 13, HallmarkTheme::BORDER_HAIRLINE);
                 canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-                canvas.drawString("◄ НАЗАД", 68, 199);
+                canvas.drawString("◄ WI-FI", 68, 199);
 
                 canvas.fillRoundRect(128, 186, 88, 26, 13, HallmarkTheme::BG_SURFACE);
                 canvas.drawRoundRect(128, 186, 88, 26, 13, HallmarkTheme::ACCENT_AMBER);
@@ -264,11 +325,11 @@ namespace ScreenRenderer {
                 break;
             }
 
-            // Крок 2: Точка доступу лампи для підключення до домашнього Wi-Fi
+            // Крок 1/2: Точка доступу лампи для підключення до домашнього Wi-Fi
             case OnboardingStep::WIZ_STEP_WIFI_AP: {
                 canvas.setFont(&UkrainianFont12Bold);
                 canvas.setTextColor(HallmarkTheme::ACCENT_COOL);
-                canvas.drawString("КРОК 2/2 | ДОМАШНІЙ WI-FI", 120, 22);
+                canvas.drawString("КРОК 1/2 | ДОМАШНІЙ WI-FI", 120, 22);
 
                 const char* qr_payload = "WIFI:S:MagicBox-AP;T:nopass;;";
                 if (strcmp(qr_payload, cached_qr_str) != 0) {
@@ -284,10 +345,10 @@ namespace ScreenRenderer {
 
                 canvas.setFont(&UkrainianFont14);
                 canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-                canvas.drawString("2. Обери домашній Wi-Fi", 120, 148);
+                canvas.drawString("Скануй та обери свій Wi-Fi", 120, 148);
 
                 canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-                canvas.drawString("SSID: MagicBox-AP (192.168.4.1)", 120, 166);
+                canvas.drawString("MagicBox-AP • 192.168.4.1", 120, 166);
 
                 canvas.fillRoundRect(24, 186, 88, 26, 13, HallmarkTheme::BG_SURFACE);
                 canvas.drawRoundRect(24, 186, 88, 26, 13, HallmarkTheme::BORDER_HAIRLINE);
@@ -459,7 +520,8 @@ namespace ScreenRenderer {
         canvas.fillScreen(HallmarkTheme::BG_PRIMARY);
         drawPerimeterTicks(canvas);
 
-        int angle = 180 + (int)(state.ota_progress * 3.6f);
+        const uint8_t pct = state.ota_progress.load();
+        int angle = 180 + (int)(pct * 3.6f);
         canvas.drawArc(120, 120, 108, 105, 0, 360, HallmarkTheme::BORDER_HAIRLINE);
         canvas.drawArc(120, 120, 108, 105, 180, angle, HallmarkTheme::ACCENT_SUCCESS);
 
@@ -470,7 +532,7 @@ namespace ScreenRenderer {
         canvas.setFont(&fonts::FreeSansBold24pt7b);
         canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
         char p_txt[12];
-        snprintf(p_txt, sizeof(p_txt), "%d%%", state.ota_progress);
+        snprintf(p_txt, sizeof(p_txt), "%u%%", (unsigned)pct);
         canvas.drawString(p_txt, 120, 118);
 
         canvas.setFont(&UkrainianFont12Bold);
@@ -579,14 +641,30 @@ namespace ScreenRenderer {
         canvas.drawString(date_buf, 120, 58);
 
         // ====================================================================
-        // ЯРУС 2: ЦЕНТРАЛЬНИЙ HERO-БЛОК — ТЕМПЕРАТУРА В КІМНАТІ (Y = 96..128)
-        // Строго по центру циферблата (X = 120), без відсутніх гліфів!
+        // ЯРУС 2: ЦЕНТРАЛЬНИЙ HERO-БЛОК — КІМНАТА (або ВУЛИЦЯ без датчиків)
+        // Строго по центру циферблата (X = 120), без фейкових 22.0°C!
         // ====================================================================
-        float temp_val = state.temperature;
-        int t_int = (int)temp_val;
-        int t_dec = abs((int)(temp_val * 10.0f) - t_int * 10);
+        const bool has_room_temp = state.sensors_valid || state.sht_connected;
+        const bool has_outdoor   = (state.outdoor_temp < 900.0f);
         char num_buf[12];
-        snprintf(num_buf, sizeof(num_buf), "%d.%d", t_int, t_dec);
+        const char* hero_tag = "КІМНАТА";
+
+        if (has_room_temp) {
+            float temp_val = state.temperature;
+            int t_int = (int)temp_val;
+            int t_dec = abs((int)(temp_val * 10.0f) - t_int * 10);
+            snprintf(num_buf, sizeof(num_buf), "%d.%d", t_int, t_dec);
+            hero_tag = "КІМНАТА";
+        } else if (has_outdoor) {
+            float temp_val = state.outdoor_temp;
+            int t_int = (int)temp_val;
+            int t_dec = abs((int)(temp_val * 10.0f) - t_int * 10);
+            snprintf(num_buf, sizeof(num_buf), "%d.%d", t_int, t_dec);
+            hero_tag = "ВУЛИЦЯ";
+        } else {
+            strncpy(num_buf, "--.-", sizeof(num_buf));
+            hero_tag = "ДАТЧИК";
+        }
 
         canvas.setFont(&fonts::FreeSansBold24pt7b);
         int w_num = canvas.textWidth(num_buf);
@@ -617,13 +695,13 @@ namespace ScreenRenderer {
         canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
         canvas.drawString("C", deg_cx + deg_r + deg_gap, base_y);
 
-        // Мікро-бейдж "КІМНАТА" строго по центру під температурою
+        // Мікро-бейдж джерела температури строго по центру
         canvas.fillRoundRect(92, 122, 56, 16, 8, cap_bg);
         canvas.drawRoundRect(92, 122, 56, 16, 8, cap_border);
         canvas.setFont(&UkrainianFont12Bold);
         canvas.setTextDatum(textdatum_t::middle_center);
         canvas.setTextColor(room_tag_col);
-        canvas.drawString("КІМНАТА", 120, 130);
+        canvas.drawString(hero_tag, 120, 130);
 
         // ====================================================================
         // ЯРУС 3: ДВІ СИМЕТРИЧНІ ПРЕСТИЖ-КАПСУЛИ (Y = 148..178, Висота 30 px)
@@ -640,27 +718,32 @@ namespace ScreenRenderer {
         canvas.fillTriangle(cx - 3, cy + 2, cx + 3, cy + 2, cx, cy - 4, HallmarkTheme::ACCENT_COOL);
 
         char h_str[12];
-        snprintf(h_str, sizeof(h_str), "%.0f%%", state.humidity);
+        if (state.sht_connected) {
+            snprintf(h_str, sizeof(h_str), "%.0f%%", state.humidity);
+        } else {
+            strncpy(h_str, "--%", sizeof(h_str));
+        }
         canvas.setFont(&UkrainianFont16Bold);
         canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.setTextColor(HallmarkTheme::ACCENT_COOL);
+        canvas.setTextColor(state.sht_connected ? HallmarkTheme::ACCENT_COOL : HallmarkTheme::TEXT_SECONDARY);
         canvas.drawString(h_str, 77, 163);
 
         // Права капсула: Атмосферний тиск (X = 124..218, ширина 94, висота 30)
         canvas.fillSmoothRoundRect(124, 148, 94, 30, 10, cap_bg);
         canvas.drawRoundRect(124, 148, 94, 30, 10, cap_border);
 
-        uint16_t p_col = (state.pressure_diff >= 0.5f) ? HallmarkTheme::ACCENT_SUCCESS :
+        uint16_t p_col = !state.pressure_valid ? HallmarkTheme::TEXT_SECONDARY :
+                         ((state.pressure_diff >= 0.5f) ? HallmarkTheme::ACCENT_SUCCESS :
                          ((state.pressure_diff <= -0.5f) ? HallmarkTheme::ACCENT_DANGER : 
-                          ((state.climate_bg_style == 1) ? aura_accent : HallmarkTheme::ACCENT_AMBER));
+                          ((state.climate_bg_style == 1) ? aura_accent : HallmarkTheme::ACCENT_AMBER)));
 
         // Стрілка тренду
         int ax = 138, ay = 163;
-        if (state.pressure_diff > 0.35f) {
+        if (state.pressure_valid && state.pressure_diff > 0.35f) {
             canvas.drawLine(ax, ay + 4, ax, ay - 4, p_col);
             canvas.drawLine(ax - 2, ay - 1, ax, ay - 4, p_col);
             canvas.drawLine(ax + 2, ay - 1, ax, ay - 4, p_col);
-        } else if (state.pressure_diff < -0.35f) {
+        } else if (state.pressure_valid && state.pressure_diff < -0.35f) {
             canvas.drawLine(ax, ay - 4, ax, ay + 4, p_col);
             canvas.drawLine(ax - 2, ay + 1, ax, ay + 4, p_col);
             canvas.drawLine(ax + 2, ay + 1, ax, ay + 4, p_col);
@@ -671,35 +754,30 @@ namespace ScreenRenderer {
         }
 
         char p_str[16];
-        snprintf(p_str, sizeof(p_str), "%.0f мм", state.pressure);
+        if (state.pressure_valid) {
+            snprintf(p_str, sizeof(p_str), "%.0f мм", state.pressure);
+        } else {
+            strncpy(p_str, "--- мм", sizeof(p_str));
+        }
         canvas.setFont(&UkrainianFont16Bold);
         canvas.setTextDatum(textdatum_t::middle_center);
         canvas.setTextColor(p_col);
         canvas.drawString(p_str, 177, 163);
 
         // ====================================================================
-        // ЯРУС 4: ПОГОДА НА ВУЛИЦІ (Y = 184..208, Престиж-капсула погоди)
-        // Елегантна напівпрозора капсула з адаптивним термо-кольором температури!
+        // ЯРУС 4: ПОГОДА НА ВУЛИЦІ (Zero-Allocation C-string, без heap-фрагментації на 10 FPS)
         // ====================================================================
-        String w_desc = state.outdoor_desc;
-        w_desc.trim();
-        w_desc.replace("☀️", ""); w_desc.replace("🌤", ""); w_desc.replace("⛅", "");
-        w_desc.replace("☁️", ""); w_desc.replace("🌧", ""); w_desc.replace("🌨", "");
-        w_desc.replace("⛈", ""); w_desc.replace("🌫", "");
-        w_desc.trim();
-
-        String short_desc = "Хмарно";
-        if (w_desc.length() > 0) {
-            String low = w_desc;
-            low.toLowerCase();
-            if (low.indexOf("хмарн") >= 0 || low.indexOf("похмур") >= 0) short_desc = "Хмарно";
-            else if (low.indexOf("ясн") >= 0) short_desc = "Ясно";
-            else if (low.indexOf("злив") >= 0) short_desc = "Злива";
-            else if (low.indexOf("дощ") >= 0 || low.indexOf("мряк") >= 0) short_desc = "Дощ";
-            else if (low.indexOf("сніг") >= 0) short_desc = "Сніг";
-            else if (low.indexOf("туман") >= 0 || low.indexOf("памороз") >= 0) short_desc = "Туман";
-            else if (low.indexOf("гроз") >= 0) short_desc = "Гроза";
-            else short_desc = w_desc;
+        const char* raw_desc = state.outdoor_desc;
+        const char* short_desc = "Хмарно";
+        if (raw_desc && raw_desc[0] != '\0') {
+            if (strstr(raw_desc, "хмарн") || strstr(raw_desc, "Хмарн") || strstr(raw_desc, "похмур") || strstr(raw_desc, "Похмур")) short_desc = "Хмарно";
+            else if (strstr(raw_desc, "ясн") || strstr(raw_desc, "Ясн")) short_desc = "Ясно";
+            else if (strstr(raw_desc, "злив") || strstr(raw_desc, "Злив")) short_desc = "Злива";
+            else if (strstr(raw_desc, "дощ") || strstr(raw_desc, "Дощ") || strstr(raw_desc, "мряк") || strstr(raw_desc, "Мряк")) short_desc = "Дощ";
+            else if (strstr(raw_desc, "сніг") || strstr(raw_desc, "Сніг")) short_desc = "Сніг";
+            else if (strstr(raw_desc, "туман") || strstr(raw_desc, "Туман") || strstr(raw_desc, "памороз")) short_desc = "Туман";
+            else if (strstr(raw_desc, "гроз") || strstr(raw_desc, "Гроз")) short_desc = "Гроза";
+            else short_desc = raw_desc;
         }
 
         // Адаптивний колір для вуличної температури за рівнем тепла
@@ -721,15 +799,17 @@ namespace ScreenRenderer {
         canvas.drawRoundRect(45, 184, 150, 24, 12, cap_border);
 
         char out_cap_txt[48];
-        if (state.outdoor_temp < 900.0f) {
-            snprintf(out_cap_txt, sizeof(out_cap_txt), "Вулиця: %+.0f°C · %s", state.outdoor_temp, short_desc.c_str());
+        if (has_room_temp && has_outdoor) {
+            snprintf(out_cap_txt, sizeof(out_cap_txt), "Вулиця: %+.0f°C · %s", state.outdoor_temp, short_desc);
+        } else if (!has_room_temp && has_outdoor) {
+            snprintf(out_cap_txt, sizeof(out_cap_txt), "%s · %s", short_desc, CommandRouter::getModeNameUa(state.light_mode));
         } else {
-            snprintf(out_cap_txt, sizeof(out_cap_txt), "Вулиця: +2°C · %s", short_desc.c_str());
+            snprintf(out_cap_txt, sizeof(out_cap_txt), "%s", CommandRouter::getModeNameUa(state.light_mode));
         }
 
         canvas.setFont(&UkrainianFont12Bold);
-        if (canvas.textWidth(out_cap_txt) > 138) {
-            snprintf(out_cap_txt, sizeof(out_cap_txt), "%+.0f°C · %s", state.outdoor_temp, short_desc.c_str());
+        if (canvas.textWidth(out_cap_txt) > 138 && has_outdoor) {
+            snprintf(out_cap_txt, sizeof(out_cap_txt), "%+.0f°C · %s", state.outdoor_temp, short_desc);
         }
 
         canvas.setTextDatum(textdatum_t::middle_center);
@@ -771,7 +851,13 @@ namespace ScreenRenderer {
                 // Стиль 0: Капсула вгорі
                 canvas.fillRoundRect(50, 18, 140, 22, 11, HallmarkTheme::BG_PRIMARY);
                 canvas.drawRoundRect(50, 18, 140, 22, 11, HallmarkTheme::BORDER_HAIRLINE);
-                snprintf(clk_buf, sizeof(clk_buf), "%s | %.1f°C", t_str, state.temperature);
+                if (state.sensors_valid || state.sht_connected) {
+                    snprintf(clk_buf, sizeof(clk_buf), "%s | %.1f°C", t_str, state.temperature);
+                } else if (state.outdoor_temp < 900.0f) {
+                    snprintf(clk_buf, sizeof(clk_buf), "%s | %+.0f°C", t_str, state.outdoor_temp);
+                } else {
+                    snprintf(clk_buf, sizeof(clk_buf), "%s", t_str);
+                }
                 canvas.setFont(&UkrainianFont14);
                 canvas.setTextDatum(textdatum_t::middle_center);
                 canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
@@ -786,20 +872,21 @@ namespace ScreenRenderer {
                 canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
                 canvas.drawString(clk_buf, 120, 198);
             }
-            // Стиль 2: Full Art (лише чиста анімація без тексту)
+            // Стиль 2: Full Art (чиста повноекранна анімація без тексту)
         }
 
-        // Оверлей таймера медіа (якщо встановлено таймер показу)
+        // Оверлей таймера медіа (у режимі Full Art не перекриваємо арт; при нижньому годиннику піднімаємо вгору)
         uint16_t rem_med = state.getMediaRemainingMin();
-        if (rem_med > 0) {
-            canvas.fillRoundRect(80, 180, 80, 18, 9, HallmarkTheme::BG_SURFACE);
-            canvas.drawRoundRect(80, 180, 80, 18, 9, HallmarkTheme::ACCENT_WARM);
+        if (rem_med > 0 && state.saver_clock_mode != 2) {
+            int pill_y = (state.saver_clock_mode == 1) ? 18 : 184;
+            canvas.fillRoundRect(80, pill_y, 80, 18, 9, HallmarkTheme::BG_SURFACE);
+            canvas.drawRoundRect(80, pill_y, 80, 18, 9, HallmarkTheme::ACCENT_WARM);
             char med_lbl[32];
             snprintf(med_lbl, sizeof(med_lbl), "⏱ %u хв", rem_med);
             canvas.setFont(&UkrainianFont12Bold);
-            canvas.setTextDatum(middle_center);
+            canvas.setTextDatum(textdatum_t::middle_center);
             canvas.setTextColor(HallmarkTheme::ACCENT_WARM);
-            canvas.drawString(med_lbl, 120, 189);
+            canvas.drawString(med_lbl, 120, pill_y + 9);
         }
     }
 
@@ -873,6 +960,7 @@ namespace ScreenRenderer {
         canvas.setTextDatum(textdatum_t::middle_left);
         canvas.drawString(text, base_x, y);
         canvas.clearClipRect();
+        canvas.setTextDatum(textdatum_t::middle_center);
     }
 
     inline void drawSmartHub(
@@ -907,17 +995,7 @@ namespace ScreenRenderer {
             canvas.drawString(msg_time[0] != '\0' ? msg_time : "--:--", 182, 46);
             canvas.drawFastHLine(30, 60, 180, HallmarkTheme::BORDER_HAIRLINE);
 
-            char line1[64], line2[64];
-            splitUtf8Lines(msg, line1, sizeof(line1), line2, sizeof(line2), 19);
-
-            canvas.setFont(&UkrainianFont14);
-            canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-            if (line2[0] == '\0') {
-                canvas.drawString(line1, 120, 96);
-            } else {
-                canvas.drawString(line1, 120, 84);
-                canvas.drawString(line2, 120, 108);
-            }
+            drawPaginatedUtf8Message(canvas, msg, now, 96, 82, 104, 19);
 
             canvas.setFont(&UkrainianFont12Bold);
             canvas.setTextColor(HallmarkTheme::ACCENT_WARM);
@@ -963,7 +1041,7 @@ namespace ScreenRenderer {
                 s_hold_target_b = (float)state.spotify.ambi_b;
 
                 s_hold_target_r2 = (state.spotify.ambi2_r > 0 || state.spotify.ambi2_g > 0 || state.spotify.ambi2_b > 0) ? (float)state.spotify.ambi2_r : (s_hold_target_r * 0.7f);
-                s_hold_target_g2 = (state.spotify.ambi2_r > 0 || state.spotify.ambi2_g > 0 || state.spotify.ambi2_g > 0) ? (float)state.spotify.ambi2_g : (s_hold_target_g * 0.7f);
+                s_hold_target_g2 = (state.spotify.ambi2_r > 0 || state.spotify.ambi2_g > 0 || state.spotify.ambi2_b > 0) ? (float)state.spotify.ambi2_g : (s_hold_target_g * 0.7f);
                 s_hold_target_b2 = (state.spotify.ambi2_r > 0 || state.spotify.ambi2_g > 0 || state.spotify.ambi2_b > 0) ? (float)state.spotify.ambi2_b : (s_hold_target_b * 0.7f);
 
                 s_hold_target_r3 = (state.spotify.ambi3_r > 0 || state.spotify.ambi3_g > 0 || state.spotify.ambi3_b > 0) ? (float)state.spotify.ambi3_r : (s_hold_target_r * 0.85f);
@@ -1117,7 +1195,11 @@ namespace ScreenRenderer {
                                   abs((int)cur_r2 - (int)s_last_r2) + abs((int)cur_g2 - (int)s_last_g2) + abs((int)cur_b2 - (int)s_last_b2) +
                                   abs((int)cur_r3 - (int)s_last_r3) + abs((int)cur_g3 - (int)s_last_g3) + abs((int)cur_b3 - (int)s_last_b3);
 
-                if (!s_bg_inited || color_delta >= 1 || state.spotify_bg_dirty) {
+                bool lerp_settled = (s_lerp_r == target_r && s_lerp_g == target_g && s_lerp_b == target_b &&
+                                     s_lerp_r2 == target_r2 && s_lerp_g2 == target_g2 && s_lerp_b2 == target_b2 &&
+                                     s_lerp_r3 == target_r3 && s_lerp_g3 == target_g3 && s_lerp_b3 == target_b3);
+
+                if (!s_bg_inited || color_delta >= 4 || (lerp_settled && color_delta > 0) || state.spotify_bg_dirty) {
                     s_bg_inited = true;
                     state.spotify_bg_dirty = false;
                     s_last_r = cur_r; s_last_g = cur_g; s_last_b = cur_b;
@@ -1423,17 +1505,7 @@ namespace ScreenRenderer {
         canvas.drawString(msg_time[0] != '\0' ? msg_time : "--:--", 182, 46);
         canvas.drawFastHLine(30, 60, 180, HallmarkTheme::BORDER_HAIRLINE);
 
-        char line1[64], line2[64];
-        splitUtf8Lines(msg, line1, sizeof(line1), line2, sizeof(line2), 19);
-
-        canvas.setFont(&UkrainianFont14);
-        canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-        if (line2[0] == '\0') {
-            canvas.drawString(line1, 120, 96);
-        } else {
-            canvas.drawString(line1, 120, 84);
-            canvas.drawString(line2, 120, 108);
-        }
+        drawPaginatedUtf8Message(canvas, msg, now, 96, 82, 104, 19);
 
         canvas.setFont(&UkrainianFont12Bold);
         canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);

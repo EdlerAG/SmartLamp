@@ -1,28 +1,108 @@
 # Файл: oracle_server/app/services/database_service.py
-import os
-import time
-import sqlite3
+import base64
+import copy
+import functools
 import hashlib
+import os
+import sqlite3
+import threading
+import time
 from typing import Dict, Any, List, Optional
 import orjson
 
 from app.core.config import settings
 from app.core.logger import logger
 
+try:
+    from cryptography.fernet import Fernet, InvalidToken
+except ImportError:  # pragma: no cover
+    Fernet = None  # type: ignore[assignment]
+    InvalidToken = Exception  # type: ignore[assignment,misc]
 
+_ENC_PREFIX = "enc:v1:"
+_SENSITIVE_KV_KEYS = frozenset({
+    "spotify_refresh_token",
+    "spotify_client_secret",
+    "google_calendar_tokens",
+    "google_client_secret",
+    "google_calendar_ical_url",
+    "voice_clone_api_key",
+    "vapid_private_key",
+    "vapid_private_pem",
+})
+
+
+def _make_kv_fernet(secret_seed: str) -> Optional["Fernet"]:
+    if Fernet is None or not secret_seed:
+        return None
+    digest = hashlib.sha256(f"mb-kv-enc:{secret_seed}".encode("utf-8")).digest()
+    return Fernet(base64.urlsafe_b64encode(digest))
+
+
+def _get_kv_fernet() -> Optional["Fernet"]:
+    return _make_kv_fernet(settings.DB_ENCRYPTION_KEY or settings.API_KEY)
+
+
+def _encrypt_kv_json(raw_json: str) -> str:
+    fernet = _get_kv_fernet()
+    if fernet is None or not raw_json or raw_json.startswith(_ENC_PREFIX):
+        return raw_json
+    return _ENC_PREFIX + fernet.encrypt(raw_json.encode("utf-8")).decode("ascii")
+
+
+def _decrypt_kv_json(stored: str) -> str:
+    if not isinstance(stored, str) or not stored.startswith(_ENC_PREFIX):
+        return stored
+    fernet = _get_kv_fernet()
+    if fernet is None:
+        return ""
+    raw = stored[len(_ENC_PREFIX):].encode("ascii")
+    try:
+        return fernet.decrypt(raw).decode("utf-8")
+    except (InvalidToken, ValueError, TypeError) as err:
+        if settings.DB_ENCRYPTION_KEY and settings.DB_ENCRYPTION_KEY != settings.API_KEY:
+            legacy = _make_kv_fernet(settings.API_KEY)
+            if legacy is not None:
+                try:
+                    return legacy.decrypt(raw).decode("utf-8")
+                except (InvalidToken, ValueError, TypeError):
+                    pass
+        logger.warning("Failed to decrypt KV setting: %s", err)
+        return ""
+
+
+def _threadsafe_db(cls):
+    """Автоматично захищає всі методи DatabaseService реентрантним threading.RLock."""
+    for attr_name, attr_val in list(cls.__dict__.items()):
+        if attr_name.startswith("__") or not callable(attr_val) or isinstance(attr_val, (staticmethod, classmethod)):
+            continue
+
+        def _make_synced(fn):
+            @functools.wraps(fn)
+            def _synced(self, *args, **kwargs):
+                with self._lock:
+                    return fn(self, *args, **kwargs)
+            return _synced
+
+        setattr(cls, attr_name, _make_synced(attr_val))
+    return cls
+
+
+@_threadsafe_db
 class DatabaseService:
     """
-    Zero-I/O SQLite WAL сервіс:
-    - Тримає єдине відкрите з'єднання (жодних витрат на перевідкриття файлу та PRAGMA).
-    - Кешує каталог кастомних гіфок/наліпок та налаштування в RAM (читання за 0.001 мс без диска).
-    - Підтримка таблиці безпечних криптографічних сесій web_sessions.
+    Потокобезпечний Zero-I/O SQLite WAL сервіс:
+    - Тримає єдине відкрите з'єднання під реентрантним RLock.
+    - Прозоро шифрує чутливі OAuth/VAPID токени в kv_settings (Fernet).
+    - Кешує каталог кастомних гіфок/наліпок та налаштування в RAM.
     """
 
-    __slots__ = ("_db_path", "_conn", "_media_cache", "_kv_cache")
+    __slots__ = ("_db_path", "_conn", "_lock", "_media_cache", "_kv_cache")
 
     def __init__(self, db_path: str = settings.DB_PATH) -> None:
         self._db_path = db_path
         self._conn: Optional[sqlite3.Connection] = None
+        self._lock = threading.RLock()
         self._media_cache: Optional[List[Dict[str, Any]]] = None
         self._kv_cache: Dict[str, Any] = {}
         self._init_schema()
@@ -259,25 +339,34 @@ class DatabaseService:
     # --- KV НАЛАШТУВАННЯ ---
     def get_setting(self, key: str, default: Any = None) -> Any:
         if key in self._kv_cache:
-            return self._kv_cache[key]
+            cached = self._kv_cache[key]
+            return copy.deepcopy(cached) if isinstance(cached, (dict, list)) else cached
         try:
             row = self._get_conn().execute("SELECT value FROM kv_settings WHERE key = ?", (key,)).fetchone()
-            val = orjson.loads(row["value"]) if row else default
-            self._kv_cache[key] = val
+            if not row:
+                return default
+            raw_val = row["value"]
+            if key in _SENSITIVE_KV_KEYS and isinstance(raw_val, str) and raw_val.startswith(_ENC_PREFIX):
+                raw_val = _decrypt_kv_json(raw_val)
+                if not raw_val:
+                    return default
+            val = orjson.loads(raw_val)
+            self._kv_cache[key] = copy.deepcopy(val) if isinstance(val, (dict, list)) else val
             return val
         except Exception as e:
             logger.warning("get_setting error for '%s': %s", key, e)
             return default
 
     def set_setting(self, key: str, value: Any) -> None:
-        self._kv_cache[key] = value
+        self._kv_cache[key] = copy.deepcopy(value) if isinstance(value, (dict, list)) else value
         try:
             raw = orjson.dumps(value).decode("utf-8")
+            stored = _encrypt_kv_json(raw) if key in _SENSITIVE_KV_KEYS else raw
             conn = self._get_conn()
             conn.execute(
                 "INSERT INTO kv_settings (key, value) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (key, raw),
+                (key, stored),
             )
             conn.commit()
         except Exception as e:
@@ -287,8 +376,8 @@ class DatabaseService:
     def add_climate_sample(self, temp: float, hum: float, pres: float, light: int) -> None:
         now_ts = int(time.time())
         cutoff = now_ts - (30 * 86400)
-        # Санітарний анти-глюк фільтр: ігноруємо дефолтні заглушки та нереальні значення
-        is_stub = (abs(temp - 22.0) < 0.05 and abs(hum - 50.0) < 0.1 and abs(pres - 750.0) < 0.1) or abs(pres - 750.0) < 0.05
+        # Санітарний анти-глюк фільтр: ігноруємо лише точний дефолтний stub-триплет та нереальні межі
+        is_stub = (abs(temp - 22.0) < 0.05 and abs(hum - 50.0) < 0.1 and abs(pres - 750.0) < 0.05)
         if pres < 650.0 or pres > 850.0 or is_stub:
             return
         try:
@@ -328,12 +417,12 @@ class DatabaseService:
             return 0
 
     def purge_climate_stubs(self) -> int:
-        """Очищає артефактні дефолтні викиди (750.0 мм рт. ст. та 22.0°C) з бази даних."""
+        """Очищає артефактні дефолтні stub-триплети (22.0°C / 50% / 750.0 мм) та нереальний тиск."""
         try:
             conn = self._get_conn()
             cur = conn.execute(
-                "DELETE FROM climate_history WHERE abs(pres - 750.0) < 0.5 "
-                "OR (abs(temp - 22.0) < 0.05 AND abs(hum - 50.0) < 0.1)"
+                "DELETE FROM climate_history WHERE pres < 650.0 OR pres > 850.0 "
+                "OR (abs(temp - 22.0) < 0.05 AND abs(hum - 50.0) < 0.1 AND abs(pres - 750.0) < 0.05)"
             )
             conn.commit()
             return cur.rowcount
@@ -347,9 +436,8 @@ class DatabaseService:
             rows = self._get_conn().execute(
                 "SELECT ts, temp AS t, hum AS h, pres AS p, light AS l "
                 "FROM climate_history WHERE ts >= ? "
-                "AND pres >= 680.0 AND pres <= 820.0 "
-                "AND abs(pres - 750.0) >= 0.2 "
-                "AND NOT (abs(temp - 22.0) < 0.05 AND abs(hum - 50.0) < 0.1) "
+                "AND pres >= 650.0 AND pres <= 850.0 "
+                "AND NOT (abs(temp - 22.0) < 0.05 AND abs(hum - 50.0) < 0.1 AND abs(pres - 750.0) < 0.05) "
                 "ORDER BY ts ASC",
                 (cutoff,),
             ).fetchall()
@@ -954,20 +1042,16 @@ class DatabaseService:
             ).fetchone()
 
             if not row:
-                # Перша реєстрація секрету разом із прив'язкою
-                conn.execute(
-                    "INSERT INTO device_claim (claim_hash, claimed_by_chat_id, claimed_at, created_at) VALUES (?, ?, ?, ?)",
-                    (claim_hash, chat_id_str, now, now),
-                )
-            else:
-                existing = row["claimed_by_chat_id"]
-                if existing and existing != chat_id_str:
-                    logger.warning("Claim rejected: already claimed by chat_id %s", existing)
-                    return False
-                conn.execute(
-                    "UPDATE device_claim SET claimed_by_chat_id = ?, claimed_at = ? WHERE claim_hash = ?",
-                    (chat_id_str, now, claim_hash),
-                )
+                logger.warning("Claim rejected: unknown/unregistered claim secret from chat_id %s", chat_id_str)
+                return False
+            existing = row["claimed_by_chat_id"]
+            if existing and existing != chat_id_str:
+                logger.warning("Claim rejected: already claimed by chat_id %s", existing)
+                return False
+            conn.execute(
+                "UPDATE device_claim SET claimed_by_chat_id = ?, claimed_at = ? WHERE claim_hash = ?",
+                (chat_id_str, now, claim_hash),
+            )
             conn.commit()
 
             self.set_owner_chat_id(chat_id_str)

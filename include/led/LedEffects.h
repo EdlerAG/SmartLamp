@@ -170,46 +170,56 @@ namespace LedEffects {
 
     static PixelBuffer stageBuf;
 
-    // Smart Power Budget Limiter (I <= 2200mA) + Gamma mapping
-    inline void commitFrameWithBudgetAndGamma(SmartLampStrip& strip, const PixelBuffer& buf, float brightness_factor, float max_allowed_ma = 2200.0f) {
-        constexpr float QUIESCENT_CURRENT_MA = 60.0f; // 1mA quiescent * 60 LEDs
-        constexpr float MAX_CHANNEL_MA       = 15.0f; // 15mA per channel at 255
-        float max_total_ma                   = (max_allowed_ma >= 400.0f && max_allowed_ma <= 3000.0f) ? max_allowed_ma : 2200.0f;
+    // Smart Power Budget Limiter (I <= max_allowed_ma) — Post-Gamma real PWM current calculation for active LEDs only
+    inline void commitFrameWithBudgetAndGamma(
+        SmartLampStrip& strip,
+        const PixelBuffer& buf,
+        float brightness_factor,
+        float max_allowed_ma = 2200.0f,
+        uint16_t active_leds = Config::NUM_LEDS
+    ) {
+        if (active_leds == 0 || active_leds > Config::NUM_LEDS) active_leds = Config::NUM_LEDS;
+        const float quiescent_ma = (float)active_leds * 1.0f; // 1mA quiescent per mounted SK6812
+        constexpr float MAX_CHANNEL_MA = 15.0f;               // 15mA per channel at PWM 255
+        const float max_total_ma = (max_allowed_ma >= 400.0f && max_allowed_ma <= 3000.0f) ? max_allowed_ma : 2200.0f;
 
-        float scaled_r[Config::MAX_LED_COUNT];
-        float scaled_g[Config::MAX_LED_COUNT];
-        float scaled_b[Config::MAX_LED_COUNT];
-        float scaled_w[Config::MAX_LED_COUNT];
+        uint8_t gam_r[Config::MAX_LED_COUNT];
+        uint8_t gam_g[Config::MAX_LED_COUNT];
+        uint8_t gam_b[Config::MAX_LED_COUNT];
+        uint8_t gam_w[Config::MAX_LED_COUNT];
 
-        float sum_channels = 0.0f;
-        float brt = constrain(brightness_factor, 0.01f, 1.0f);
+        uint32_t sum_post_gamma = 0;
+        const float brt = constrain(brightness_factor, 0.01f, 1.0f);
 
-        for (int i = 0; i < Config::NUM_LEDS; i++) {
-            scaled_r[i] = constrain(buf.r[i] * brt, 0.0f, 255.0f);
-            scaled_g[i] = constrain(buf.g[i] * brt, 0.0f, 255.0f);
-            scaled_b[i] = constrain(buf.b[i] * brt, 0.0f, 255.0f);
-            scaled_w[i] = constrain(buf.w[i] * brt, 0.0f, 255.0f);
-            sum_channels += (scaled_r[i] + scaled_g[i] + scaled_b[i] + scaled_w[i]);
+        for (uint16_t i = 0; i < active_leds; i++) {
+            uint8_t raw_r = (uint8_t)constrain(buf.r[i] * brt, 0.0f, 255.0f);
+            uint8_t raw_g = (uint8_t)constrain(buf.g[i] * brt, 0.0f, 255.0f);
+            uint8_t raw_b = (uint8_t)constrain(buf.b[i] * brt, 0.0f, 255.0f);
+            uint8_t raw_w = (uint8_t)constrain(buf.w[i] * brt, 0.0f, 255.0f);
+
+            gam_r[i] = pgm_read_byte(&gamma28_rgb_lut[raw_r]);
+            gam_g[i] = pgm_read_byte(&gamma28_rgb_lut[raw_g]);
+            gam_b[i] = pgm_read_byte(&gamma28_rgb_lut[raw_b]);
+            gam_w[i] = pgm_read_byte(&gamma_w_lut[raw_w]);
+
+            sum_post_gamma += (uint32_t)gam_r[i] + gam_g[i] + gam_b[i] + gam_w[i];
         }
 
-        float total_current_est = QUIESCENT_CURRENT_MA + (sum_channels * (MAX_CHANNEL_MA / 255.0f));
+        const float total_current_est = quiescent_ma + ((float)sum_post_gamma * (MAX_CHANNEL_MA / 255.0f));
         float pwr_scale = 1.0f;
-        if (total_current_est > max_total_ma && (total_current_est - QUIESCENT_CURRENT_MA) > 1.0f) {
-            pwr_scale = (max_total_ma - QUIESCENT_CURRENT_MA) / (total_current_est - QUIESCENT_CURRENT_MA);
+        if (total_current_est > max_total_ma && (total_current_est - quiescent_ma) > 1.0f) {
+            pwr_scale = (max_total_ma - quiescent_ma) / (total_current_est - quiescent_ma);
         }
 
-        for (int i = 0; i < Config::NUM_LEDS; i++) {
-            uint8_t raw_r = (uint8_t)constrain(scaled_r[i] * pwr_scale, 0.0f, 255.0f);
-            uint8_t raw_g = (uint8_t)constrain(scaled_g[i] * pwr_scale, 0.0f, 255.0f);
-            uint8_t raw_b = (uint8_t)constrain(scaled_b[i] * pwr_scale, 0.0f, 255.0f);
-            uint8_t raw_w = (uint8_t)constrain(scaled_w[i] * pwr_scale, 0.0f, 255.0f);
-
-            uint8_t out_r = pgm_read_byte(&gamma28_rgb_lut[raw_r]);
-            uint8_t out_g = pgm_read_byte(&gamma28_rgb_lut[raw_g]);
-            uint8_t out_b = pgm_read_byte(&gamma28_rgb_lut[raw_b]);
-            uint8_t out_w = pgm_read_byte(&gamma_w_lut[raw_w]);
-
+        for (uint16_t i = 0; i < active_leds; i++) {
+            uint8_t out_r = (pwr_scale < 0.999f) ? (uint8_t)(gam_r[i] * pwr_scale) : gam_r[i];
+            uint8_t out_g = (pwr_scale < 0.999f) ? (uint8_t)(gam_g[i] * pwr_scale) : gam_g[i];
+            uint8_t out_b = (pwr_scale < 0.999f) ? (uint8_t)(gam_b[i] * pwr_scale) : gam_b[i];
+            uint8_t out_w = (pwr_scale < 0.999f) ? (uint8_t)(gam_w[i] * pwr_scale) : gam_w[i];
             strip.SetPixelColor(i, RgbwColor(out_r, out_g, out_b, out_w));
+        }
+        for (uint16_t i = active_leds; i < Config::NUM_LEDS; i++) {
+            strip.SetPixelColor(i, RgbwColor(0, 0, 0, 0));
         }
     }
 
@@ -219,51 +229,53 @@ namespace LedEffects {
         uint16_t frame,
         float brightness_factor,
         uint8_t col_r = 56, uint8_t col_g = 189, uint8_t col_b = 248,
-        float max_allowed_ma = 2200.0f
+        float max_allowed_ma = 2200.0f,
+        uint16_t active_leds = Config::NUM_LEDS
     ) {
         stageBuf.clear();
+        if (active_leds == 0 || active_leds > Config::NUM_LEDS) active_leds = Config::NUM_LEDS;
         float pulse = sinf((float)frame * 0.14f);
         float norm_p = (pulse + 1.0f) * 0.5f;
 
         switch (notify_type) {
             case NOTIFY_CYAN_WAVE: {
-                for (int i = 0; i < Config::NUM_LEDS; i++) {
+                for (uint16_t i = 0; i < active_leds; i++) {
                     stageBuf.set(i, 0.0f, norm_p * 180.0f, norm_p * 255.0f, 0.0f);
                 }
                 break;
             }
             case NOTIFY_FIRE: {
-                for (int i = 0; i < Config::NUM_LEDS; i++) {
+                for (uint16_t i = 0; i < active_leds; i++) {
                     stageBuf.set(i, norm_p * 255.0f, norm_p * 60.0f, 0.0f, 0.0f);
                 }
                 break;
             }
             case NOTIFY_LIGHTNING: {
-                for (int i = 0; i < Config::NUM_LEDS; i++) {
+                for (uint16_t i = 0; i < active_leds; i++) {
                     stageBuf.set(i, norm_p * 200.0f, norm_p * 220.0f, norm_p * 255.0f, norm_p * 80.0f);
                 }
                 break;
             }
             case NOTIFY_CAT: {
-                for (int i = 0; i < Config::NUM_LEDS; i++) {
+                for (uint16_t i = 0; i < active_leds; i++) {
                     stageBuf.set(i, norm_p * 255.0f, norm_p * 120.0f, norm_p * 180.0f, 0.0f);
                 }
                 break;
             }
             case NOTIFY_UFO: {
-                for (int i = 0; i < Config::NUM_LEDS; i++) {
+                for (uint16_t i = 0; i < active_leds; i++) {
                     stageBuf.set(i, norm_p * 50.0f, norm_p * 255.0f, norm_p * 50.0f, 0.0f);
                 }
                 break;
             }
             case NOTIFY_CROWN: {
-                for (int i = 0; i < Config::NUM_LEDS; i++) {
+                for (uint16_t i = 0; i < active_leds; i++) {
                     stageBuf.set(i, norm_p * 255.0f, norm_p * 200.0f, 0.0f, norm_p * 40.0f);
                 }
                 break;
             }
             case NOTIFY_AMBILIGHT: {
-                for (int i = 0; i < Config::NUM_LEDS; i++) {
+                for (uint16_t i = 0; i < active_leds; i++) {
                     stageBuf.set(i, (float)col_r, (float)col_g, (float)col_b, 0.0f);
                 }
                 break;
@@ -271,7 +283,7 @@ namespace LedEffects {
             default:
                 break;
         }
-        commitFrameWithBudgetAndGamma(strip, stageBuf, brightness_factor, max_allowed_ma);
+        commitFrameWithBudgetAndGamma(strip, stageBuf, brightness_factor, max_allowed_ma, active_leds);
     }
 
     inline void renderDynamicMode(
@@ -621,6 +633,6 @@ namespace LedEffects {
             stageBuf.set(i, 0.0f, 0.0f, 0.0f, 0.0f);
         }
 
-        commitFrameWithBudgetAndGamma(strip, stageBuf, brightness_factor, max_allowed_ma);
+        commitFrameWithBudgetAndGamma(strip, stageBuf, brightness_factor, max_allowed_ma, total_cnt);
     }
 }

@@ -10,6 +10,8 @@ WorkingDirectory=/home/ubuntu/SmartLamp/oracle_server
 ExecStart=/home/ubuntu/SmartLamp/oracle_server/.venv/bin/python tunnel_manager.py
 Restart=always
 RestartSec=5
+MemoryMax=256M
+MemorySwapMax=512M
 
 [Install]
 WantedBy=multi-user.target

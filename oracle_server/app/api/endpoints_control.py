@@ -4,7 +4,7 @@ import time
 import secrets
 import asyncio
 from typing import Optional, Dict, Any
-from fastapi import APIRouter, Depends, UploadFile, File, Request, Response, HTTPException, Query, Cookie, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Body, Depends, UploadFile, File, Request, Response, HTTPException, Query, Cookie, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, FileResponse, StreamingResponse
 import orjson
 
@@ -14,6 +14,12 @@ from app.core.events import realtime_hub
 from app.core.security import (
     verify_access,
     verify_admin_access,
+    verify_system_admin_access,
+    verify_oauth_state,
+    validate_telegram_init_data,
+    sign_box_url,
+    get_client_ip,
+    is_https_request,
     check_login_rate_limit,
     record_login_failure,
     clear_login_failures,
@@ -91,20 +97,20 @@ async def serve_terms_of_service():
 
 @router.post("/api/v5/auth/login")
 async def login_dashboard(req: LoginRequest, request: Request, response: Response):
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = get_client_ip(request)
     if not check_login_rate_limit(client_ip):
         raise HTTPException(
             status_code=429,
             detail="Забагато невдалих спроб входу. Зачекайте 15 хвилин.",
         )
 
-    # Ролі доступу: admin за API_KEY або DASHBOARD_PASSWORD; owner за персональним кодом власниці
+    # Ролі доступу: admin за API_KEY або DASHBOARD_PASSWORD; owner лише за окремим OWNER_PASSWORD із .env
     role = None
     if secrets.compare_digest(req.password, settings.API_KEY):
         role = "admin"
     elif secrets.compare_digest(req.password, settings.DASHBOARD_PASSWORD):
         role = "admin"
-    elif secrets.compare_digest(req.password, "0511"):
+    elif settings.OWNER_PASSWORD and secrets.compare_digest(req.password, settings.OWNER_PASSWORD):
         role = "owner"
 
     if role:
@@ -112,7 +118,7 @@ async def login_dashboard(req: LoginRequest, request: Request, response: Respons
         session_token = secrets.token_urlsafe(36)
         db_service.create_session(session_token, role=role, duration_sec=86400 * 14)
 
-        is_https = request.url.scheme == "https"
+        is_https = is_https_request(request)
         response.set_cookie(
             key="mb_session",
             value=session_token,
@@ -138,51 +144,31 @@ async def logout_dashboard(response: Response, mb_session: Optional[str] = Cooki
 @router.post("/api/v5/auth/tg-webapp")
 async def login_telegram_webapp(request: Request, response: Response):
     """
-    Автоматичний 1-клік вхід для Telegram Mini App за валідним криптографічним підписом initData.
-    Не потребує жодного ручного вводу пароля від користувача!
+    Автоматичний 1-клік вхід для Telegram Mini App за валідним криптографічним підписом initData
+    з перевіркою свіжості auth_date (захист від replay-атак).
     """
     try:
-        import hmac
-        import hashlib
-        import urllib.parse
-
         body = await request.json()
         init_data = body.get("init_data", "")
-        if not init_data or not settings.TG_BOT_TOKEN:
-            raise HTTPException(status_code=400, detail="Відсутні init_data або токен бота")
-
-        parsed = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
-        hash_val = parsed.pop("hash", None)
-        if not hash_val:
-            raise HTTPException(status_code=400, detail="Відсутній хеш підпису")
-
-        # Telegram HMAC-SHA256 валідація
-        data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(parsed.items()))
-        secret_key = hmac.new(b"WebAppData", settings.TG_BOT_TOKEN.encode("utf-8"), hashlib.sha256).digest()
-        calc_hash = hmac.new(secret_key, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest()
-
-        if not secrets.compare_digest(hash_val, calc_hash):
-            raise HTTPException(status_code=401, detail="Невалідний підпис Telegram")
-
-        user_raw = parsed.get("user", "{}")
-        user = orjson.loads(user_raw)
+        user = validate_telegram_init_data(init_data, max_age_sec=86400)
         user_id = str(user.get("id", ""))
 
-        ALLOWED_ADMINS = set(settings.ALLOWED_ADMIN_IDS)
-        ALLOWED_USERS = set(settings.ALLOWED_USER_IDS)
+        allowed_admins = {x for x in (*settings.ALLOWED_ADMIN_IDS, state_service.admin_id) if x}
+        owner_id = db_service.get_owner_chat_id()
+        allowed_owners = {x for x in (*settings.ALLOWED_USER_IDS, state_service.girl_id, owner_id) if x}
 
         role = None
-        if user_id in ALLOWED_ADMINS:
+        if user_id in allowed_admins:
             role = "admin"
-        elif user_id in ALLOWED_USERS:
-            role = "user"
+        elif user_id in allowed_owners:
+            role = "owner"
         else:
             raise HTTPException(status_code=403, detail="Доступ заборонено для цього Telegram акаунту")
 
         session_token = secrets.token_urlsafe(36)
         db_service.create_session(session_token, role=role, duration_sec=86400 * 14)
 
-        is_https = request.url.scheme == "https"
+        is_https = is_https_request(request)
         response.set_cookie(
             key="mb_session",
             value=session_token,
@@ -196,6 +182,7 @@ async def login_telegram_webapp(request: Request, response: Response):
             "ok": True,
             "user_role": role,
             "is_online": state_service.is_online(),
+            "mood": db_service.get_theme_mood(),
             "telemetry": state_service.latest_telemetry,
             "spotify": spotify_service.get_cached_state(),
             "quiet_hours": routine_service.get_quiet_hours(),
@@ -226,12 +213,15 @@ async def login_telegram_webapp(request: Request, response: Response):
 
 @router.post("/api/v5/calendar/ical")
 async def save_calendar_ical(request: Request, role: str = Depends(verify_access)):
-    """Зберігає приватне iCal-посилання Google/Apple Календаря."""
+    """Зберігає приватне iCal-посилання Google/Apple Календаря (із захистом від SSRF)."""
     body = await request.json()
     url = body.get("url", "").strip()
     if not url:
         raise HTTPException(status_code=400, detail="URL не може бути порожнім")
-    google_calendar_service.save_ical_url(url)
+    try:
+        google_calendar_service.save_ical_url(url)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
     evs = await google_calendar_service.get_upcoming_events(max_results=5)
     return {"ok": True, "events_count": len(evs), "sample": evs[:2]}
 
@@ -251,6 +241,7 @@ async def get_full_cloud_state(hours: int = 24, fast: bool = False, role: str = 
         "server_version": settings.VERSION,
         "user_role": role,
         "is_online": state_service.is_online(),
+        "mood": db_service.get_theme_mood(),
         "seconds_since_last_ping": state_service.seconds_since_seen(),
         "pending_commands": len(state_service.command_queue),
         "telemetry": state_service.latest_telemetry,
@@ -298,13 +289,30 @@ async def dashboard_websocket(ws: WebSocket):
     Постійний двосторонній WebSocket канал для MagicBox Studio & Telegram WebApp.
     Миттєва передача команд та стан без HTTP-опитування (0.00% CPU, 15ms latency).
     """
-    token = ws.cookies.get("mb_session") or ws.query_params.get("ticket") or ws.query_params.get("token") or ws.query_params.get("key") or ""
+    # Захист від CSWSH: перевіряємо Origin, якщо він переданий браузером
+    origin = ws.headers.get("origin", "").strip()
+    if origin:
+        import urllib.parse as _up
+        orig_host = (_up.urlparse(origin).hostname or "").lower()
+        req_host = (ws.headers.get("host", "").split(":")[0] or "").lower()
+        pub_host = (_up.urlparse(settings.PUBLIC_SERVER_URL).hostname or "").lower()
+        allowed_hosts = {h for h in (req_host, pub_host, "localhost", "127.0.0.1") if h}
+        if orig_host and orig_host not in allowed_hosts:
+            logger.warning("Rejecting cross-origin dashboard WS from %s", origin)
+            await ws.close(code=1008)
+            return
+
+    ticket_param = ws.query_params.get("ticket") or ""
+    token = ws.cookies.get("mb_session") or ticket_param or ws.query_params.get("token") or ws.query_params.get("key") or ""
     role = None
     if token:
         if secrets.compare_digest(token, settings.API_KEY) or secrets.compare_digest(token, settings.DASHBOARD_PASSWORD):
             role = "admin"
         else:
             role = db_service.validate_session(token)
+            # Одноразовий квиток споживається миттєво при встановленні WS-з'єднання
+            if role and ticket_param and token == ticket_param:
+                db_service.delete_session(ticket_param)
 
     if not role:
         logger.debug("Rejecting unauthenticated dashboard WS connection (1008)")
@@ -325,6 +333,7 @@ async def dashboard_websocket(ws: WebSocket):
             "state": {
                 "user_role": role,
                 "is_online": state_service.is_online(),
+                "mood": db_service.get_theme_mood(),
                 "telemetry": state_service.latest_telemetry,
                 "spotify": spotify_service.get_cached_state(),
                 "quiet_hours": routine_service.get_quiet_hours(),
@@ -363,7 +372,25 @@ async def dashboard_websocket(ws: WebSocket):
                 if act == "cmd":
                     payload = data.get("payload", {})
                     if payload and isinstance(payload, dict):
-                        state_service.enqueue_raw(payload)
+                        user_ws_keys = {
+                            "set_mode", "set_brt", "brt_pct", "brt_preset", "speed", "set_speed",
+                            "custom_r", "custom_g", "custom_b", "custom_w", "set_screen", "sleep",
+                            "volume", "muted", "touch_beep", "touch_profile", "dnd", "silent",
+                            "stop_media", "media_timer", "react", "sender", "msg", "clear_saver",
+                            "cl_bg", "sp_bg", "pomo_action", "pomo_min", "pomo_break",
+                        }
+                        admin_ws_keys = {
+                            "sys_cmd", "led_cal_px", "set_led_topology", "bottom_count", "back_count",
+                            "front_offset", "reversed", "max_ma", "led_count", "led_offset",
+                            "led_reverse", "led_max_ma", "screen_angle", "t_off", "h_off", "p_off",
+                            "temp_offset", "hum_offset", "pres_offset", "birthday_celebrate",
+                        }
+                        allowed_keys = (user_ws_keys | admin_ws_keys) if role == "admin" else user_ws_keys
+                        filtered = {k: v for k, v in payload.items() if k in allowed_keys}
+                        if not filtered:
+                            await ws.send_text(orjson.dumps({"type": "error", "action": "cmd", "error": "Forbidden or unsupported command keys"}).decode("utf-8"))
+                            continue
+                        state_service.enqueue_raw(filtered)
                     await ws.send_text(orjson.dumps({"type": "cmd_ack", "ok": True}).decode("utf-8"))
 
                 elif act == "spotify":
@@ -401,14 +428,9 @@ async def dashboard_websocket(ws: WebSocket):
                     await ws.send_text(orjson.dumps({"type": "pomo_ack", "pomodoro": res}).decode("utf-8"))
 
                 elif act == "dnd":
-                    cur_dnd = state_service.latest_telemetry.get("dnd", False)
-                    new_dnd = not cur_dnd if "enabled" not in data else bool(data["enabled"])
-                    state_service.enqueue_raw({
-                        "dnd": new_dnd,
-                        "muted": new_dnd,
-                        "set_brt": "0" if new_dnd else "2",
-                    })
-                    await ws.send_text(orjson.dumps({"type": "dnd_ack", "ok": True, "dnd": new_dnd}).decode("utf-8"))
+                    enabled_arg = None if "enabled" not in data else bool(data["enabled"])
+                    res = state_service.toggle_dnd(enabled=enabled_arg)
+                    await ws.send_text(orjson.dumps({"type": "dnd_ack", **res}).decode("utf-8"))
 
                 elif act == "silent_push":
                     msg = str(data.get("message", "")).strip()
@@ -425,6 +447,7 @@ async def dashboard_websocket(ws: WebSocket):
                         "type": "state",
                         "user_role": role,
                         "is_online": state_service.is_online(),
+                        "mood": db_service.get_theme_mood(),
                         "telemetry": state_service.latest_telemetry,
                         "spotify": spotify_service.get_cached_state(),
                         "quiet_hours": routine_service.get_quiet_hours(),
@@ -449,9 +472,25 @@ async def dashboard_websocket(ws: WebSocket):
 
 
 
+_ADMIN_ONLY_CMD_FIELDS = (
+    "ota_url", "ota_sha256", "sys_cmd", "set_oracle_url", "set_oracle_key",
+    "led_cal_px", "set_led_topology", "bottom_count", "back_count", "front_offset",
+    "reversed", "max_ma", "led_count", "led_offset", "led_reverse", "led_max_ma",
+    "t_off", "h_off", "p_off",
+)
+
+
 @router.post("/api/v1/box/command")
 @router.post("/api/v5/command")
-async def enqueue_command(cmd: CommandPayload, _: str = Depends(verify_access)):
+async def enqueue_command(cmd: CommandPayload, role: str = Depends(verify_access)):
+    if role != "admin":
+        payload_dict = cmd.model_dump(exclude_none=True)
+        forbidden = [k for k in _ADMIN_ONLY_CMD_FIELDS if k in payload_dict]
+        if forbidden:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Forbidden: Команди {', '.join(forbidden)} дозволені лише адміністратору",
+            )
     queued = state_service.enqueue_command(cmd)
     return {"ok": True, "queued": queued}
 
@@ -576,8 +615,8 @@ def _make_thumbnail(file_path: str, thumb_path: str) -> None:
 
 
 @router.get("/api/v5/media/thumb/{name}")
-async def get_media_thumbnail(name: str):
-    """Генерує та кешує швидку мініатюру 80x80 PNG для галереї стікерів (з HTTP Cache-Control)."""
+async def get_media_thumbnail(name: str, _: str = Depends(verify_access)):
+    """Генерує та кешує швидку мініатюру 80x80 PNG для галереї стікерів (лише для авторизованих)."""
     import re
     safe_name = re.sub(r"[^a-zA-Z0-9_-]", "", name)
     file_path = os.path.join(settings.STICKERS_DIR, f"{safe_name}.mbx")
@@ -585,7 +624,7 @@ async def get_media_thumbnail(name: str):
         raise HTTPException(status_code=404, detail="Media not found")
 
     thumb_path = os.path.join(settings.STICKERS_DIR, f"{safe_name}_thumb.png")
-    headers = {"Cache-Control": "public, max-age=86400, immutable"}
+    headers = {"Cache-Control": "private, max-age=86400"}
     if os.path.exists(thumb_path):
         return FileResponse(thumb_path, media_type="image/png", headers=headers)
 
@@ -623,7 +662,15 @@ async def save_spotify_credentials(request: Request, _: str = Depends(verify_adm
 
 
 @router.get("/api/v5/spotify/callback", response_class=HTMLResponse)
-async def spotify_oauth_callback(code: str, request: Request):
+async def spotify_oauth_callback(code: str, request: Request, state: Optional[str] = Query(None)):
+    if not verify_oauth_state("spotify", state):
+        return HTMLResponse(
+            "<html><body style='background:#08090C;color:#E63946;font-family:sans-serif;text-align:center;padding:50px;'>"
+            "<h2>⛔ Недійсний або застарілий OAuth state</h2>"
+            "<p>Повторіть вхід у Spotify зі Студії або Telegram-бота.</p>"
+            "</body></html>",
+            status_code=400,
+        )
     ok = await spotify_service.handle_callback(code, str(request.base_url))
     if ok:
         try:
@@ -687,8 +734,15 @@ async def trigger_tts_speech(text: str, request: Request, _: str = Depends(verif
 
 
 @router.post("/api/v1/ota/upload")
-async def upload_ota_binary(request: Request, file: UploadFile = File(...), _: str = Depends(verify_admin_access)):
+async def upload_ota_binary(request: Request, file: UploadFile = File(...), _: str = Depends(verify_system_admin_access)):
     return await ota_service.save_and_queue_firmware(file, str(request.base_url))
+
+
+@router.post("/api/v5/queue/clear")
+async def clear_command_queue(_: str = Depends(verify_admin_access)):
+    """Очищує чергу відкладених офлайн-команд (RAM + SQLite)."""
+    cleared = state_service.clear_queue()
+    return {"ok": True, "cleared": cleared, "pending_commands": 0}
 
 
 @router.post("/api/v5/media/stop")
@@ -738,11 +792,6 @@ async def calibrate_climate(
 
     if cmd:
         state_service.enqueue_raw(cmd)
-        try:
-            from app.core.events import realtime_hub
-            await realtime_hub.push_to_box(cmd)
-        except Exception:
-            pass
     return {"ok": True, "calibration": cmd}
 
 
@@ -761,15 +810,18 @@ async def set_audio_volume(req: VolumeControlRequest, _: str = Depends(verify_ac
 @router.post("/api/v5/audio/voice-config")
 async def configure_voice(req: VoiceConfigRequest, _: str = Depends(verify_access)):
     """Налаштування провайдера TTS (Edge-TTS, ElevenLabs, Fish Audio) та голосу."""
+    norm_provider = None
     if req.provider:
-        db_service.set_setting("tts_provider", req.provider)
+        raw_p = req.provider.strip().lower()
+        norm_provider = "edge" if raw_p in ("edge", "edge-tts") else raw_p
+        db_service.set_setting("tts_provider", norm_provider)
     if req.voice_name:
         db_service.set_setting("tts_edge_voice", req.voice_name)
     if req.voice_id:
         db_service.set_setting("voice_clone_id", req.voice_id)
     return {
         "ok": True,
-        "provider": req.provider or db_service.get_setting("tts_provider", settings.TTS_PROVIDER),
+        "provider": norm_provider or db_service.get_setting("tts_provider", settings.TTS_PROVIDER),
         "voice_name": req.voice_name or db_service.get_setting("tts_edge_voice", settings.TTS_EDGE_VOICE),
         "voice_id": req.voice_id or db_service.get_setting("voice_clone_id", settings.VOICE_CLONE_ID),
     }
@@ -814,7 +866,15 @@ async def save_google_credentials(request: Request, _: str = Depends(verify_admi
 
 
 @router.get("/api/v5/google/callback", response_class=HTMLResponse)
-async def google_oauth_callback(code: str, request: Request):
+async def google_oauth_callback(code: str, request: Request, state: Optional[str] = Query(None)):
+    if not verify_oauth_state("google", state):
+        return HTMLResponse(
+            "<html><body style='background:#08090C;color:#E63946;font-family:sans-serif;text-align:center;padding:50px;'>"
+            "<h2>⛔ Недійсний або застарілий OAuth state</h2>"
+            "<p>Повторіть підключення Google Календаря зі Студії або Telegram-бота.</p>"
+            "</body></html>",
+            status_code=400,
+        )
     ok = await google_calendar_service.handle_callback(code, str(request.base_url))
     if ok:
         try:
@@ -934,16 +994,16 @@ async def force_calendar_sync(_: str = Depends(verify_access)):
 
 
 @router.post("/api/v5/dnd/toggle")
-async def toggle_dnd(enabled: Optional[bool] = None, _: str = Depends(verify_access)):
-    """Перемкнути режим DND (Не турбувати) зі збереженням та синхронізацією."""
-    cur_dnd = state_service.latest_telemetry.get("dnd", False)
-    new_dnd = not cur_dnd if enabled is None else bool(enabled)
-    state_service.enqueue_raw({
-        "dnd": new_dnd,
-        "muted": new_dnd,
-        "set_brt": "0" if new_dnd else "2",
-    })
-    return {"ok": True, "dnd": new_dnd}
+async def toggle_dnd(
+    enabled: Optional[bool] = None,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+    _: str = Depends(verify_access),
+):
+    """Перемкнути режим DND (Не турбувати) зі збереженням та відновленням яскравості."""
+    eff_enabled = enabled
+    if eff_enabled is None and isinstance(payload, dict) and "enabled" in payload:
+        eff_enabled = bool(payload["enabled"])
+    return state_service.toggle_dnd(enabled=eff_enabled)
 
 
 # ====================================================================
@@ -1071,18 +1131,18 @@ async def trigger_birthday_celebration(_: str = Depends(verify_admin_access)):
         set_mode=4,
         set_brt="3",
         msg="З ДНЕМ НАРОДЖЕННЯ!",
-        play_url=f"{settings.PUBLIC_SERVER_URL}/api/v1/media/sound/alarm.mp3" if settings.PUBLIC_SERVER_URL else None,
+        play_url=sign_box_url(f"{settings.PUBLIC_SERVER_URL}/api/v1/media/sound/alarm.mp3", ttl_sec=3600) if settings.PUBLIC_SERVER_URL else None,
     )
     state_service.enqueue_command(cmd)
 
     target_user_id = state_service.girl_id or settings.TG_GIRL_ID
     if settings.TG_BOT_TOKEN and target_user_id:
-        from app.services.bot_service import bot_service, GIRL_KB
+        from app.services.bot_service import bot_service
         await bot_service._api("sendMessage", {
             "chat_id": target_user_id,
             "text": "🎂 <b>З ДНЕМ НАРОДЖЕННЯ!</b> 🎉✨\n\nНехай кожен день буде сповнений тепла, затишку, радості та натхнення! Твоя SmartLamp поруч, щоб світити для тебе! 💖🎁",
             "parse_mode": "HTML",
-            "reply_markup": GIRL_KB,
+            "reply_markup": bot_service._girl_kb(),
         })
     return {"ok": True, "message": "Привітання з Днем Народження успішно активовано!"}
 
@@ -1094,12 +1154,12 @@ async def trigger_morning_brief(_: str = Depends(verify_access)):
     brief = await routine_service.generate_morning_brief()
     target_user_id = state_service.girl_id or settings.TG_GIRL_ID
     if settings.TG_BOT_TOKEN and target_user_id:
-        from app.services.bot_service import bot_service, GIRL_KB
+        from app.services.bot_service import bot_service
         await bot_service._api("sendMessage", {
             "chat_id": target_user_id,
             "text": brief,
             "parse_mode": "HTML",
-            "reply_markup": GIRL_KB,
+            "reply_markup": bot_service._girl_kb(),
         })
     return {"ok": True, "brief": brief}
 
@@ -1156,7 +1216,7 @@ async def get_system_metrics(_: str = Depends(verify_access)):
 
 @router.post("/api/v5/admin/backup")
 @router.post("/api/v5/admin/backup-telegram", include_in_schema=False)
-async def trigger_backup_now(_: str = Depends(verify_admin_access)):
+async def trigger_backup_now(_: str = Depends(verify_system_admin_access)):
     ok = await maintenance_service.send_weekly_backup_to_admin()
     return {"ok": ok, "message": "Бекап надіслано в Telegram" if ok else "Бекап збережено локально"}
 
@@ -1187,10 +1247,11 @@ async def trigger_silent_push(request: Request, _: str = Depends(verify_admin_ac
     state_service.enqueue_command(cmd)
     target_user_id = state_service.girl_id or settings.TG_GIRL_ID
     if settings.TG_BOT_TOKEN and target_user_id:
+        import html as _html
         from app.services.bot_service import bot_service
         await bot_service._api("sendMessage", {
             "chat_id": target_user_id,
-            "text": f"💌 <b>Нове повідомлення на шкатулці:</b>\n<i>«{msg}»</i>",
+            "text": f"💌 <b>Нове повідомлення на шкатулці:</b>\n<i>«{_html.escape(msg)}»</i>",
             "parse_mode": "HTML",
             "disable_notification": True,
         })
@@ -1199,7 +1260,7 @@ async def trigger_silent_push(request: Request, _: str = Depends(verify_admin_ac
 
 @router.post("/api/v5/admin/sandbox-reset")
 @router.post("/api/v5/admin/reset-sandbox-for-nastya", include_in_schema=False)
-async def reset_sandbox_for_nastya(_: str = Depends(verify_admin_access)):
+async def reset_sandbox_for_nastya(_: str = Depends(verify_system_admin_access)):
     """
     Передподарункове скидання:
     - Відключає тестові Spotify та Google Calendar.
@@ -1253,14 +1314,14 @@ async def get_telemetry_rollups(
 # ====================================================================
 
 @router.get("/api/v5/admin/server-update/status")
-async def get_server_update_status(_: str = Depends(verify_admin_access)):
-    """Перевіряє наявність нових оновлень на GitHub."""
-    return server_updater.check_for_updates()
+async def get_server_update_status(_: str = Depends(verify_system_admin_access)):
+    """Перевіряє наявність нових оновлень на GitHub (неблокуюче)."""
+    return await server_updater.check_for_updates_async()
 
 
 @router.post("/api/v5/admin/server-update")
 @router.post("/api/v5/admin/server-update/apply", include_in_schema=False)
-async def trigger_server_update(_: str = Depends(verify_admin_access)):
+async def trigger_server_update(_: str = Depends(verify_system_admin_access)):
     """Запускає процес самооновлення сервера з GitHub та перезапуск служби."""
     return await server_updater.perform_server_update()
 
@@ -1270,7 +1331,7 @@ async def trigger_server_update(_: str = Depends(verify_admin_access)):
 # ====================================================================
 
 @router.post("/api/v5/system/reboot")
-async def reboot_box(_: str = Depends(verify_access)):
+async def reboot_box(_: str = Depends(verify_system_admin_access)):
     """Перезавантажити ESP32-S3 через хмарну чергу."""
     cmd = CommandPayload(sys_cmd="reboot")
     state_service.enqueue_command(cmd)
@@ -1278,8 +1339,17 @@ async def reboot_box(_: str = Depends(verify_access)):
     return {"ok": True, "action": "reboot"}
 
 
+@router.post("/api/v5/system/rollback")
+async def rollback_box(_: str = Depends(verify_system_admin_access)):
+    """Відкотити ESP32-S3 на попередній перевірений слот OTA (Zero-Brick Rollback)."""
+    cmd = CommandPayload(sys_cmd="rollback")
+    state_service.enqueue_command(cmd)
+    logger.info("Enqueued sys_cmd: rollback")
+    return {"ok": True, "action": "rollback"}
+
+
 @router.post("/api/v5/system/clear-cache")
-async def clear_box_cache(_: str = Depends(verify_access)):
+async def clear_box_cache(_: str = Depends(verify_system_admin_access)):
     """Очистити кеш заставки LittleFS та скинути налаштування на шкатулці."""
     cmd = CommandPayload(sys_cmd="clear_cache")
     state_service.enqueue_command(cmd)
@@ -1288,7 +1358,7 @@ async def clear_box_cache(_: str = Depends(verify_access)):
 
 
 @router.post("/api/v5/system/start-ap")
-async def start_box_ap(_: str = Depends(verify_access)):
+async def start_box_ap(_: str = Depends(verify_system_admin_access)):
     """Примусово запустити точку доступу SoftAP на шкатулці для налаштування Wi-Fi."""
     cmd = CommandPayload(sys_cmd="start_ap")
     state_service.enqueue_command(cmd)
@@ -1298,10 +1368,10 @@ async def start_box_ap(_: str = Depends(verify_access)):
 
 @router.post("/api/v5/system/command")
 @router.post("/api/v5/system/action")
-async def send_system_command(payload: Dict[str, str], _: str = Depends(verify_access)):
-    """Універсальний виклик системної команди: 'reboot', 'clear_cache', 'start_ap'."""
+async def send_system_command(payload: Dict[str, str], _: str = Depends(verify_system_admin_access)):
+    """Універсальний виклик системної команди: 'reboot', 'rollback', 'clear_cache', 'start_ap', 'factory_reset'."""
     action = payload.get("action", "")
-    if action not in ["reboot", "clear_cache", "start_ap"]:
+    if action not in ("reboot", "rollback", "clear_cache", "start_ap", "factory_reset"):
         raise HTTPException(status_code=400, detail="Невідома дія системної команди")
     cmd = CommandPayload(sys_cmd=action)
     state_service.enqueue_command(cmd)
@@ -1362,7 +1432,6 @@ async def stream_tts_audio(text: str = Query(..., min_length=1, max_length=500),
 
     return StreamingResponse(_audio_generator(), media_type="audio/mpeg", headers={
         "Cache-Control": "no-cache",
-        "Transfer-Encoding": "chunked",
     })
 
 

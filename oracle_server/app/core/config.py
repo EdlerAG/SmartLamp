@@ -39,13 +39,17 @@ def _resolve_ram_cache_dir(fallback_storage: str) -> str:
 @dataclass(frozen=True, slots=True)
 class Settings:
     PROJECT_NAME: str = "SmartLamp Sovereign Cloud"
-    VERSION: str = "7.7.0"
+    VERSION: str = "8.0.0"
 
     # Безпека та мережа
     APP_ENV: str = os.getenv("APP_ENV", "development").lower()
     API_KEY: str = os.getenv("MAGICBOX_KEY", "smartlamp-secret-key")
+    DB_ENCRYPTION_KEY: str = os.getenv("DB_ENCRYPTION_KEY", "")
     DASHBOARD_PASSWORD: str = os.getenv("DASHBOARD_PASSWORD", os.getenv("MAGICBOX_KEY", "0511"))
+    OWNER_PASSWORD: str = os.getenv("OWNER_PASSWORD", "")
+    VAPID_SUBJECT: str = os.getenv("VAPID_SUBJECT", "mailto:support@smartlamp.app")
     PUBLIC_SERVER_URL: str = os.getenv("PUBLIC_SERVER_URL", "http://127.0.0.1:8000").rstrip("/")
+    OTA_BASE_URL: str = os.getenv("OTA_BASE_URL", "").rstrip("/")
 
     # Telegram
     TG_BOT_TOKEN: str = os.getenv("TG_BOT_TOKEN", "")
@@ -70,7 +74,7 @@ class Settings:
     GOOGLE_REDIRECT_URI: str = os.getenv("GOOGLE_REDIRECT_URI", "")
 
     # Голосовий синтез та клонування власного голосу (v4.5)
-    TTS_PROVIDER: str = os.getenv("TTS_PROVIDER", "edge") # "edge", "elevenlabs", "fish_audio"
+    TTS_PROVIDER: str = "edge" if os.getenv("TTS_PROVIDER", "edge").lower() in ("edge", "edge-tts") else os.getenv("TTS_PROVIDER", "edge").lower()
     VOICE_CLONE_API_KEY: str = os.getenv("VOICE_CLONE_API_KEY", "")
     VOICE_CLONE_ID: str = os.getenv("VOICE_CLONE_ID", "")
     TTS_EDGE_VOICE: str = os.getenv("TTS_EDGE_VOICE", "uk-UA-OstapNeural") # "uk-UA-OstapNeural" (чоловічий), "uk-UA-PolinaNeural" (жіночий)
@@ -97,8 +101,8 @@ class Settings:
     SPOTIFY_VINYL_PATH: str = os.path.join(RAM_MEDIA_DIR, "spotify_vinyl.rgb565")
     INFOGRAPHIC_PATH: str = os.path.join(RAM_MEDIA_DIR, "infographic.png")
 
-    # Ліміти для 1GB RAM VPS
-    MAX_FW_SIZE: int = 4 * 1024 * 1024
+    # Ліміти для 1GB RAM VPS (default_16MB.csv OTA слот = рівно 3 МБ)
+    MAX_FW_SIZE: int = 3 * 1024 * 1024
     MAX_STORAGE_BYTES: int = int(os.getenv("MAX_STORAGE_MB", "150")) * 1024 * 1024
     GIF_MAX_FRAMES: int = int(os.getenv("GIF_MAX_FRAMES", "36"))
     GIF_DEFAULT_FPS: int = int(os.getenv("GIF_DEFAULT_FPS", "15"))
@@ -118,8 +122,10 @@ for _folder in (
 
 def validate_security_keys() -> None:
     """Zero-Default Invariant: перевірка безпеки ключів доступу."""
-    is_default_key = settings.API_KEY == "smartlamp-secret-key"
-    is_default_pass = settings.DASHBOARD_PASSWORD == "0511"
+    weak_keys = {"smartlamp-secret-key", "change-me-secret-key", ""}
+    weak_passes = {"0511", "change-me-password", "smartlamp-secret-key", ""}
+    is_default_key = settings.API_KEY in weak_keys
+    is_default_pass = settings.DASHBOARD_PASSWORD in weak_passes
 
     if settings.APP_ENV == "production" and (is_default_key or is_default_pass):
         raise RuntimeError(

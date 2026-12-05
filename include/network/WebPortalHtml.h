@@ -339,6 +339,10 @@ button.btn-ota {
     </form>
   </div>
 
+  <details id="advancedTools" open>
+    <summary style="cursor:pointer;color:var(--text-secondary);font-size:12px;font-weight:600;padding:8px 4px;list-style:none">⚙️ Розширене локальне керування та сервіс</summary>
+    <div style="display:flex;flex-direction:column;gap:12px;margin-top:8px">
+
   <div class="card">
     <h2>✨ Клімат та Освітлення</h2>
     <div class="stat-grid">
@@ -348,8 +352,7 @@ button.btn-ota {
       <div class="stat"><b id="b_stat">-- %</b><span id="m_stat">Яскравість</span></div>
     </div>
     <div class="mode-grid" id="modeGrid"></div>
-    <div class="brt-row">
-      <button class="b-btn" id="ba" onclick="setBrt('auto')">АВТО</button>
+    <div class="brt-row" style="grid-template-columns:repeat(4,1fr)">
       <button class="b-btn" id="b0" onclick="setBrt('0')">15%</button>
       <button class="b-btn" id="b1" onclick="setBrt('1')">35%</button>
       <button class="b-btn" id="b2" onclick="setBrt('2')">65%</button>
@@ -397,13 +400,20 @@ button.btn-ota {
   </div>
 
   <div class="card">
-    <h2>🚀 Standalone OTA Оновлення</h2>
+    <h2>🚀 Standalone OTA & Порятунок</h2>
     <form onsubmit="uploadOta(event)">
       <input type="file" id="otaFile" accept=".bin" required>
-      <button type="submit" class="btn-ota">Оновити firmware.bin</button>
+      <button type="submit" class="btn-ota">Оновити firmware.bin (ESP32-S3)</button>
     </form>
     <div class="prog-wrap" id="progWrap"><div class="prog-bar" id="progBar">0%</div></div>
+    <div class="stat-grid" style="margin-top:10px;margin-bottom:0">
+      <button type="button" class="btn-sec" onclick="doRollback()">↩️ Відкат прошивки</button>
+      <button type="button" class="btn-sec" style="border-color:#ef4444;color:#ef4444" onclick="doFactoryReset()">🧹 Скидання NVS</button>
+    </div>
   </div>
+
+    </div>
+  </details>
 
 </div>
 
@@ -413,7 +423,7 @@ button.btn-ota {
 const MODES=[
   "☀️ Теплий затишок","🕯 Жива свічка","🍯 Бурштинова свічка","🔥 Камін",
   "🌅 Захід сонця","🌸 Сакура Неон","🌌 Північне сяйво","🌊 Океан",
-  "⚡ Кібер-комета","🌈 Веселка","🌑 Вимкнено"
+  "⚡ Кібер-комета","🌈 Веселка","🌑 Вимкнено","🎵 Spotify Ambi"
 ];
 const mg=document.getElementById('modeGrid');
 MODES.forEach((name,idx)=>{
@@ -426,6 +436,8 @@ MODES.forEach((name,idx)=>{
 if(location.hostname==='192.168.4.1'||location.hostname.indexOf('magicbox')===-1){
   document.getElementById('wifiCard').classList.add('first');
   document.getElementById('passBox').classList.add('show');
+  const adv=document.getElementById('advancedTools');
+  if(adv && location.hostname==='192.168.4.1') adv.removeAttribute('open');
 }
 function showToast(txt){
   const t=document.getElementById('toast');
@@ -450,9 +462,9 @@ function updateStats(){
       const el=document.getElementById('m'+i);
       if(el) el.className=(d.m===i)?'m-btn active':'m-btn';
     }
-    document.getElementById('ba').className=d.auto_b?'b-btn active':'b-btn';
     for(let i=0;i<4;i++){
-      document.getElementById('b'+i).className=(!d.auto_b && d.b_idx===i)?'b-btn active':'b-btn';
+      const bEl=document.getElementById('b'+i);
+      if(bEl) bEl.className=(d.b_idx===i)?'b-btn active':'b-btn';
     }
   }).catch(()=>{});
 }
@@ -511,8 +523,14 @@ function saveWifi(e){
   e.preventDefault();
   document.getElementById('saveBtn').innerText='⚡ Підключення...';
   fetch('/save',{method:'POST',body:new FormData(e.target)}).then(r=>r.text()).then(msg=>{
-    document.body.innerHTML=`<div class="wrap"><div class="card"><h2>✅ ${msg}</h2><p style="color:var(--text-secondary)">Підключення до роутера...</p></div></div>`;
-  });
+    document.body.textContent='';
+    const wrap=document.createElement('div');wrap.className='wrap';
+    const card=document.createElement('div');card.className='card';
+    const h2=document.createElement('h2');h2.textContent='✅ '+msg;
+    const p=document.createElement('p');p.style.color='var(--text-secondary)';
+    p.textContent='Поверніться до домашнього Wi-Fi та погляньте на екран шкатулки ✨';
+    card.appendChild(h2);card.appendChild(p);wrap.appendChild(card);document.body.appendChild(wrap);
+  }).catch(()=>{document.getElementById('saveBtn').innerText='Підключитися';showToast('Помилка підключення');});
 }
 function uploadOta(e){
   e.preventDefault();
@@ -528,10 +546,33 @@ function uploadOta(e){
       b.style.width=p+'%';b.innerText=p+'%';
     }
   };
-  xhr.onload=()=>{document.body.innerHTML='<div class="wrap"><div class="card"><h2>🎉 Прошивку оновлено!</h2><p style="color:var(--text-secondary)">Перезавантаження пристрою...</p></div></div>';};
+  xhr.onload=()=>{
+    if(xhr.status===200){
+      document.body.textContent='';
+      const w=document.createElement('div');w.className='wrap';
+      const c=document.createElement('div');c.className='card';
+      const h=document.createElement('h2');h.textContent='🎉 Прошивку оновлено!';
+      const p=document.createElement('p');p.style.color='var(--text-secondary)';p.textContent='Перезавантаження пристрою...';
+      c.appendChild(h);c.appendChild(p);w.appendChild(c);document.body.appendChild(w);
+    } else {
+      showToast('❌ Помилка OTA: '+(xhr.responseText||xhr.status));
+    }
+  };
+  xhr.onerror=()=>{showToast('❌ Обрив зв\'язку під час завантаження OTA');};
   xhr.open('POST','/update',true);xhr.send(fd);
 }
-scanWifi(false);updateStats();setInterval(updateStats,2500);
+function doRollback(){
+  if(!confirm('Відкотити шкатулку на попередню робочу прошивку?'))return;
+  fetch('/api/rollback',{method:'POST'}).then(r=>r.json()).then(d=>{
+    showToast(d.ok?'↩️ Відкат запущено, перезавантаження...':'❌ '+(d.err||'Немає попередньої прошивки'));
+  }).catch(()=>showToast('Помилка запиту відкату'));
+}
+function doFactoryReset(){
+  if(!confirm('Скинути Wi-Fi та всі налаштування NVS до заводських?'))return;
+  fetch('/api/factory-reset',{method:'POST'}).then(()=>showToast('🧹 Скидання NVS, перезавантаження...')).catch(()=>showToast('Помилка'));
+}
+scanWifi(false);updateStats();
+setInterval(()=>{if(!document.hidden)updateStats();},2500);
 </script>
 </body>
 </html>

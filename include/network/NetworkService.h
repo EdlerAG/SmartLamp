@@ -71,9 +71,7 @@ private:
         WiFi.setSleep(false);
         modem_sleep_now = false;
 
-        if (!scanner.hasCachedResults()) {
-            scanner.performFastPreScan();
-        }
+        scanner.performFastPreScan();
 
         WiFi.mode(WIFI_AP_STA);
         WiFi.setSleep(false);
@@ -91,7 +89,15 @@ private:
         state.ap_clients     = 0;
         state.wifi_sleeping  = false;
         state.setNetworkInfo(Config::AP_SSID, WiFi.softAPIP().toString().c_str());
-        state.sys_ui_state = SystemUiState::SYS_ONBOARDING_WIZARD;
+        if (!state.onboarded) {
+            state.sys_ui_state = SystemUiState::SYS_ONBOARDING_WIZARD;
+            if (state.onboarding_step == OnboardingStep::WIZ_STEP_WELCOME_SOUND && BootSafetyGuard::isForceApRecovery()) {
+                state.onboarding_step = OnboardingStep::WIZ_STEP_WIFI_AP;
+            }
+        } else {
+            // Для вже налаштованої шкатулки одразу показуємо QR-екран MagicBox-AP / 192.168.4.1 (без кроку SOUND?)
+            state.sys_ui_state = SystemUiState::SYS_NETWORK_DIAG;
+        }
         state.registerActivity();
         net_mode = NetMode::AP_PORTAL;
     }
@@ -120,7 +126,11 @@ private:
             state.cmd_send_power_restore = true;
         }
 
-        // Зберігаємо поточний screen_mode при перепідключенні Wi-Fi
+        // Якщо користувач щойно переналаштував Wi-Fi з діагностичного AP на налаштованій платі — повертаємо в нормальний режим
+        if (state.onboarded && state.sys_ui_state == SystemUiState::SYS_NETWORK_DIAG) {
+            state.sys_ui_state = SystemUiState::SYS_NORMAL;
+            state.ui_force_dirty = true;
+        }
         state.registerActivity();
         drop_start_ms = 0;
         net_mode = NetMode::CONNECTED;
@@ -176,12 +186,13 @@ public:
     const char* getName() const override { return "Network"; }
 
     void init() override {
-        storage.loadUserSettings(state);
+        // loadUserSettings(state) викликається один раз на Core 1 у main.cpp до старту задач
         storage.loadWifiCredentials(saved_ssid, saved_pass);
+        state.has_saved_wifi = (saved_ssid.length() > 0);
         configTzTime(Config::TZ_INFO, Config::NTP_SERVER);
 
         if (BootSafetyGuard::isForceApRecovery()) {
-            Serial.println("[Network] 🛠️ Hardware Emergency AP requested by BootSafetyGuard!");
+            Serial.println("[Network] Hardware Emergency AP requested by BootSafetyGuard");
             enterApPortalMode();
         } else if (saved_ssid.length() > 0) {
             startStaConnection();
@@ -194,9 +205,28 @@ public:
         // storage.checkDelayedSave(state) викликається виключно в main.cpp на Core 1
         updateInternalRtcClock();
 
-        if (state.cmd_start_ap) {
-            state.cmd_start_ap = false;
+        if (state.cmd_start_ap.exchange(false)) {
             enterApPortalMode();
+        }
+
+        // Плавне підключення до нового домашнього Wi-Fi без жорсткого ESP.restart()
+        if (state.cmd_connect_wifi.exchange(false)) {
+            uint32_t flush_start = millis();
+            while (millis() - flush_start < 350) {
+                portal.handle();
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
+            dnsServer.stop();
+            WiFi.softAPdisconnect(true);
+            storage.loadWifiCredentials(saved_ssid, saved_pass);
+            state.has_saved_wifi = (saved_ssid.length() > 0);
+            if (saved_ssid.length() > 0) {
+                if (state.sys_ui_state == SystemUiState::SYS_ONBOARDING_WIZARD) {
+                    state.onboarding_step = OnboardingStep::WIZ_STEP_CONNECTING;
+                    state.ui_force_dirty = true;
+                }
+                startStaConnection();
+            }
         }
 
         if (net_mode != NetMode::BLACKOUT_ECO && net_mode != NetMode::BLACKOUT_PROBE) {
@@ -211,18 +241,34 @@ public:
                     state.ap_clients = clients;
                     state.triggerLedNotification(NOTIFY_CYAN_WAVE, false);
                 }
-                if (clients > 0) state_timer_ms = millis();
-                else if (millis() - state_timer_ms >= Config::AP_PORTAL_TIMEOUT_MS) enterBlackoutEcoMode();
-                break;
-            }
-            case NetMode::CONNECTING:
-                if (WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress(0, 0, 0, 0) && WiFi.gatewayIP() != IPAddress(0, 0, 0, 0)) {
-                    onWifiConnected();
-                } else if (millis() - state_timer_ms >= Config::WIFI_BOOT_TIMEOUT_MS) {
-                    state.had_blackout_drop = true;
+                // Не вимикаємо AP за таймаутом у майстрі першого запуску, Failsafe або Force-AP Recovery
+                bool in_wizard = (state.sys_ui_state == SystemUiState::SYS_ONBOARDING_WIZARD);
+                bool in_rescue = BootSafetyGuard::isFailsafeMode() || BootSafetyGuard::isForceApRecovery();
+                if (clients > 0 || in_wizard || in_rescue) {
+                    state_timer_ms = millis();
+                } else if (millis() - state_timer_ms >= Config::AP_PORTAL_TIMEOUT_MS) {
                     enterBlackoutEcoMode();
                 }
                 break;
+            }
+            case NetMode::CONNECTING: {
+                bool in_wizard = (state.sys_ui_state == SystemUiState::SYS_ONBOARDING_WIZARD);
+                uint32_t timeout_ms = in_wizard ? 20000UL : Config::WIFI_BOOT_TIMEOUT_MS;
+                if (WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress(0, 0, 0, 0) && WiFi.gatewayIP() != IPAddress(0, 0, 0, 0)) {
+                    onWifiConnected();
+                } else if (millis() - state_timer_ms >= timeout_ms) {
+                    if (in_wizard) {
+                        // Невірний пароль або недоступна мережа під час першого запуску -> повертаємося до AP!
+                        state.onboarding_step = OnboardingStep::WIZ_STEP_WIFI_AP;
+                        state.showHudToast("Wi-Fi помилка", "Перевірте пароль", 2800);
+                        enterApPortalMode();
+                    } else {
+                        state.had_blackout_drop = true;
+                        enterBlackoutEcoMode();
+                    }
+                }
+                break;
+            }
             case NetMode::CONNECTED:
                 if (WiFi.status() == WL_CONNECTED) {
                     scanner.checkAsyncScan();

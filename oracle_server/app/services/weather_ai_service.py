@@ -43,7 +43,7 @@ class WeatherAiService:
                 f"https://api.open-meteo.com/v1/forecast"
                 f"?latitude={settings.WEATHER_LAT}&longitude={settings.WEATHER_LON}"
                 f"&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m"
-                f"&hourly=temperature_2m,precipitation_probability&forecast_days=1"
+                f"&hourly=temperature_2m,precipitation_probability&forecast_days=2&timezone=Europe%2FKyiv"
             )
             try:
                 resp = await http_pool.get().get(url, timeout=5.0)
@@ -51,7 +51,11 @@ class WeatherAiService:
                     raw = resp.json()
                     cur = raw.get("current", {})
                     hourly = raw.get("hourly", {})
-                    probs = (hourly.get("precipitation_probability") or [0])[:6]
+                    all_probs = hourly.get("precipitation_probability") or [0]
+                    from datetime import datetime
+                    from app.services.google_calendar_service import KYIV_TZ
+                    cur_hour = datetime.now(KYIV_TZ).hour
+                    probs = all_probs[cur_hour : cur_hour + 6] or all_probs[:6]
                     w_code = cur.get("weather_code", 0)
                     self._weather_cache = {
                         "outdoor_temp": cur.get("temperature_2m", 15.0),
@@ -120,7 +124,8 @@ class WeatherAiService:
         }
         headers = {"x-goog-api-key": settings.GEMINI_API_KEY, "Content-Type": "application/json"}
 
-        for model_name in (settings.GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.0-flash"):
+        model_candidates = list(dict.fromkeys([settings.GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.0-flash"]))
+        for model_name in model_candidates:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
             try:
                 resp = await http_pool.get().post(url, json=payload, headers=headers, timeout=7.5)

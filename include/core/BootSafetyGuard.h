@@ -1,25 +1,23 @@
 #pragma once
 #include <Arduino.h>
 #include <Preferences.h>
-#include <Update.h>
 #include <esp_ota_ops.h>
+#include <esp_system.h>
 #include <esp_task_wdt.h>
 #include "Config.h"
 #include "cloud/StandaloneOta.h"
 
 /**
- * ============================================================================
- * BootSafetyGuard — Автономний захист від очорніння (Anti-Brick System v5.0)
- * 
- * 1. Відслідковує поспіль краші через NVS-лічильник (Boot Streak).
- * 2. Апаратне тестування прошивки (Probation Window 75с): після OTA-оновлення
- *    нова прошивка зобов'язана встановити зв'язок із сервером Oracle Cloud.
- *    Якщо зв'язку немає протягом 75 секунд — автоматичний апаратний відкат!
- * 3. Crash loop detection (streak >= 3): апаратний відкат на попередню прошивку.
- * 4. Hardware Button Rescue: утримання сенсорної клавіші при подачі живлення
- *    примусово піднімає Emergency AP Hotspot (192.168.4.1) без використання ПК.
- * 5. Failsafe Rescue Mode: якщо відкат неможливий, запуск ізольованого Web/OTA.
- * ============================================================================
+ * BootSafetyGuard (Zero-Brick 2027 Edition):
+ * 1. Працює у парі з extern "C" bool verifyRollbackLater() { return true; } у main.cpp,
+ *    щоб Arduino-ESP32 initArduino() НЕ підтверджував нову OTA-прошивку до завершення перевірки!
+ * 2. Двоетапна OTA-пробація (ESP_OTA_IMG_PENDING_VERIFY):
+ *    - Хмарний OTA (коли є збережений Wi-Fi): вимагає реального oracle_online (після >= 10 с аптайму).
+ *      Якщо за 150 с немає зв'язку із хмарою (або Wi-Fi онлайн 60 с без хмари) -> АВТО-ВІДКАТ!
+ *    - Локальний OTA (/update через AP) або відсутній Wi-Fi: підтвердження після 25 с стабільності.
+ * 3. Рахує streak у NVS ВИКЛЮЧНО для реальних крашів (PANIC / WDT).
+ * 4. У Failsafe Rescue Mode (streak >= 3 без відкату) НІКОЛИ не підтверджує биту прошивку.
+ * 5. Промотує pending_ota_sha -> ota_sha в NVS виключно після підтвердження стабільності.
  */
 class BootSafetyGuard {
 private:
@@ -38,6 +36,11 @@ private:
         return s_ms;
     }
 
+    static uint32_t& getWifiConnectedAtMs() {
+        static uint32_t s_wifi_ms = 0;
+        return s_wifi_ms;
+    }
+
     static bool& getFailsafe() {
         static bool s_failsafe = false;
         return s_failsafe;
@@ -53,13 +56,90 @@ private:
         return s_probation;
     }
 
+    static bool& wasLocalOta() {
+        static bool s_local = false;
+        return s_local;
+    }
+
+    static bool isCrashResetReason(esp_reset_reason_t rst) {
+        return rst == ESP_RST_PANIC ||
+               rst == ESP_RST_INT_WDT ||
+               rst == ESP_RST_TASK_WDT ||
+               rst == ESP_RST_WDT;
+    }
+
+    static void triggerVerifiedRollback(const char* reason) {
+        Serial.printf("[BootSafetyGuard] CRITICAL ROLLBACK: %s\n", reason);
+        Preferences p;
+        if (p.begin("boot_safety", false)) {
+            String bad_sha = p.getString("pending_sha", "");
+            if (bad_sha.length() >= 16) {
+                p.putString("failed_sha", bad_sha);
+            }
+            p.putUInt("streak", 0);
+            p.putBool("local_ota", false);
+            p.remove("pending_sha");
+            p.end();
+        }
+        delay(150);
+        if (esp_ota_check_rollback_is_possible()) {
+            esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot();
+            Serial.printf("[BootSafetyGuard] esp_ota_mark_app_invalid_rollback_and_reboot err=0x%X\n", err);
+        }
+        getFailsafe() = true;
+    }
+
 public:
+    static bool isFailedOtaSha(const char* sha) {
+        if (!sha || strlen(sha) < 16) return false;
+        String failed = "";
+        Preferences p;
+        if (p.begin("boot_safety", true)) {
+            failed = p.getString("failed_sha", "");
+            p.end();
+        }
+        if (failed.length() < 16) return false;
+        String cand(sha);
+        cand.toLowerCase();
+        failed.toLowerCase();
+        return cand.startsWith(failed) || failed.startsWith(cand);
+    }
+    static void markLocalOtaPending() {
+        Preferences p;
+        if (p.begin("boot_safety", false)) {
+            p.putBool("local_ota", true);
+            p.end();
+        }
+    }
+
+    static void setPendingOtaSha(const char* sha) {
+        if (!sha || sha[0] == '\0') return;
+        Preferences p;
+        if (p.begin("boot_safety", false)) {
+            p.putString("pending_sha", sha);
+            p.putBool("local_ota", false);
+            p.end();
+        }
+    }
+
+    static void getRunningElfSha256Hex(char* out, size_t max_len) {
+        if (!out || max_len < 17) return;
+        out[0] = '\0';
+        const esp_app_desc_t* desc = esp_ota_get_app_description();
+        if (!desc) return;
+        size_t bytes = (max_len - 1) / 2;
+        if (bytes > sizeof(desc->app_elf_sha256)) bytes = sizeof(desc->app_elf_sha256);
+        for (size_t i = 0; i < bytes; ++i) {
+            snprintf(out + i * 2, 3, "%02x", desc->app_elf_sha256[i]);
+        }
+        out[bytes * 2] = '\0';
+    }
+
     static void onEarlyBoot() {
         getBootMs() = millis();
+        esp_reset_reason_t rst = esp_reset_reason();
 
-        // 1. Апаратна перевірка затискання кнопки при старті (Zero-Wire Recovery)
-        // Використовуємо внутрішній PULLDOWN та багаторазове семплування протягом 1500 мс,
-        // щоб повністю виключити хибні спрацьовування через перехідні процеси живлення.
+        // 1. Апаратна перевірка затискання лівої кнопки при подачі живлення (1.5 с -> Emergency AP)
         pinMode(Config::PIN_TOUCH_LEFT, INPUT_PULLDOWN);
         if (digitalRead(Config::PIN_TOUCH_LEFT) == HIGH) {
             bool sustained = true;
@@ -73,51 +153,49 @@ public:
             }
             if (sustained) {
                 getForceAp() = true;
-                Serial.println("[BootSafetyGuard] 🛠️ Hardware LEFT touch held for 1.5s at boot -> Force Emergency AP mode!");
+                Serial.println("[BootSafetyGuard] Hardware LEFT touch held 1.5s -> Force Emergency AP");
             }
         }
 
-        // 2. Перевірка статусу випробувального терміну OTA (ESP_OTA_IMG_PENDING_VERIFY)
+        // 2. Перевірка випробувального статусу OTA (ESP_OTA_IMG_PENDING_VERIFY)
         const esp_partition_t* running = esp_ota_get_running_partition();
         if (running) {
             esp_ota_img_states_t ota_state = ESP_OTA_IMG_UNDEFINED;
             if (esp_ota_get_state_partition(running, &ota_state) == ESP_OK) {
                 if (ota_state == ESP_OTA_IMG_NEW || ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
                     isUnderProbation() = true;
-                    Serial.printf("[BootSafetyGuard] ⏳ OTA PROBATION ACTIVE: Running on %s (0x%08X). Awaiting cloud verification (max 75s)...\n",
+                    Serial.printf("[BootSafetyGuard] OTA probation active on %s (0x%08X)\n",
                                   running->label, running->address);
                 }
             }
         }
 
-        // 3. Лічильник краш-серій в NVS
+        // 3. Лічильник аварійних крашів у NVS + прапорець локального OTA
         Preferences prefs;
         if (prefs.begin("boot_safety", false)) {
-            getStreak() = prefs.getUInt("streak", 0) + 1;
-            prefs.putUInt("streak", getStreak());
+            wasLocalOta() = prefs.getBool("local_ota", false);
+            uint32_t prev_streak = prefs.getUInt("streak", 0);
+            if (isCrashResetReason(rst)) {
+                getStreak() = prev_streak + 1;
+                prefs.putUInt("streak", getStreak());
+            } else {
+                getStreak() = 0;
+                if (prev_streak != 0) {
+                    prefs.putUInt("streak", 0);
+                }
+            }
             prefs.end();
         }
 
-        Serial.printf("[BootSafetyGuard] 🛡️ Boot sequence started. Streak count: %u\n", getStreak());
+        Serial.printf("[BootSafetyGuard] Boot started (rst=%d, crash_streak=%u, probation=%d, local_ota=%d)\n",
+                      (int)rst, getStreak(), isUnderProbation() ? 1 : 0, wasLocalOta() ? 1 : 0);
 
-        // 4. Захист від зациклення перезавантажень (streak >= 3)
+        // 4. Захист від реального crash-loop (3 аварії PANIC/WDT поспіль)
         if (getStreak() >= 3) {
-            Serial.println("[BootSafetyGuard] ⚠️⚠️⚠️ CRITICAL: Crash loop detected (streak >= 3)!");
-
-            if (Update.canRollBack()) {
-                Serial.println("[BootSafetyGuard] 🔄 Executing autonomous hardware rollback to previous known-good firmware...");
-                if (prefs.begin("boot_safety", false)) {
-                    prefs.putUInt("streak", 0);
-                    prefs.end();
-                }
-                delay(150);
-                esp_err_t rb_err = esp_ota_mark_app_invalid_rollback_and_reboot();
-                if (rb_err != ESP_OK) {
-                    StandaloneOta::rollback();
-                    ESP.restart();
-                }
+            if (esp_ota_check_rollback_is_possible()) {
+                triggerVerifiedRollback("Crash loop detected (streak >= 3)");
             } else {
-                Serial.println("[BootSafetyGuard] ⚠️ Rollback partition unavailable. Entering FAILSAFE RESCUE MODE.");
+                Serial.println("[BootSafetyGuard] Rollback unavailable -> FAILSAFE RESCUE MODE");
                 getFailsafe() = true;
             }
         }
@@ -131,56 +209,85 @@ public:
         return getForceAp();
     }
 
-    static void tick(bool is_cloud_online) {
-        if (isConfirmed()) return;
+    static bool isProbationActive() {
+        return isUnderProbation() && !isConfirmed();
+    }
 
-        uint32_t uptime = millis() - getBootMs();
+    static void tick(bool is_cloud_online, bool is_wifi_connected = false, bool has_saved_wifi = false) {
+        if (isConfirmed() || getFailsafe() || getForceAp()) return;
 
-        // 🌟 СЦЕНАРІЙ А: Прошивка під випробувальним терміном після OTA
+        uint32_t now = millis();
+        uint32_t uptime = now - getBootMs();
+
+        if (is_wifi_connected) {
+            if (getWifiConnectedAtMs() == 0) getWifiConnectedAtMs() = now;
+        } else {
+            getWifiConnectedAtMs() = 0;
+        }
+
         if (isUnderProbation()) {
-            if (is_cloud_online) {
-                // Хмара відповіла! Прошивка 100% робоча
-                Serial.println("[BootSafetyGuard] 🏆 OTA PROBATION PASSED: Cloud handshake confirmed!");
+            // Хмарний OTA при налаштованому Wi-Fi: підтверджуємо ЛИШЕ після реального виходу в хмару + 10 с стабільності!
+            if (has_saved_wifi && !wasLocalOta() && !getForceAp()) {
+                if (is_cloud_online && uptime >= 10000UL) {
+                    Serial.printf("[BootSafetyGuard] Cloud OTA verified ONLINE (uptime=%ums)\n", uptime);
+                    markBootSuccessful();
+                    return;
+                }
+                bool wifi_ok_cloud_dead = (getWifiConnectedAtMs() > 0) && ((now - getWifiConnectedAtMs()) >= 60000UL);
+                if (wifi_ok_cloud_dead || uptime >= 150000UL) {
+                    if (esp_ota_check_rollback_is_possible()) {
+                        triggerVerifiedRollback(wifi_ok_cloud_dead
+                            ? "Cloud unreachable for 60s on active Wi-Fi during OTA probation"
+                            : "OTA probation timeout (150s) without cloud sync");
+                    } else {
+                        // Немає куди відкочуватись — не зациклюємо, лишаємось працювати
+                        markBootSuccessful();
+                    }
+                }
+                return;
+            }
+
+            // Локальний OTA (/update) або перше налаштування без Wi-Fi
+            if (is_cloud_online || uptime >= 25000UL) {
+                Serial.printf("[BootSafetyGuard] Local/Offline OTA probation passed (uptime=%ums)\n", uptime);
                 markBootSuccessful();
-            } else if (uptime > 75000) {
-                // За 75 секунд нова прошивка так і не змогла зв'язатися з хмарою
-                Serial.println("[BootSafetyGuard] ❌ OTA PROBATION FAILED: No cloud connection within 75s!");
-                Serial.println("[BootSafetyGuard] 🔄 Auto-reverting to previous working firmware...");
-                Preferences prefs;
-                if (prefs.begin("boot_safety", false)) {
-                    prefs.putUInt("streak", 0);
-                    prefs.end();
-                }
-                delay(200);
-                esp_err_t rb_err = esp_ota_mark_app_invalid_rollback_and_reboot();
-                if (rb_err != ESP_OK) {
-                    StandaloneOta::rollback();
-                    ESP.restart();
-                }
             }
             return;
         }
 
-        // 🌟 СЦЕНАРІЙ Б: Стандартне завантаження вже підтвердженої прошивки
-        // Знімаємо лічильник крашів після 25 секунд стабільної роботи або зв'язку з хмарою
-        if (is_cloud_online || uptime > 25000) {
+        // Звичайне завантаження (не пробація)
+        if (is_cloud_online || uptime >= 20000UL) {
             markBootSuccessful();
         }
     }
 
     static void markBootSuccessful() {
-        if (isConfirmed()) return;
+        if (isConfirmed() || getFailsafe()) return;
         isConfirmed() = true;
 
+        String promoted_sha = "";
         Preferences prefs;
         if (prefs.begin("boot_safety", false)) {
-            prefs.putUInt("streak", 0);
+            if (prefs.getUInt("streak", 0) != 0) prefs.putUInt("streak", 0);
+            if (prefs.getBool("local_ota", false)) prefs.putBool("local_ota", false);
+            promoted_sha = prefs.getString("pending_sha", "");
+            if (promoted_sha.length() > 0) {
+                prefs.remove("pending_sha");
+                prefs.remove("failed_sha");
+            }
             prefs.end();
         }
 
-        // Знімаємо захист відкату в завантажувачі ESP-IDF
+        if (promoted_sha.length() > 0) {
+            Preferences box;
+            if (box.begin("box_state", false)) {
+                box.putString("ota_sha", promoted_sha);
+                box.end();
+            }
+        }
+
         StandaloneOta::confirmBootValid();
-        Serial.printf("[BootSafetyGuard] ✅ Firmware confirmed 100%% stable (uptime=%ums). Rollback disarmed, streak cleared.\n",
+        Serial.printf("[BootSafetyGuard] Firmware confirmed stable (uptime=%ums)\n",
                       millis() - getBootMs());
     }
 
