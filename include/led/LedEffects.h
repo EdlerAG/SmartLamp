@@ -498,10 +498,9 @@ namespace LedEffects {
                     float beat_swell = fastPow4(sinf(beat_phase * 3.14159265f));
 
                     // 1. ЗОНА 1: Дно (Bottom Underglow) — стікання кольору з екрана на стіл + sin^4 біт-пульсація
-                    for (int i = 0; i < bot_cnt; i++) {
+                    if (bot_cnt > 0) for (int i = 0; i < bot_cnt; i++) {
                         int16_t rel = layout.reversed ? (layout.bottom_offset - i) : (i - layout.bottom_offset);
-                        while (rel < 0) rel += bot_cnt;
-                        rel %= bot_cnt;
+                        rel = ((rel % (int16_t)bot_cnt) + (int16_t)bot_cnt) % (int16_t)bot_cnt;
                         float frac = (float)rel / (float)bot_cnt;
                         float rad = frac * 6.2831853f;
                         float cos_front = cosf(rad); // +1.0 під екраном, -1.0 ззаду
@@ -563,10 +562,9 @@ namespace LedEffects {
         // 1. Voice Envelope під час мовлення TTS
         if (audio_playing) {
             float voice_breath = (sinf((float)step * 0.22f) + 1.0f) * 0.5f;
-            for (int i = 0; i < bot_cnt; i++) {
+            if (bot_cnt > 0) for (int i = 0; i < bot_cnt; i++) {
                 int16_t rel = layout.reversed ? (layout.bottom_offset - i) : (i - layout.bottom_offset);
-                while (rel < 0) rel += bot_cnt;
-                rel %= bot_cnt;
+                rel = ((rel % (int16_t)bot_cnt) + (int16_t)bot_cnt) % (int16_t)bot_cnt;
                 float cos_f = cosf((float)rel * (6.2831853f / (float)bot_cnt));
                 if (cos_f > 0.1f) {
                     float add_val = cos_f * voice_breath * 35.0f;
@@ -595,10 +593,9 @@ namespace LedEffects {
             float attack = (touch_ripple_elapsed_ms < 30) ? ((float)touch_ripple_elapsed_ms / 30.0f) : 1.0f;
             float fade = (1.0f - ((float)touch_ripple_elapsed_ms / 1100.0f)) * attack;
 
-            for (int i = 0; i < bot_cnt; i++) {
+            if (bot_cnt > 0) for (int i = 0; i < bot_cnt; i++) {
                 int16_t rel = layout.reversed ? (layout.bottom_offset - i) : (i - layout.bottom_offset);
-                while (rel < 0) rel += bot_cnt;
-                rel %= bot_cnt;
+                rel = ((rel % (int16_t)bot_cnt) + (int16_t)bot_cnt) % (int16_t)bot_cnt;
                 float rad = (float)rel * (6.2831853f / (float)bot_cnt);
                 float diff = fabsf(rad - btn_rad);
                 if (diff > 3.14159265f) diff = 6.2831853f - diff;
@@ -616,10 +613,9 @@ namespace LedEffects {
         // 3. Wi-Fi Combo прогрес-бар (Emergency AP Reset)
         if (wifi_combo_prog > 0.01f) {
             uint16_t fill_leds = (uint16_t)(wifi_combo_prog * (float)bot_cnt);
-            for (int i = 0; i < bot_cnt; i++) {
+            if (bot_cnt > 0) for (int i = 0; i < bot_cnt; i++) {
                 int16_t rel = layout.reversed ? (layout.bottom_offset - i) : (i - layout.bottom_offset);
-                while (rel < 0) rel += bot_cnt;
-                rel %= bot_cnt;
+                rel = ((rel % (int16_t)bot_cnt) + (int16_t)bot_cnt) % (int16_t)bot_cnt;
                 if (rel <= fill_leds) {
                     stageBuf.set(i, 0.0f, 210.0f, 255.0f, 0.0f);
                 } else if (rel == fill_leds + 1) {

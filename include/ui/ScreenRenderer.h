@@ -1414,8 +1414,18 @@ namespace ScreenRenderer {
                 canvas.drawRoundRect(16, 154, 208, 44, 10, scrim_border);
             }
 
-            // 3. Рядок 1 (Y = 168): Назва пісні (UkrainianFont16Bold, чистий білий #FFFFFF, плавний лінійний marquee)
-            const char* title_str = state.spotify.isSwitchingOptimistic(now) ? ">> Перемикання..." : (state.spotify.title[0] != '\0' ? state.spotify.title : "Spotify Ready");
+            // 3. Потокобезпечний знімок назви та виконавця (spinlock < 0.5 мкс)
+            char snap_title[sizeof(state.spotify.title)];
+            char snap_artist[sizeof(state.spotify.artist)];
+            portENTER_CRITICAL(&state.mux);
+            strncpy(snap_title, state.spotify.title, sizeof(snap_title) - 1);
+            snap_title[sizeof(snap_title) - 1] = '\0';
+            strncpy(snap_artist, state.spotify.artist, sizeof(snap_artist) - 1);
+            snap_artist[sizeof(snap_artist) - 1] = '\0';
+            portEXIT_CRITICAL(&state.mux);
+
+            // Рядок 1 (Y = 168): Назва пісні (UkrainianFont16Bold, чистий білий #FFFFFF, плавний лінійний marquee)
+            const char* title_str = state.spotify.isSwitchingOptimistic(now) ? ">> Перемикання..." : (snap_title[0] != '\0' ? snap_title : "Spotify Ready");
             drawSmoothMarquee(canvas, title_str, 120, 168, 196, TFT_WHITE, &UkrainianFont16Bold, now, 2200, 1500, 28.0f);
 
             // 4. Рядок 2 (Y = 188): Виключно виконавець
@@ -1424,7 +1434,7 @@ namespace ScreenRenderer {
             uint8_t pastel_b = (uint8_t)((cur_b * 55 + 255 * 45) / 100);
             uint16_t pastel_col = canvas.color565(pastel_r, pastel_g, pastel_b);
 
-            const char* artist_str = (state.spotify.artist[0] != '\0') ? state.spotify.artist : "Торкнись кришки — Play";
+            const char* artist_str = (snap_artist[0] != '\0') ? snap_artist : "Торкнись кришки — Play";
             drawSmoothMarquee(canvas, artist_str, 120, 188, 194, pastel_col, &UkrainianFont12Bold, now, 2200, 1500, 26.0f);
 
             // 5. Рядок 3 (Y = 208): Кристально чистий таймер MM:SS / MM:SS на стильному бейджі

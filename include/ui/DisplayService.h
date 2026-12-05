@@ -52,8 +52,48 @@ private:
         return advanced;
     }
 
+    // Потокобезпечний буфер для передачі готового вінілу з Core 0 -> Core 1 (лише Core 1 пише у vinylSprite!)
+    uint8_t*          vinyl_pending_buf = nullptr;
+    size_t            vinyl_pending_len = 0;
+    std::atomic<bool> vinyl_pending_ready{false};
+
+    void applyPendingVinylOnCore1() {
+        if (!vinyl_pending_ready.load(std::memory_order_acquire)) return;
+        const uint8_t* src = vinyl_pending_buf;
+        size_t len = vinyl_pending_len;
+        if (src && len >= Config::VINYL_BYTES_RGB565) {
+            uint8_t* dst = (uint8_t*)vinylSprite.getBuffer();
+            if (dst) {
+                memcpy(dst, src, Config::VINYL_BYTES_RGB565);
+            }
+            if (len >= Config::BUNDLE_BYTES_RGB565) {
+                memcpy(state.spotify_blur_buf, src + Config::VINYL_BYTES_RGB565, Config::BLUR_BYTES_RGB565);
+                updateBlurredBackground(state.spotify_blur_buf);
+            }
+            state.spotify.vinyl_ready = true;
+            state.spotify_vinyl_needed = false;
+            state.spotify_vinyl_loading = false;
+            state.ui_force_dirty = true;
+        }
+        vinyl_pending_ready.store(false, std::memory_order_release);
+    }
+
 public:
     DisplayService(AppState& st) : state(st) {}
+
+    bool stageVinylFromCore0(const uint8_t* src, size_t len) {
+        if (!src || len < Config::VINYL_BYTES_RGB565 || len > Config::BUNDLE_BYTES_RGB565) return false;
+        if (!vinyl_pending_buf) {
+            vinyl_pending_buf = (uint8_t*)ps_malloc(Config::BUNDLE_BYTES_RGB565);
+            if (!vinyl_pending_buf) return false;
+        }
+        if (vinyl_pending_ready.load(std::memory_order_acquire)) return false;
+        memcpy(vinyl_pending_buf, src, len);
+        vinyl_pending_len = len;
+        vinyl_pending_ready.store(true, std::memory_order_release);
+        state.ui_force_dirty = true;
+        return true;
+    }
 
     const char* getName() const override { return "Display"; }
 
@@ -109,10 +149,14 @@ public:
         lcd.setBrightness(state.current_lcd_brt);
         lcd.setPivot(120, 120);
 
-        // Головний 240x240 canvas у внутрішній SRAM забезпечує нативний 80 MHz SPI DMA (ESP32-S3 AHB GDMA v1)
-        canvas.setPsram(false);
+        // Головний 240x240 canvas у 80 MHz Octal OPI PSRAM (N16R8):
+        // вивільняє +112.5 КБ внутрішньої DRAM для mbedTLS (wss:// + https:// OTA/Spotify)!
+        canvas.setPsram(true);
         canvas.setColorDepth(16);
-        canvas.createSprite(240, 240);
+        if (!canvas.createSprite(240, 240)) {
+            canvas.setPsram(false);
+            canvas.createSprite(240, 240);
+        }
         canvas.setTextDatum(textdatum_t::middle_center);
         canvas.setPivot(120, 120);
 
@@ -273,8 +317,12 @@ public:
             target_fps = fps;
         } else if (state.screen_mode == SCREEN_SMART_HUB) {
             if (state.tg_unread) target_fps = 15;
-            else if (state.spotify.playing || state.spotify.isSwitchingOptimistic(now) || state.tonearm_moving || (now - state.last_user_activity_ms < 1500)) target_fps = 30;
-            else target_fps = 6;
+            else if (state.spotify.playing || state.spotify.isSwitchingOptimistic(now) || state.tonearm_moving || (now - state.last_user_activity_ms < 1500)) {
+                int16_t ang = (state.screen_angle % 360 + 360) % 360;
+                int16_t rem = ang % 90;
+                bool rotated = (rem > 10 && rem < 80);
+                target_fps = rotated ? 24 : 30;
+            } else target_fps = 6;
         }
 
         uint32_t frame_interval = 1000 / target_fps;
@@ -344,6 +392,9 @@ public:
 
     void update() override {
         uint32_t now = millis();
+
+        // Атомарний забір нової обкладинки Spotify з PSRAM staging виключно на Core 1 (0% tearing/race)
+        applyPendingVinylOnCore1();
 
         state.updatePomodoroLifecycle(now);
 

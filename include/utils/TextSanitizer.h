@@ -36,6 +36,7 @@ namespace TextSanitizer {
             // 2-байтові послідовності UTF-8
             if (c1 == 0xC2) {
                 uint8_t c2 = (uint8_t)src[s_idx + 1];
+                if (c2 == '\0') break;
                 if (c2 == 0xA0) { // non-breaking space
                     dst[d_idx++] = ' ';
                     s_idx += 2;
@@ -49,11 +50,14 @@ namespace TextSanitizer {
                     s_idx += 2;
                     continue;
                 }
+                s_idx += 2;
+                continue;
             }
 
             // Латиниця з діакритикою (Latin-1 Supplement & Extended: C3, C4, C5)
             if (c1 == 0xC3) {
                 uint8_t c2 = (uint8_t)src[s_idx + 1];
+                if (c2 == '\0') break;
                 char mapped = 0;
                 if ((c2 >= 0x80 && c2 <= 0x86)) mapped = 'A';
                 else if ((c2 >= 0xA0 && c2 <= 0xA6)) mapped = 'a';
@@ -75,79 +79,83 @@ namespace TextSanitizer {
 
                 if (mapped != 0) {
                     dst[d_idx++] = mapped;
-                    s_idx += 2;
-                    continue;
                 }
+                s_idx += 2;
+                continue;
             }
 
             // Кирилиця (D0 / D1): зберігаємо всі літери повністю, включно з українськими і, І, ї, Ї, є, Є, ґ, Ґ
             if (c1 == 0xD0 || c1 == 0xD1) {
                 uint8_t c2 = (uint8_t)src[s_idx + 1];
-                if (c2 != '\0') {
-                    if (d_idx + 2 < max_len) {
-                        dst[d_idx++] = (char)c1;
-                        dst[d_idx++] = (char)c2;
-                        s_idx += 2;
-                        continue;
-                    }
+                if (c2 == '\0') break;
+                if (d_idx + 2 < max_len) {
+                    dst[d_idx++] = (char)c1;
+                    dst[d_idx++] = (char)c2;
+                    s_idx += 2;
+                    continue;
                 }
+                break;
             }
 
-            // 3-байтові послідовності (E2)
-            if (c1 == 0xE2) {
+            // 3-байтові послідовності (E0..EF) із суворою перевіркою меж NUL
+            if ((c1 & 0xF0) == 0xE0) {
                 uint8_t c2 = (uint8_t)src[s_idx + 1];
+                if (c2 == '\0') break;
                 uint8_t c3 = (uint8_t)src[s_idx + 2];
-                if (c2 == 0x80) {
-                    // Типографські тире (–, —, ―: U+2013, U+2014, U+2015) -> '-'
-                    if (c3 >= 0x92 && c3 <= 0x95) {
+                if (c3 == '\0') break;
+                if (c1 == 0xE2) {
+                    if (c2 == 0x80) {
+                        // Типографські тире (–, —, ―: U+2013, U+2014, U+2015) -> '-'
+                        if (c3 >= 0x92 && c3 <= 0x95) {
+                            dst[d_idx++] = '-';
+                            s_idx += 3;
+                            continue;
+                        }
+                        // Типографський апостроф ’ (U+2019) або ‘ (U+2018) -> '\''
+                        if (c3 == 0x98 || c3 == 0x99) {
+                            dst[d_idx++] = '\'';
+                            s_idx += 3;
+                            continue;
+                        }
+                        // Лапки “ (U+201C), ” (U+201D), „ (U+201E) -> '"'
+                        if (c3 >= 0x9C && c3 <= 0x9E) {
+                            dst[d_idx++] = '"';
+                            s_idx += 3;
+                            continue;
+                        }
+                        // Bullet '•' (U+2022) -> '|'
+                        if (c3 == 0xA2) {
+                            dst[d_idx++] = '|';
+                            s_idx += 3;
+                            continue;
+                        }
+                        // Трикрапка '…' (U+2026) -> "..."
+                        if (c3 == 0xA6) {
+                            if (d_idx + 3 < max_len) {
+                                dst[d_idx++] = '.';
+                                dst[d_idx++] = '.';
+                                dst[d_idx++] = '.';
+                            } else {
+                                dst[d_idx++] = '.';
+                            }
+                            s_idx += 3;
+                            continue;
+                        }
+                    } else if (c2 == 0x88 && c3 == 0x92) {
+                        // Математичний мінус '−' (U+2212) -> '-'
                         dst[d_idx++] = '-';
                         s_idx += 3;
                         continue;
                     }
-                    // Типографський апостроф ’ (U+2019) або ‘ (U+2018) -> '\''
-                    if (c3 == 0x98 || c3 == 0x99) {
-                        dst[d_idx++] = '\'';
-                        s_idx += 3;
-                        continue;
-                    }
-                    // Лапки “ (U+201C), ” (U+201D), „ (U+201E) -> '"'
-                    if (c3 >= 0x9C && c3 <= 0x9E) {
-                        dst[d_idx++] = '"';
-                        s_idx += 3;
-                        continue;
-                    }
-                    // Bullet '•' (U+2022) -> '|'
-                    if (c3 == 0xA2) {
-                        dst[d_idx++] = '|';
-                        s_idx += 3;
-                        continue;
-                    }
-                    // Трикрапка '…' (U+2026) -> "..."
-                    if (c3 == 0xA6) {
-                        if (d_idx + 3 < max_len) {
-                            dst[d_idx++] = '.';
-                            dst[d_idx++] = '.';
-                            dst[d_idx++] = '.';
-                        } else {
-                            dst[d_idx++] = '.';
-                        }
-                        s_idx += 3;
-                        continue;
-                    }
-                } else if (c2 == 0x88 && c3 == 0x92) {
-                    // Математичний мінус '−' (U+2212) -> '-'
-                    dst[d_idx++] = '-';
-                    s_idx += 3;
-                    continue;
                 }
-
-                // Інші 3-байтові символи (наприклад, емодзі ✨ U+2728 тощо) пропускаємо
+                // Інші 3-байтові символи пропускаємо безпечно
                 s_idx += 3;
                 continue;
             }
 
-            // 4-байтові послідовності (емодзі: 0xF0..0xF4)
+            // 4-байтові послідовності (емодзі: 0xF0..0xF4) із суворою перевіркою меж NUL
             if (c1 >= 0xF0 && c1 <= 0xF4) {
+                if (src[s_idx + 1] == '\0' || src[s_idx + 2] == '\0' || src[s_idx + 3] == '\0') break;
                 s_idx += 4;
                 continue;
             }

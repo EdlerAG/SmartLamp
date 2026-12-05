@@ -135,12 +135,13 @@ private:
             return;
         }
 
-        // 3. Wait for previous RMT transmission to be 100% complete
-        while (!strip.CanShow()) {
-            taskYIELD();
+        // 3. Неблокуюча перевірка RMT: ніколи не крутимося в while(!CanShow()) taskYIELD(),
+        // бо LedTask має вищий пріоритет за loopTask (екран) і заблокує Core 1 до TASK_WDT!
+        if (!strip.CanShow()) {
+            return;
         }
 
-        // 4. Strict Latch/Reset guard: >= 100 microseconds pause before and after .Show()
+        // 4. Strict Latch/Reset guard: >= 100 microseconds pause before .Show()
         uint32_t elapsed_us = micros() - last_show_us;
         if (elapsed_us < 105) {
             delayMicroseconds(105 - elapsed_us);

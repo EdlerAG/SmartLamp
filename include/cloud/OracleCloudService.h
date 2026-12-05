@@ -89,19 +89,21 @@ private:
                         }
                     }
                 } else if (is_bin && self->ws_vinyl_stage_buf) {
-                    size_t off = (data->payload_offset >= 0) ? (size_t)data->payload_offset : 0;
-                    size_t dlen = (size_t)data->data_len;
-                    size_t total_payload = off + dlen;
-                    if (total_payload <= Config::BUNDLE_BYTES_RGB565) {
-                        self->rx_binary_in_progress.store(true);
-                        self->state.spotify_vinyl_loading = true;
-                        memcpy(self->ws_vinyl_stage_buf + off, data->data_ptr, dlen);
-                        bool done_bundle = (total_payload >= Config::BUNDLE_BYTES_RGB565);
-                        bool done_vinyl  = (total_payload >= Config::VINYL_BYTES_RGB565 && (size_t)data->payload_len == Config::VINYL_BYTES_RGB565);
-                        if (done_bundle || done_vinyl) {
-                            self->ws_vinyl_stage_len = total_payload;
-                            self->rx_binary_in_progress.store(false);
-                            self->ws_vinyl_stage_ready.store(true);
+                    if (!self->ws_vinyl_stage_ready.load(std::memory_order_acquire)) {
+                        size_t off = (data->payload_offset >= 0) ? (size_t)data->payload_offset : 0;
+                        size_t dlen = (size_t)data->data_len;
+                        size_t total_payload = off + dlen;
+                        if (total_payload <= Config::BUNDLE_BYTES_RGB565) {
+                            self->rx_binary_in_progress.store(true);
+                            self->state.spotify_vinyl_loading = true;
+                            memcpy(self->ws_vinyl_stage_buf + off, data->data_ptr, dlen);
+                            bool done_bundle = (total_payload >= Config::BUNDLE_BYTES_RGB565);
+                            bool done_vinyl  = (total_payload >= Config::VINYL_BYTES_RGB565 && (size_t)data->payload_len == Config::VINYL_BYTES_RGB565);
+                            if (done_bundle || done_vinyl) {
+                                self->ws_vinyl_stage_len = total_payload;
+                                self->rx_binary_in_progress.store(false);
+                                self->ws_vinyl_stage_ready.store(true, std::memory_order_release);
+                            }
                         }
                     }
                 }
@@ -425,18 +427,13 @@ private:
 
     void commitVinylStage(const uint8_t* stage, size_t len) {
         if (!display_srv || !stage || len < Config::VINYL_BYTES_RGB565) return;
-        uint8_t* vinyl_buf = (uint8_t*)display_srv->getVinylSprite().getBuffer();
-        uint8_t* blur_buf  = (uint8_t*)state.spotify_blur_buf;
-        if (!vinyl_buf) return;
-        memcpy(vinyl_buf, stage, Config::VINYL_BYTES_RGB565);
-        if (blur_buf && len >= Config::BUNDLE_BYTES_RGB565) {
-            memcpy(blur_buf, stage + Config::VINYL_BYTES_RGB565, Config::BLUR_BYTES_RGB565);
-            display_srv->updateBlurredBackground(state.spotify_blur_buf);
+        // Передаємо буфер на Core 1 через lock-free staging — vinylSprite чіпає ЛИШЕ Core 1!
+        if (!display_srv->stageVinylFromCore0(stage, len)) {
+            state.spotify_vinyl_loading = false;
+            return;
         }
-        state.spotify.vinyl_ready = true;
         state.spotify_vinyl_needed = false;
         state.spotify_vinyl_loading = false;
-        state.ui_force_dirty = true;
     }
 
     bool downloadSpotifyVinylArt() {
@@ -490,7 +487,7 @@ private:
             size_t avail = stream->available();
             if (avail > 0) {
                 size_t to_read = min(avail, target_len - total_read);
-                int r = stream->readBytes(dst + total_read, to_read);
+                int r = stream->read(dst + total_read, to_read);
                 if (r > 0) total_read += (size_t)r;
             } else {
                 if (content_len <= 0 && total_read == Config::VINYL_BYTES_RGB565 && (millis() - start_ms > 250)) {
@@ -667,64 +664,102 @@ private:
             state.clearCalendarEvent();
         }
 
-        // Обробка Spotify стану від сервера (Zero Heap Allocation)
+        // Обробка Spotify стану від сервера (весь парсинг/санітизація ПОЗА критичною секцією, spinlock < 2 мкс!)
         if (doc["spotify"].is<JsonObject>()) {
             JsonObject sp = doc["spotify"];
+
+            bool has_playing = sp["playing"].is<bool>();
+            bool new_playing = has_playing ? sp["playing"].as<bool>() : false;
+            const char* tr_id = sp["track_id"] | "";
+
+            char clean_title[sizeof(state.spotify.title)] = "";
+            bool has_title = false;
+            const char* title = sp["title"] | "";
+            if (title && title[0] != '\0') {
+                char raw_dec[128];
+                TgJsonUtils::decodeJsonString(title, raw_dec, sizeof(raw_dec));
+                TextSanitizer::sanitize(raw_dec, clean_title, sizeof(clean_title));
+                has_title = true;
+            }
+
+            char clean_artist[sizeof(state.spotify.artist)] = "";
+            bool has_artist = false;
+            const char* artist = sp["artist"] | "";
+            if (artist && artist[0] != '\0') {
+                char raw_dec[96];
+                TgJsonUtils::decodeJsonString(artist, raw_dec, sizeof(raw_dec));
+                TextSanitizer::sanitize(raw_dec, clean_artist, sizeof(clean_artist));
+                has_artist = true;
+            }
+
+            bool has_mono = sp["is_mono"].is<bool>();
+            bool new_mono = has_mono ? sp["is_mono"].as<bool>() : false;
+            bool has_bg_s = sp["bg_style"].is<int>();
+            uint8_t new_bg_s = has_bg_s ? (uint8_t)constrain(sp["bg_style"].as<int>(), 0, 1) : 0;
+
+            bool has_prog = sp["progress_ms"].is<uint32_t>();
+            uint32_t srv_prog = has_prog ? sp["progress_ms"].as<uint32_t>() : 0;
+            bool has_dur = sp["duration_ms"].is<uint32_t>();
+            uint32_t srv_dur = has_dur ? sp["duration_ms"].as<uint32_t>() : 0;
+            bool has_bpm = sp["bpm"].is<uint16_t>();
+            uint16_t srv_bpm = has_bpm ? sp["bpm"].as<uint16_t>() : 0;
+            bool has_energy = sp["energy"].is<uint8_t>();
+            uint8_t srv_energy = has_energy ? sp["energy"].as<uint8_t>() : 0;
+
+            uint8_t rgb1[3] = {0}, rgb2[3] = {0}, rgb3[3] = {0};
+            auto parseTriad = [&](const char* key, uint8_t out[3]) -> bool {
+                if (!sp[key].is<JsonArray>()) return false;
+                JsonArray arr = sp[key];
+                if (arr.size() < 3) return false;
+                out[0] = arr[0].as<uint8_t>();
+                out[1] = arr[1].as<uint8_t>();
+                out[2] = arr[2].as<uint8_t>();
+                return true;
+            };
+            bool has_rgb1 = parseTriad("ambi_rgb",  rgb1);
+            bool has_rgb2 = parseTriad("ambi2_rgb", rgb2);
+            bool has_rgb3 = parseTriad("ambi3_rgb", rgb3);
+
+            bool bg_changed = false;
+            uint32_t now_ms = millis();
+
             portENTER_CRITICAL(&state.mux);
-            if (sp["playing"].is<bool>()) {
-                bool new_playing = sp["playing"].as<bool>();
-                uint32_t now_ms = millis();
-                if (!state.spotify.isPlayPauseOptimistic(now_ms)) {
-                    if (new_playing != state.spotify.playing) {
-                        state.spotify.playing = new_playing;
-                        state.spotify.last_sync_millis = now_ms;
-                    }
+            if (has_playing && !state.spotify.isPlayPauseOptimistic(now_ms)) {
+                if (new_playing != state.spotify.playing) {
+                    state.spotify.playing = new_playing;
+                    state.spotify.last_sync_millis = now_ms;
                 }
             }
 
-            const char* tr_id = sp["track_id"] | "";
             if (tr_id && tr_id[0] != '\0') {
                 if (strcmp(state.spotify.track_id, tr_id) != 0) {
                     strncpy(state.spotify.track_id, tr_id, sizeof(state.spotify.track_id) - 1);
+                    state.spotify.track_id[sizeof(state.spotify.track_id) - 1] = '\0';
                     state.spotify.vinyl_ready = false;
                     state.spotify_vinyl_needed = true;
                     state.spotify_vinyl_loading = false;
                     state.ui_force_dirty = true;
                 }
-                // Новий трек прийнято -> знімаємо оптимістичний режим
                 state.spotify.optimistic_until_ms = 0;
             }
 
-            const char* title = sp["title"] | "";
-            if (title && title[0] != '\0') {
-                char raw_dec[128];
-                TgJsonUtils::decodeJsonString(title, raw_dec, sizeof(raw_dec));
-                TextSanitizer::sanitize(raw_dec, state.spotify.title, sizeof(state.spotify.title));
+            if (has_title) {
+                strncpy(state.spotify.title, clean_title, sizeof(state.spotify.title) - 1);
+                state.spotify.title[sizeof(state.spotify.title) - 1] = '\0';
             }
-
-            const char* artist = sp["artist"] | "";
-            if (artist && artist[0] != '\0') {
-                char raw_dec[96];
-                TgJsonUtils::decodeJsonString(artist, raw_dec, sizeof(raw_dec));
-                TextSanitizer::sanitize(raw_dec, state.spotify.artist, sizeof(state.spotify.artist));
+            if (has_artist) {
+                strncpy(state.spotify.artist, clean_artist, sizeof(state.spotify.artist) - 1);
+                state.spotify.artist[sizeof(state.spotify.artist) - 1] = '\0';
             }
-
-            if (sp["is_mono"].is<bool>()) {
-                state.spotify.is_mono = sp["is_mono"].as<bool>();
+            if (has_mono) state.spotify.is_mono = new_mono;
+            if (has_bg_s && new_bg_s != state.spotify_bg_style) {
+                state.spotify_bg_style = new_bg_s;
+                state.spotify_bg_dirty = true;
+                state.ui_force_dirty = true;
+                bg_changed = true;
             }
-            if (sp["bg_style"].is<int>()) {
-                uint8_t bg_s = (uint8_t)constrain(sp["bg_style"].as<int>(), 0, 1);
-                if (bg_s != state.spotify_bg_style) {
-                    state.spotify_bg_style = bg_s;
-                    state.spotify_bg_dirty = true;
-                    state.ui_force_dirty = true;
-                    state.markSettingsDirty();
-                }
-            }
-
-            if (sp["progress_ms"].is<uint32_t>()) {
-                uint32_t srv_prog = sp["progress_ms"].as<uint32_t>();
-                uint32_t elapsed = (state.spotify.last_sync_millis > 0) ? (uint32_t)(millis() - state.spotify.last_sync_millis) : 0;
+            if (has_prog) {
+                uint32_t elapsed = (state.spotify.last_sync_millis > 0) ? (uint32_t)(now_ms - state.spotify.last_sync_millis) : 0;
                 uint32_t local_prog = state.spotify.playing ? (state.spotify.last_server_progress_ms + elapsed) : state.spotify.last_server_progress_ms;
                 int32_t diff = (int32_t)srv_prog - (int32_t)local_prog;
                 if (abs(diff) < 350 && state.spotify.playing && state.spotify.last_sync_millis > 0) {
@@ -733,28 +768,32 @@ private:
                     state.spotify.progress_ms = srv_prog;
                 }
                 state.spotify.last_server_progress_ms = state.spotify.progress_ms;
-                state.spotify.last_sync_millis = millis();
+                state.spotify.last_sync_millis = now_ms;
             }
-            if (sp["duration_ms"].is<uint32_t>()) state.spotify.duration_ms = sp["duration_ms"].as<uint32_t>();
-            if (sp["bpm"].is<uint16_t>()) state.spotify.bpm = sp["bpm"].as<uint16_t>();
-            if (sp["energy"].is<uint8_t>()) state.spotify.energy = sp["energy"].as<uint8_t>();
-
-            auto readAmbiTriad = [&](const char* key, volatile uint8_t& sr, volatile uint8_t& sg, volatile uint8_t& sb,
-                                     volatile uint8_t& ar, volatile uint8_t& ag, volatile uint8_t& ab) {
-                if (!sp[key].is<JsonArray>()) return;
-                JsonArray rgb = sp[key];
-                if (rgb.size() < 3) return;
-                uint8_t r = rgb[0].as<uint8_t>();
-                uint8_t g = rgb[1].as<uint8_t>();
-                uint8_t b = rgb[2].as<uint8_t>();
-                sr = r; sg = g; sb = b;
-                ar = r; ag = g; ab = b;
-            };
-            readAmbiTriad("ambi_rgb",  state.spotify.ambi_r,  state.spotify.ambi_g,  state.spotify.ambi_b,  state.ambi_r,  state.ambi_g,  state.ambi_b);
-            readAmbiTriad("ambi2_rgb", state.spotify.ambi2_r, state.spotify.ambi2_g, state.spotify.ambi2_b, state.ambi2_r, state.ambi2_g, state.ambi2_b);
-            readAmbiTriad("ambi3_rgb", state.spotify.ambi3_r, state.spotify.ambi3_g, state.spotify.ambi3_b, state.ambi3_r, state.ambi3_g, state.ambi3_b);
-            state.spotify.last_sync_ms = millis();
+            if (has_dur) state.spotify.duration_ms = srv_dur;
+            if (has_bpm) state.spotify.bpm = srv_bpm;
+            if (has_energy) state.spotify.energy = srv_energy;
+            if (has_rgb1) {
+                state.spotify.ambi_r = state.ambi_r = rgb1[0];
+                state.spotify.ambi_g = state.ambi_g = rgb1[1];
+                state.spotify.ambi_b = state.ambi_b = rgb1[2];
+            }
+            if (has_rgb2) {
+                state.spotify.ambi2_r = state.ambi2_r = rgb2[0];
+                state.spotify.ambi2_g = state.ambi2_g = rgb2[1];
+                state.spotify.ambi2_b = state.ambi2_b = rgb2[2];
+            }
+            if (has_rgb3) {
+                state.spotify.ambi3_r = state.ambi3_r = rgb3[0];
+                state.spotify.ambi3_g = state.ambi3_g = rgb3[1];
+                state.spotify.ambi3_b = state.ambi3_b = rgb3[2];
+            }
+            state.spotify.last_sync_ms = now_ms;
             portEXIT_CRITICAL(&state.mux);
+
+            if (bg_changed) {
+                state.markSettingsDirty();
+            }
         }
 
         if (!doc["has_cmd"].as<bool>()) return;
@@ -1118,8 +1157,9 @@ public:
                 processServerResponse(ws_rx_work_buf, local_len);
             }
         }
-        if (ws_vinyl_stage_ready.exchange(false) && ws_vinyl_stage_buf) {
+        if (ws_vinyl_stage_ready.load(std::memory_order_acquire) && ws_vinyl_stage_buf) {
             commitVinylStage(ws_vinyl_stage_buf, ws_vinyl_stage_len);
+            ws_vinyl_stage_ready.store(false, std::memory_order_release);
             vinyl_ws_req_sent_ms = 0;
         }
 

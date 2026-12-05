@@ -346,13 +346,12 @@ static TaskHandle_t s_ledTaskHandle = nullptr;
 
 static void ledCore1Task(void* pvParameters) {
     esp_task_wdt_add(NULL);
-    TickType_t xLastWakeTime = xTaskGetTickCount();
-    const TickType_t xPeriod = pdMS_TO_TICKS(16); // 60 FPS (16.6ms)
+    const TickType_t xPeriod = pdMS_TO_TICKS(16); // ~60 FPS, завжди віддає Core 1 дисплею!
 
     while (true) {
         esp_task_wdt_reset();
         ledService.update();
-        vTaskDelayUntil(&xLastWakeTime, xPeriod);
+        vTaskDelay(xPeriod);
     }
 }
 
@@ -410,14 +409,14 @@ void setup() {
     core1FastServices.add(&displayService);
     core1FastServices.initAll();
 
-    // 2.1 Ізольований апаратний RMT рушій підсвітки (Core 1, Priority 4, 60 FPS)
+    // 2.1 Ізольований апаратний RMT рушій підсвітки (Core 1, Priority 2, ~60 FPS без голодування дисплея)
     ledService.init();
     xTaskCreatePinnedToCore(
         ledCore1Task,
         "LedTask",
         4096,
         nullptr,
-        4, // Priority 4 (вище за loop())
+        2, // Priority 2 (вище за loop(), але з гарантованим vTaskDelay(16) для 0% голодування)
         &s_ledTaskHandle,
         1  // Core 1
     );
