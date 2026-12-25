@@ -56,6 +56,7 @@ static void scenes(AppState&s){ using namespace ScreenRenderer; base(s); qr.crea
  s.wifi_join=WifiJoin::WRONG_PASSWORD;clr();drawHotspot(canvas,qr,qrs,sizeof(qrs),s);save("hotspot_wrong");s.ap_clients=0;s.wifi_join=WifiJoin::NOT_FOUND;clr();drawHotspot(canvas,qr,qrs,sizeof(qrs),s);save("hotspot_missing");s.wifi_join=WifiJoin::NONE;
  s.onboarding_step=OnboardingStep::WIZ_STEP_CONNECTING;s.wifi_connected=true;s.wifi_joined_ms=g_ms-30000;clr();drawOnboardingWizard(canvas,qr,qrs,sizeof(qrs),s);save("wiz4_silent");
  strcpy(s.portal_code,"482716");s.portal_code_until_ms=g_ms+84000;clr();drawPortalCode(canvas,s,g_ms);save("code");
+ s.setNetworkInfo("MagicBox-4F2A","192.168.4.1");strcpy(s.ap_password,"k7mw3xhp");s.ap_clients=0;s.ap_mode_active=true;drawRescue(canvas,qr,qrs,sizeof(qrs),s);save("rescue");s.ap_mode_active=false;drawRescue(canvas,qr,qrs,sizeof(qrs),s);save("rescue_start");
  s.ota_progress=63;clr();drawOta(canvas,s);save("ota");
  clr();strcpy(s.birthday_name,"Оленку");drawBirthdayCelebrate(canvas,s,g_ms);save("birthday");
 }

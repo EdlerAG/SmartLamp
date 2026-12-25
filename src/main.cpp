@@ -379,6 +379,20 @@ void setup() {
         default:                strncpy(appState.reset_reason, "OTHER", sizeof(appState.reset_reason)); break;
     }
 
+    char why = 'O';
+    switch (rst) {
+        case ESP_RST_POWERON:   why = 'P'; break;
+        case ESP_RST_BROWNOUT:  why = 'B'; break;
+        case ESP_RST_SW:        why = 'S'; break;
+        case ESP_RST_PANIC:     why = 'C'; break;
+        case ESP_RST_INT_WDT:
+        case ESP_RST_TASK_WDT:
+        case ESP_RST_WDT:       why = 'W'; break;
+        case ESP_RST_DEEPSLEEP: why = 'D'; break;
+        default: break;
+    }
+    storageService.openBootJournal(appState, why);
+
     // Якщо активовано аварійний режим порятунку (краш-петля без можливості відкату)
     if (BootSafetyGuard::isFailsafeMode()) {
         Serial.println("[Setup] ⚠️ BootSafetyGuard FAILSAFE: Rescue AP + Cloud OTA Mode!");
@@ -392,6 +406,9 @@ void setup() {
         core0CloudServices.add(&oracleService);
         xTaskCreatePinnedToCore(backgroundCore0Task, "Core0Net",   10240, nullptr, 2, &s_netTaskHandle,   0);
         xTaskCreatePinnedToCore(cloudCore0Task,      "Core0Cloud", 10240, nullptr, 1, &s_cloudTaskHandle, 0);
+
+        // Екран останнім: Wi-Fi і оновлення вже працюють. Якщо лампа падає саме через нього, після двох спроб обходимося без нього
+        if (BootSafetyGuard::getBootStreak() <= 5) displayService.initRescue();
         return;
     }
 
@@ -460,6 +477,11 @@ void loop() {
             delay(150);
             ESP.restart();
         }
+        static uint32_t s_rescue_ms = 0;
+        if (millis() - s_rescue_ms >= 1000) {
+            s_rescue_ms = millis();
+            displayService.drawRescue();
+        }
         vTaskDelay(pdMS_TO_TICKS(50));
         return;
     }
@@ -471,6 +493,7 @@ void loop() {
         if (s_netTaskHandle)   appState.stk_net   = (uint32_t)uxTaskGetStackHighWaterMark(s_netTaskHandle);
         if (s_cloudTaskHandle) appState.stk_cloud = (uint32_t)uxTaskGetStackHighWaterMark(s_cloudTaskHandle);
         if (s_ledTaskHandle)   appState.stk_led   = (uint32_t)uxTaskGetStackHighWaterMark(s_ledTaskHandle);
+        appState.stk_push = displayService.pusherStackFree();
     }
     core1FastServices.tickAll();
     processEvents();
@@ -496,6 +519,7 @@ void loop() {
     }
 
     storageService.checkDelayedSave(appState);
+    storageService.tickBootJournal(appState);
 
     // Рівень 2: Архітектурний частотний регулятор CPU (Governor з гістерезисом)
     static uint32_t last_freq_change_ms = 0;

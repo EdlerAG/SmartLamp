@@ -86,11 +86,14 @@ namespace ScreenRenderer {
     public:
         static constexpr int H = 28, PAD = 2;
         uint32_t since = 0;                                          // коли напис з'явився
+        uint32_t version = 0;                                        // інший для кожного нового напису
 
         int width() const { return w; }
         bool holds(const lgfx::IFont* f, const char* s) const { return f == font && strncmp(s, str, sizeof(str) - 1) == 0; }
 
         void set(LGFX_Sprite& canvas, const lgfx::IFont* f, const char* s, uint32_t now) {
+            static uint32_t s_version = 0;
+            version = ++s_version;
             font = f;
             since = now;
             strncpy(str, s, sizeof(str) - 1);
@@ -115,7 +118,9 @@ namespace ScreenRenderer {
         }
 
         // Початок напису в left16 (шістнадцяті пікселя), видно лише [from, to). Краї тануть настільки, наскільки сказано у fade_l і fade_r
-        void draw(LGFX_Sprite& canvas, int left16, int y, int from, int to, uint16_t color, uint8_t alpha = 255, float fade_l = 0.0f, float fade_r = 0.0f) const {
+        // row_a, row_b: малювати лише ці рядки екрана
+        void draw(LGFX_Sprite& canvas, int left16, int y, int from, int to, uint16_t color, uint8_t alpha = 255, float fade_l = 0.0f, float fade_r = 0.0f,
+                  int row_a = 0, int row_b = Gfx::W) const {
             constexpr int FADE = 14;
             uint16_t* buf = (uint16_t*)canvas.getBuffer();
             if (!buf || !ink || w == 0 || alpha == 0) return;
@@ -132,7 +137,7 @@ namespace ScreenRenderer {
             }
             const int part = (-left16) & 15, top = y - H / 2;       // частка пікселя: рядок повзе без ривків
             const uint32_t paint = Gfx::wide(color);
-            for (int r = max(0, -top); r < min(H, Gfx::W - top); ++r) {
+            for (int r = max(0, row_a - top); r < min(H, row_b - top); ++r) {
                 const uint8_t* src = ink + r * line + ((from * 16 - left16) >> 4);
                 uint16_t* px = buf + (top + r) * Gfx::W + from;
                 for (int x = from; x < to; ++x, ++src, ++px) {
@@ -145,9 +150,31 @@ namespace ScreenRenderer {
         }
     };
 
+    // Де й як саме зараз стоїть напис. Два однакові Line дають однакові пікселі
+    struct Line {
+        const Strip* strip = nullptr;
+        uint32_t version = 0;
+        int      left16 = 0, y = 0, from = 0, to = 0;
+        uint16_t color = 0;
+        uint8_t  alpha = 0;
+        float    fade_l = 0.0f, fade_r = 0.0f;
+
+        Line() {}
+        Line(const Strip& s, int left16_, int y_, int from_, int to_, uint16_t color_, uint8_t alpha_, float fade_l_ = 0.0f, float fade_r_ = 0.0f)
+            : strip(&s), version(s.version), left16(left16_), y(y_), from(from_), to(to_), color(color_), alpha(alpha_), fade_l(fade_l_), fade_r(fade_r_) {}
+
+        bool operator==(const Line& o) const {
+            return strip == o.strip && version == o.version && left16 == o.left16 && y == o.y && from == o.from && to == o.to &&
+                   color == o.color && alpha == o.alpha && fade_l == o.fade_l && fade_r == o.fade_r;
+        }
+        void draw(LGFX_Sprite& canvas, int row_a = 0, int row_b = Gfx::W) const {
+            if (strip) strip->draw(canvas, left16, y, from, to, color, alpha, fade_l, fade_r, row_a, row_b);
+        }
+    };
+
     // Рядок, що плавно прокручується, якщо не вміщується. Новий напис проступає на місці попереднього
-    inline void drawSmoothMarquee(LGFX_Sprite& canvas, const char* str, int center_x, int y, int max_w, uint16_t color,
-                                  const lgfx::IFont* font, uint32_t now, uint8_t slot, float px_per_sec = 28.0f) {
+    inline Line smoothMarquee(LGFX_Sprite& canvas, const char* str, int center_x, int y, int max_w, uint16_t color,
+                              const lgfx::IFont* font, uint32_t now, uint8_t slot, float px_per_sec = 28.0f) {
         constexpr uint32_t PAUSE_START = 2200, PAUSE_END = 1500, OUT_MS = 140, IN_MS = 200;
         static Strip s_strips[2][2];
         static uint8_t s_new[2] = {0, 0};
@@ -157,12 +184,9 @@ namespace ScreenRenderer {
             pair[s_new[slot]].set(canvas, font, str, now);
         }
 
-        auto draw = [&](const Strip& strip, uint8_t alpha) {
+        auto place = [&](const Strip& strip, uint8_t alpha) -> Line {
             const int left = center_x - max_w / 2, overflow = strip.width() - max_w;
-            if (overflow <= 0) {
-                strip.draw(canvas, (center_x - (strip.width() >> 1)) * 16, y, 0, Gfx::W, color, alpha);
-                return;
-            }
+            if (overflow <= 0) return Line(strip, (center_x - (strip.width() >> 1)) * 16, y, 0, Gfx::W, color, alpha);
             const uint32_t scroll_ms = max(600UL, (unsigned long)((float)overflow / px_per_sec * 1000.0f));
             const uint32_t back_ms = max(400UL, (unsigned long)((float)overflow / 60.0f * 1000.0f));
             uint32_t t = (now - strip.since) % (PAUSE_START + scroll_ms + PAUSE_END + back_ms);
@@ -171,14 +195,14 @@ namespace ScreenRenderer {
             else if ((t -= PAUSE_START) < scroll_ms) offset = (float)t / (float)scroll_ms * (float)overflow;
             else if ((t -= scroll_ms) < PAUSE_END) offset = (float)overflow;
             else offset = (1.0f - (float)(t - PAUSE_END) / (float)back_ms) * (float)overflow;
-            strip.draw(canvas, left * 16 - (int)(offset * 16.0f), y, left, left + max_w, color, alpha,
-                       min(1.0f, offset / 14.0f), min(1.0f, ((float)overflow - offset) / 14.0f));
+            return Line(strip, left * 16 - (int)(offset * 16.0f), y, left, left + max_w, color, alpha,
+                        min(1.0f, offset / 14.0f), min(1.0f, ((float)overflow - offset) / 14.0f));
         };
         const Strip& fresh = pair[s_new[slot]];
         const uint32_t age = now - fresh.since;
         // Спершу гасне старий, потім проступає новий: два написи не накладаються
-        if (age < OUT_MS) draw(pair[s_new[slot] ^ 1], (uint8_t)(255 - age * 255 / OUT_MS));
-        else draw(fresh, (uint8_t)min<uint32_t>(255, (age - OUT_MS) * 255 / IN_MS));
+        if (age < OUT_MS) return place(pair[s_new[slot] ^ 1], (uint8_t)(255 - age * 255 / OUT_MS));
+        return place(fresh, (uint8_t)min<uint32_t>(255, (age - OUT_MS) * 255 / IN_MS));
     }
 
     // ======================================================================== Спільні елементи
@@ -525,6 +549,22 @@ namespace ScreenRenderer {
         text(canvas, LampFonts::small(), "Дотик: вихід", 120, 211, T::ACCENT_WARM);
     }
 
+    // Прошивка кілька разів поспіль не змогла запуститися: як її врятувати
+    inline void drawRescue(LGFX_Sprite& canvas, LGFX_Sprite& qr_cache, char* cached_qr_str, size_t qr_len, AppState& state) {
+        canvas.fillScreen(T::BG_PRIMARY);
+        text(canvas, LampFonts::small(), "Порятунок", 120, 17, T::ACCENT_AMBER);
+        if (state.ap_mode_active) {
+            drawHotspot(canvas, qr_cache, cached_qr_str, qr_len, state);
+            text(canvas, LampFonts::small(), "Або вимкни живлення", 120, 195, T::ACCENT_WARM);
+            text(canvas, LampFonts::small(), "й увімкни знову", 120, 212, T::ACCENT_WARM);
+            return;
+        }
+        text(canvas, LampFonts::title(), "Не можу", 120, 88, T::TEXT_PRIMARY);
+        text(canvas, LampFonts::title(), "запуститися", 120, 114, T::TEXT_PRIMARY);
+        text(canvas, LampFonts::small(), "Вимкни живлення", 120, 152, T::TEXT_SECONDARY);
+        text(canvas, LampFonts::small(), "й увімкни знову", 120, 170, T::TEXT_SECONDARY);
+    }
+
     inline void drawOta(LGFX_Sprite& canvas, AppState& state) {
         static const Gfx::Ring s_ring(Gfx::CX, Gfx::CY, 108.0f, 7.0f);
         const uint8_t pct = state.ota_progress.load();
@@ -801,6 +841,9 @@ namespace ScreenRenderer {
         vinyl.fillSmoothCircle(68, 68, 4, Gfx::pack(20, 17, 15));
     }
 
+    constexpr float    LABEL_R = 54.0f;                              // наклейка з обкладинкою посеред диска
+    constexpr uint16_t VINYL_BLACK = HallmarkTheme::rgb(14, 12, 11);
+
     // Кладе на диск платівку пісні або темну, якщо обкладинки немає; байти одразу в порядку, якого чекає spinDisc
     inline void putDisc(LGFX_Sprite& vinyl, const uint16_t* disc) {
         uint16_t* px = (uint16_t*)vinyl.getBuffer();
@@ -809,11 +852,48 @@ namespace ScreenRenderer {
             drawDefaultVinyl(vinyl);
             disc = px;
         }
-        for (int i = 0; i < Config::VINYL_DIAMETER * Config::VINYL_DIAMETER; ++i) px[i] = __builtin_bswap16(disc[i]);
+        constexpr int D = Config::VINYL_DIAMETER;
+        const uint32_t dark = Gfx::wide(VINYL_BLACK);
+        for (int y = 0, i = 0; y < D; ++y) for (int x = 0; x < D; ++x, ++i) {
+            // Темний обідок наклейки одразу на диску: він однаковий під будь-яким кутом
+            const float dx = (float)x - (D - 1) * 0.5f, dy = (float)y - (D - 1) * 0.5f, d2 = dx * dx + dy * dy;
+            const uint16_t c = __builtin_bswap16(disc[i]);
+            if (d2 < (LABEL_R - 3.0f) * (LABEL_R - 3.0f)) px[i] = c;
+            else px[i] = __builtin_bswap16(Gfx::store(Gfx::lerp(Gfx::wide(c), dark, (uint32_t)(constrain(sqrtf(d2) - LABEL_R + 1.6f, 0.0f, 1.0f) * 32.0f))));
+        }
     }
 
     constexpr float VINYL_X = 119.5f;
     constexpr float VINYL_Y = 82.0f;
+
+    /**
+     * Нерухоме під платівкою: чорний диск із канавками, відблиск і доріжка прогресу. Світло падає з одного боку,
+     * тож відблиск стоїть, а крутиться лише наклейка. Лягає на тло один раз, а не в кожному кадрі.
+     */
+    inline const Gfx::Mask& vinylBase() {
+        static Gfx::Mask m;
+        constexpr float EDGE = 69.5f, TRACK = 72.0f, TRACK_HALF = 1.7f;
+        if (!m.px) Gfx::buildMask(m, 9600, [](float x, float y, Gfx::MaskPx& q) {
+            const float dx = x - VINYL_X, dy = y - VINYL_Y, d2 = dx * dx + dy * dy;
+            if (d2 < (LABEL_R - 2.0f) * (LABEL_R - 2.0f) || d2 > (TRACK + 3.0f) * (TRACK + 3.0f)) return false;
+            const float r = sqrtf(d2);
+            q.alpha = Gfx::coverage(0.5f + EDGE - r);
+            q.tag = VINYL_BLACK;
+            if (q.alpha == 255 && r > LABEL_R + 1.0f && r < EDGE - 2.5f) {
+                const float side = cosf(atan2f(dy, dx) + 0.72f), shine = side * side * side * side * side * side;
+                const float groove = 0.5f + 0.5f * cosf((r - LABEL_R) * 1.75f);             // кілька доріжок
+                const float v = 6.0f * groove + shine * (16.0f + 20.0f * groove);
+                const int dither = (((int)x * 5 + (int)y * 3) & 7) - 3;
+                q.tag = Gfx::pack((uint8_t)constrain(14.0f + v + dither, 0.0f, 255.0f), (uint8_t)constrain(12.0f + v * 0.95f + dither * 0.5f, 0.0f, 255.0f),
+                                  (uint8_t)constrain(11.0f + v * 0.9f + dither, 0.0f, 255.0f));
+            } else if (q.alpha < 255) {
+                const uint8_t track = (uint8_t)((Gfx::coverage(0.5f + TRACK_HALF - fabsf(r - TRACK)) * 120) >> 8);
+                if (track > q.alpha) { q.alpha = track; q.tag = T::BG_PRIMARY; }
+            }
+            return true;
+        });
+        return m;
+    }
 
     struct CoverColors { float c[3][3]; };
 
@@ -871,6 +951,7 @@ namespace ScreenRenderer {
         Gfx::Backdrop picture;
         uint16_t*     work = nullptr;                               // буфер, у якому росте новий фон
         int           row = 0;
+        uint16_t      base = 0;                                     // скільки пікселів vinylBase() уже лягло
         uint8_t       goal[9] = {0};
 
         void buildLut() {
@@ -904,6 +985,9 @@ namespace ScreenRenderer {
                 const int b = ((goal[2] * c.w1 + goal[5] * c.w2 + goal[8] * c.w3) >> 8) + c.dither;
                 work[i] = __builtin_bswap16(Gfx::pack((uint8_t)constrain(r, 0, 255), (uint8_t)constrain(g, 0, 255), (uint8_t)constrain(b, 0, 255)));
             }
+            const Gfx::Mask& m = vinylBase();
+            if (from == 0) base = 0;
+            for (; base < m.count && m.px[base].idx < to * 240; ++base) Gfx::blend(work + m.px[base].idx, m.px[base].tag, m.px[base].alpha);
         }
 
     public:
@@ -928,10 +1012,73 @@ namespace ScreenRenderer {
             }
         }
 
-        void draw(LGFX_Sprite& canvas, uint32_t now, const Gfx::Hole& hole) {
-            if (picture.empty()) canvas.fillScreen(T::BG_PRIMARY);
-            else picture.draw(canvas, now, hole);
+        void draw(LGFX_Sprite& canvas, uint32_t now, const Gfx::Hole& hole, int rows = Gfx::W) {
+            if (!picture.empty()) { picture.draw(canvas, now, hole, rows); return; }
+            canvas.fillScreen(T::BG_PRIMARY);
+            const Gfx::Mask& m = vinylBase();
+            uint16_t* buf = (uint16_t*)canvas.getBuffer();
+            for (uint16_t i = 0; buf && i < m.count; ++i) Gfx::blend(buf + m.px[i].idx, m.px[i].tag, m.px[i].alpha);
         }
+
+        bool still() const { return !picture.empty() && !picture.fading(); }
+        uint32_t version() const { return picture.version(); }
+    };
+
+    /**
+     * Низ екрана музики: назва, виконавець і час. Змінюється раз на секунду, тож решту кадрів цих рядків не чіпаємо.
+     * Буферів кадру два, тому для кожного пам'ятаємо, який саме низ у ньому лежить.
+     */
+    class Footer {
+    public:
+        static constexpr int TOP = 160;                             // нижче платівка й тонарм не сягають
+
+        struct Look {
+            uint32_t picture = 0;
+            Line     lines[3];
+            bool operator==(const Look& o) const { return picture == o.picture && lines[0] == o.lines[0] && lines[1] == o.lines[1] && lines[2] == o.lines[2]; }
+        };
+
+        // Новий вигляд цього кадру. true: у буфері вже лежить саме він
+        bool begin(const void* buf, const Look& now, bool still) {
+            const bool same = still && look == now;
+            if (!same) { look = now; ++version; settled = false; }
+            else settled = true;
+            return same && held(buf) && under_version == version;
+        }
+
+        // Після написів, до «світлового моста»: запам'ятовує, що під ним. nullptr, поки низ ще змінюється
+        const uint16_t* keep(uint16_t* buf, const Gfx::Mask& bridge) {
+            if (!settled) return nullptr;
+            if (!under) under = (uint16_t*)ps_malloc((size_t)bridge.count * 2);
+            if (!under) return nullptr;
+            if (under_version != version) {
+                for (uint16_t i = 0; i < bridge.count; ++i) under[i] = buf[bridge.px[i].idx];
+                under_version = version;
+            }
+            if (!held(buf)) {
+                Page& p = pages()[pages()[0].buf == nullptr || pages()[0].buf == buf ? 0 : 1];
+                p.buf = buf;
+                p.version = version;
+            }
+            return under;
+        }
+        const uint16_t* kept() const { return under; }
+
+        // У цьому буфері намальовано щось інше
+        static void forget(const void* buf) { for (int i = 0; i < 2; ++i) if (pages()[i].buf == buf) pages()[i] = Page(); }
+
+    private:
+        struct Page { const void* buf = nullptr; uint32_t version = 0; };
+        static Page* pages() { static Page s_pages[2]; return s_pages; }
+        bool held(const void* buf) const {
+            for (int i = 0; i < 2; ++i) if (pages()[i].buf == buf && pages()[i].version == version) return true;
+            return false;
+        }
+
+        Look      look;
+        uint16_t* under = nullptr;
+        uint32_t  version = 1, under_version = 0;
+        bool      settled = false;
     };
 
     // Промені еквалайзера навколо платівки. Унизу, де назва треку, їх немає.
@@ -982,16 +1129,21 @@ namespace ScreenRenderer {
         }
     }
 
+    constexpr float ARM_X = 197.0f, ARM_Y = 45.0f, ARM_LEN = 77.0f;
+
     // Тонарм справді обертається навколо своєї осі: кут рахується з радіуса доріжки
-    inline void drawTonearm(LGFX_Sprite& canvas, float engaged, float track_frac, uint16_t accent) {
-        constexpr float PX = 197.0f, PY = 45.0f, LEN = 77.0f;
-        constexpr float DX = VINYL_X - PX, DY = VINYL_Y - PY;
+    inline float tonearmAngle(float engaged, float track_frac) {
+        constexpr float DX = VINYL_X - ARM_X, DY = VINYL_Y - ARM_Y, LEN = ARM_LEN;
         const float dist2 = DX * DX + DY * DY;
         const float to_center = atan2f(DY, DX);
         const float groove = 65.0f - track_frac * 11.0f;   // доріжки між краєм диска й обкладинкою
         const float on = to_center - acosf(constrain((dist2 + LEN * LEN - groove * groove) / (2.0f * sqrtf(dist2) * LEN), -1.0f, 1.0f));
         constexpr float PARKED = 1.47f;
-        const float a = PARKED + (on - PARKED) * engaged;
+        return PARKED + (on - PARKED) * engaged;
+    }
+
+    inline void drawTonearm(LGFX_Sprite& canvas, float a, uint16_t accent) {
+        constexpr float PX = ARM_X, PY = ARM_Y, LEN = ARM_LEN;
         const float c = cosf(a), s = sinf(a);
         const float hx = PX + c * (LEN - 13.0f), hy = PY + s * (LEN - 13.0f);
         const float nx = hx + cosf(a + 0.42f) * 13.0f, ny = hy + sinf(a + 0.42f) * 13.0f;
@@ -1006,6 +1158,40 @@ namespace ScreenRenderer {
         Gfx::disc(canvas, PX, PY, 2.4f, steel);
     }
 
+    // Поки грає пісня, тонарм іде за доріжкою так повільно, що перемальовувати його в кожному кадрі немає сенсу
+    class Tonearm {
+        static constexpr float STEP = 0.002f;                       // десята частка пікселя на кінці голки
+        Gfx::Decal decals[2] = {{118, 14, 226, 142, 3200}, {118, 14, 226, 142, 3200}};
+        uint8_t  shown = 0, phase = 0;
+        float    angle[2] = {-9.0f, -9.0f};
+        uint16_t color[2] = {0, 0}, last_accent = 0;
+
+    public:
+        // Готує наступний малюнок у ще порожньому кадрі. scratch: чи можна зараз псувати верх буфера
+        void prepare(LGFX_Sprite& canvas, float a, uint16_t accent, bool scratch) {
+            uint16_t* buf = (uint16_t*)canvas.getBuffer();
+            const bool steady = accent == last_accent;
+            last_accent = accent;
+            if (!scratch || !steady || !buf || !decals[0].ready() || !decals[1].ready()) { phase = 0; return; }
+            const uint8_t next = shown ^ 1;
+            if (phase == 1 && color[next] == accent) {
+                decals[next].onBlack(buf, [&] { drawTonearm(canvas, angle[next], accent); });
+                shown = next;
+                phase = 0;
+            } else if (color[shown] != accent || fabsf(angle[shown] - a) > STEP) {
+                angle[next] = a;
+                color[next] = accent;
+                decals[next].onWhite(buf, [&] { drawTonearm(canvas, a, accent); });
+                phase = 1;
+            }
+        }
+
+        void draw(LGFX_Sprite& canvas, float a, uint16_t accent) const {
+            if (color[shown] == accent && fabsf(angle[shown] - a) < STEP * 2.0f) decals[shown].draw((uint16_t*)canvas.getBuffer());
+            else drawTonearm(canvas, a, accent);
+        }
+    };
+
     /**
      * Перехід між обкладинкою на весь екран і платівкою.
      * Нова пісня: обкладинка виростає із середини диска, кілька секунд тримається і лягає на нього наклейкою.
@@ -1013,7 +1199,7 @@ namespace ScreenRenderer {
      */
     struct CoverStage {
         static constexpr uint32_t HOLD_MS = 4300, OPEN_MS = 620, CLOSE_MS = 820;
-        static constexpr float LABEL_R = 54.0f, FULL_R = 120.0f;
+        static constexpr float LABEL_R = ScreenRenderer::LABEL_R, FULL_R = 120.0f;
         const uint16_t* full = nullptr;      // 240×240; nullptr, поки обкладинки цієї пісні немає
         const uint16_t* half = nullptr;      // 120×120
         uint32_t version = 0;                // змінюється разом з обкладинкою
@@ -1112,11 +1298,13 @@ namespace ScreenRenderer {
 
     inline void drawVinylDeck(LGFX_Sprite& canvas, LGFX_Sprite& vinylSprite, AppState& state, float& vinyl_angle, uint32_t now, CoverStage& stage) {
         static const Gfx::Ring s_progress(VINYL_X, VINYL_Y, 72.0f, 3.4f);
-        static const Gfx::Ring s_edge(VINYL_X, VINYL_Y, 68.0f, 3.0f);
-        static const Gfx::Ring s_label(VINYL_X, VINYL_Y, 54.0f, 2.2f);          // рівний край обкладинки на диску
-        static const Gfx::Ring s_bridge(Gfx::CX, Gfx::CY, 116.5f, 4.5f);
+        static const Gfx::Ring s_bridge(Gfx::CX, Gfx::CY, 116.5f, 4.5f, (float)Footer::TOP);
         static const Gfx::Ring s_rim(Gfx::CX, Gfx::CY, 117.0f, 3.4f);
         static CoverAura s_aura;
+        static Footer s_footer;
+        static Tonearm s_tonearm;
+        uint16_t* buf = (uint16_t*)canvas.getBuffer();
+        if (!buf) return;
 
         const SpotifyTrackInfo& sp = state.spotify;
         stage.step(now, state.spotify_view == 1, sp.playing);
@@ -1131,41 +1319,8 @@ namespace ScreenRenderer {
         const uint16_t accent2 = vivid(col.c[1], 215.0f, 0.2f);
         const uint16_t pastel = vivid(col.c[0], 190.0f, 0.48f);
 
-        // Того, що закриє диск або обкладинка, не малюємо
-        const Gfx::Hole hole = stage.hole();
-        const bool disc_hidden = covered || hole.hides(VINYL_X, VINYL_Y, 70.5f);
-        if (!stage.opening()) s_aura.prepare(paint.goal, now, covered);   // нова обкладинка росте на старому тлі
-        if (!covered) {
-            s_aura.draw(canvas, now, hole.r > 66.0f ? hole : Gfx::Hole{VINYL_X, VINYL_Y, 66.0f});
-            drawEqualizer(canvas, sp, accent, accent2, now);
-        }
-
-        // Платівка: обертання за реальним часом, без ривків при пропуску кадрів
-        static uint32_t s_last_rot_ms = 0;
-        uint32_t dt = s_last_rot_ms ? now - s_last_rot_ms : 33;
-        s_last_rot_ms = now;
-        if (dt > 100) dt = 33;
-        if (sp.playing && (playing || stage.opening())) vinyl_angle = fmodf(vinyl_angle + (switching ? 320.0f : 108.0f) * (float)dt / 1000.0f, 360.0f);
-        else if (stage.open > 0.0f && !stage.opening()) vinyl_angle = 0.0f;             // обкладинка лягає рівно
-
-        if (!disc_hidden) {
-            Gfx::spinDisc(canvas, (const uint16_t*)vinylSprite.getBuffer(), Config::VINYL_DIAMETER, VINYL_X, VINYL_Y, 68.0f, vinyl_angle, hole);
-            s_edge.fill(canvas, Gfx::pack(14, 12, 11));
-            if (stage.full) s_label.fill(canvas, Gfx::pack(14, 12, 11));
-        }
-
-        // Прогрес треку
         const uint32_t pos = state.getLocalSpotifyProgressMs();
         const float frac = sp.duration_ms > 0 ? constrain((float)pos / (float)sp.duration_ms, 0.0f, 1.0f) : 0.0f;
-        const bool ring_hidden = covered || hole.hides(VINYL_X, VINYL_Y, 78.0f);
-        if (!ring_hidden) s_progress.fill(canvas, T::BG_PRIMARY, 120);
-        if (!ring_hidden && has_track && frac > 0.0f) {
-            s_progress.progress(canvas, frac, accent);
-            float x, y;
-            s_progress.point(frac, x, y);
-            Gfx::disc(canvas, x, y, 4.6f, accent);
-            Gfx::disc(canvas, x, y, 2.4f, T::TEXT_PRIMARY);
-        }
 
         // Тонарм опускається за 420 мс і паркується за 360 мс
         static float s_arm = 0.0f, s_arm_from = 0.0f;
@@ -1179,16 +1334,8 @@ namespace ScreenRenderer {
         const float at = constrain((float)(now - s_arm_ms) / (playing ? 420.0f : 360.0f), 0.0f, 1.0f);
         s_arm = s_arm_from + ((playing ? 1.0f : 0.0f) - s_arm_from) * at * at * (3.0f - 2.0f * at);
         state.tonearm_moving = at < 1.0f;
-        if (!covered) drawTonearm(canvas, s_arm, frac, accent);
-
-        if (covered) {
-            drawOpenCover(canvas, stage, paint.goal, !sp.playing || switching, now);
-            s_rim.fill(canvas, T::BG_PRIMARY, 110);
-            s_rim.progress(canvas, frac, accent);
-        } else if (stage.open > 0.0f) {
-            drawMovingCover(canvas, stage, paint.goal);
-        }
-        if (has_track && !sp.playing) drawPauseMark(canvas, VINYL_Y);
+        const float arm = tonearmAngle(s_arm, frac);
+        s_tonearm.prepare(canvas, arm, accent, stage.open <= 0.0f && at >= 1.0f);
 
         // Назва, виконавець, час
         char title[sizeof(sp.title)], artist[sizeof(sp.artist)];
@@ -1204,25 +1351,74 @@ namespace ScreenRenderer {
             line1 = state.sp_linked ? "Зараз тихо" : "Додай музику";
             line2 = state.sp_linked ? "Торкнись кришки: Play" : "Spotify у веб-студії";
         }
-        drawSmoothMarquee(canvas, line1, 120, 172, 196, T::TEXT_PRIMARY, LampFonts::title(), now, 0, 30.0f);
-        drawSmoothMarquee(canvas, line2, 120, 193, 176, pastel, LampFonts::small(), now, 1, 26.0f);
+        Footer::Look low;
+        low.lines[0] = smoothMarquee(canvas, line1, 120, 172, 196, T::TEXT_PRIMARY, LampFonts::title(), now, 0, 30.0f);
+        low.lines[1] = smoothMarquee(canvas, line2, 120, 193, 176, pastel, LampFonts::small(), now, 1, 26.0f);
         if (has_track && !switching) {
             static Strip s_time;
             char tm[24];
             const uint32_t p = pos / 1000UL, d = sp.duration_ms / 1000UL;
             snprintf(tm, sizeof(tm), "%u:%02u / %u:%02u", (unsigned)(p / 60), (unsigned)(p % 60), (unsigned)(d / 60), (unsigned)(d % 60));
             if (!s_time.holds(LampFonts::small(), tm)) s_time.set(canvas, LampFonts::small(), tm, now);
-            s_time.draw(canvas, (120 - (s_time.width() >> 1)) * 16, 210, 0, Gfx::W, T::TEXT_SECONDARY);
+            low.lines[2] = Line(s_time, (120 - (s_time.width() >> 1)) * 16, 210, 0, Gfx::W, T::TEXT_SECONDARY, 255);
         }
+
+        // Того, що закриє диск або обкладинка, не малюємо
+        const Gfx::Hole hole = stage.hole();
+        const bool disc_hidden = covered || hole.hides(VINYL_X, VINYL_Y, LABEL_R);
+        if (!stage.opening()) s_aura.prepare(paint.goal, now, covered);   // нова обкладинка росте на старому тлі
+        low.picture = s_aura.version();
+        const bool low_ready = s_footer.begin(buf, low, s_aura.still() && stage.open <= 0.0f);
+        if (!covered) {
+            s_aura.draw(canvas, now, hole.r > LABEL_R - 1.0f ? hole : Gfx::Hole{VINYL_X, VINYL_Y, LABEL_R - 1.0f}, low_ready ? Footer::TOP : Gfx::W);
+            drawEqualizer(canvas, sp, accent, accent2, now);
+        }
+
+        // Платівка: обертання за реальним часом, без ривків при пропуску кадрів
+        static uint32_t s_last_rot_ms = 0;
+        const uint32_t shown = state.frame_ms ? state.frame_ms : now;
+        uint32_t dt = s_last_rot_ms ? shown - s_last_rot_ms : 33;
+        s_last_rot_ms = shown;
+        if (dt > 100) dt = 33;
+        if (sp.playing && (playing || stage.opening())) vinyl_angle = fmodf(vinyl_angle + (switching ? 320.0f : 108.0f) * (float)dt / 1000.0f, 360.0f);
+        else if (stage.open > 0.0f && !stage.opening()) vinyl_angle = 0.0f;             // обкладинка лягає рівно
+
+        if (!disc_hidden) {
+            Gfx::spinDisc(canvas, (const uint16_t*)vinylSprite.getBuffer(), Config::VINYL_DIAMETER, VINYL_X, VINYL_Y, 68.0f, vinyl_angle, hole, LABEL_R);
+        }
+
+        // Прогрес треку
+        const bool ring_hidden = covered || hole.hides(VINYL_X, VINYL_Y, 78.0f);
+        if (!ring_hidden && has_track && frac > 0.0f) {
+            s_progress.progress(canvas, frac, accent);
+            float x, y;
+            s_progress.point(frac, x, y);
+            Gfx::disc(canvas, x, y, 4.6f, accent);
+            Gfx::disc(canvas, x, y, 2.4f, T::TEXT_PRIMARY);
+        }
+
+        if (!covered) s_tonearm.draw(canvas, arm, accent);
+
+        if (covered) {
+            drawOpenCover(canvas, stage, paint.goal, !sp.playing || switching, now);
+            s_rim.fill(canvas, T::BG_PRIMARY, 110);
+            s_rim.progress(canvas, frac, accent);
+        } else if (stage.open > 0.0f) {
+            drawMovingCover(canvas, stage, paint.goal);
+        }
+        if (has_track && !sp.playing) drawPauseMark(canvas, VINYL_Y);
+
+        for (const Line& line : low.lines) line.draw(canvas, 0, low_ready ? Footer::TOP : Gfx::W);
 
         // «Світловий міст»: нижня кромка ніби переливається у стрічку під лампою
         if (covered) return;
+        const uint16_t* under = low_ready ? s_footer.kept() : (s_footer.keep(buf, s_bridge.pixels()), nullptr);
         const float bass = playing ? 0.72f + 0.28f * sinf((float)now * 0.008f * ((sp.bpm >= 60 && sp.bpm <= 200) ? sp.bpm / 120.0f : 1.0f)) : 0.35f;
-        s_bridge.glow(canvas, 0.5f, 0.17f, accent, (uint8_t)(bass * 255.0f));
+        s_bridge.glow(canvas, 0.5f, 0.17f, accent, (uint8_t)(bass * 255.0f), under);
     }
 
     inline void drawSmartHub(LGFX_Sprite& canvas, LGFX_Sprite& vinylSprite, AppState& state, float& vinyl_angle, uint32_t now, CoverStage& stage) {
-        if (state.tg_unread) drawTelegram(canvas, state, now);
+        if (state.tg_unread) { Footer::forget(canvas.getBuffer()); drawTelegram(canvas, state, now); }
         else drawVinylDeck(canvas, vinylSprite, state, vinyl_angle, now, stage);
     }
 
@@ -1308,6 +1504,7 @@ namespace ScreenRenderer {
         if (state.screen_mode >= MAIN_SCREEN_COUNT) return;
         // Крапки потрібні лише одразу після перемикання; далі екран чистий
         if (millis() - state.last_screen_switch_ms > 2500UL) return;
+        Footer::forget(canvas.getBuffer());
         for (int i = 0; i < MAIN_SCREEN_COUNT; ++i) {
             const float x = 119.5f + (i - 1) * 14.0f;
             if (state.screen_mode == i) Gfx::line(canvas, x - 3.0f, 226.0f, x + 3.0f, 226.0f, 4.4f, 4.4f, T::TEXT_PRIMARY);
@@ -1317,6 +1514,7 @@ namespace ScreenRenderer {
 
     inline void drawHudToast(LGFX_Sprite& canvas, AppState& state, uint32_t now) {
         if (!state.isHudActive(now)) return;
+        Footer::forget(canvas.getBuffer());
         const int32_t rem = (int32_t)(state.hud_until_ms - now);
         const int y = 93 + (rem < 200 ? (200 - rem) / 6 : 0);
 

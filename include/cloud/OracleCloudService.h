@@ -759,6 +759,10 @@ private:
         if (doc["screen_angle"].is<int>()) {
             CommandRouter::setScreenAngle(state, doc["screen_angle"].as<int16_t>());
         }
+        if (doc["music_fps"].is<int>()) {
+            state.music_fps = AppState::musicFps(doc["music_fps"].as<int>());
+            state.markSettingsDirty();
+        }
 
         bool climate_calib_changed = false;
         if (doc["t_off"].is<float>() || doc["temp_offset"].is<float>()) {

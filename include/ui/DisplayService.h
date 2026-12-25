@@ -1,5 +1,6 @@
 #pragma once
 #include "ui/DisplayDriver.h"
+#include "ui/FramePusher.h"
 #include "ui/ScreenRenderer.h"
 #include "ui/SongArt.h"
 #include "ui/SongSwitch.h"
@@ -15,8 +16,15 @@ private:
     LGFX_Sprite canvas{&lcd};
     LGFX_Sprite qr_cache{&canvas};
     LGFX_Sprite vinylSprite{&canvas};
-    LGFX_Sprite slideSprite{&lcd};
-    bool        slide_snapshot_taken = false;
+    FramePusher pusher{lcd};
+
+    // Два буфери кадру: один передається на екран, в іншому малюється наступний. Третій і четвертий: екрани, між якими їдемо
+    uint16_t* pages[2]    = {nullptr, nullptr};
+    uint8_t   page        = 0;
+    bool      page_deck[2] = {false, false};      // у буфері лежить екран музики: його кути не чорні, а просто старі
+    uint16_t* slide_from  = nullptr;
+    uint16_t* slide_to    = nullptr;
+    uint32_t  slide_seen_ms = 0;                  // який саме перехід зараз триває; 0: жодного
 
     uint32_t last_frame_ms      = 0;
     uint32_t frame_interval     = 33;
@@ -76,24 +84,43 @@ private:
         }
     }
 
-    uint32_t fps_since_ms = 0;
-    uint8_t  fps_frames   = 0;
+    uint32_t fps_since_ms = 0, fps_from = 0;
 
     static void smooth(volatile uint16_t& avg, uint32_t us) { avg = (uint16_t)((avg * 7U + min<uint32_t>(us / 10U, 60000U)) / 8U); }
 
-    void countFrame(uint32_t now) {
-        ++fps_frames;
-        if (now - fps_since_ms >= 1000) {
-            state.frame_fps = (uint8_t)min<uint32_t>(255, fps_frames * 1000UL / (now - fps_since_ms));
-            fps_frames = 0;
-            fps_since_ms = now;
-        }
+    void countFrames(uint32_t now) {
+        if (now - fps_since_ms < 1000) return;
+        state.frame_fps = (uint8_t)min<uint32_t>(255, (pusher.frames - fps_from) * 1000UL / (now - fps_since_ms));
+        fps_from = pusher.frames;
+        fps_since_ms = now;
+        state.frame_push_us10 = (uint16_t)min<uint32_t>(pusher.push_us / 10U, 60000U);
+        state.frame_gap_ms = max((uint32_t)state.frame_gap_ms, pusher.takeWorstGapMs());
+    }
+
+    static uint16_t* newPage() {
+        uint16_t* px = (uint16_t*)heap_caps_aligned_alloc(32, Config::FRAME_BYTES_RGB565, MALLOC_CAP_SPIRAM);
+        if (px) memset(px, 0, Config::FRAME_BYTES_RGB565);
+        return px;
+    }
+
+    bool initCanvas() {
+        pages[0] = newPage();
+        if (!pages[0]) return false;
+        canvas.setBuffer(pages[0], 240, 240, 16);
+        canvas.setTextDatum(textdatum_t::middle_center);
+        state.shared_canvas_buf = (uint8_t*)pages[0];
+
+        qr_cache.setPsram(true);
+        qr_cache.setColorDepth(8);
+        qr_cache.createSprite(110, 110);
+        return true;
     }
 
 public:
     DisplayService(AppState& st) : state(st) {}
 
     SongArt& songArt() { return song_art; }
+    uint32_t pusherStackFree() const { return pusher.stackFree(); }
 
     const char* getName() const override { return "Display"; }
 
@@ -132,40 +159,36 @@ public:
         state.saver_num_frames = 0;
     }
 
+    // Режим порятунку: лише те, без чого не показати кілька рядків. Решту сервісів у ньому не запущено
+    void initRescue() {
+        lcd.init();
+        lcd.setRotation(0);
+        if (initCanvas()) drawRescue();
+    }
+
+    void drawRescue() {
+        if (!canvas.getBuffer()) return;
+        ScreenRenderer::drawRescue(canvas, qr_cache, cached_qr_str, sizeof(cached_qr_str), state);
+        pushCanvas();
+    }
+
     void init() override {
         lcd.init();
         lcd.setRotation(0);
         lcd.setBrightness(state.current_lcd_brt);
         lcd.setPivot(120, 120);
 
-        // Головний 240x240 canvas у 80 MHz Octal OPI PSRAM (N16R8):
-        // вивільняє +112.5 КБ внутрішньої DRAM для mbedTLS (wss:// + https:// OTA/Spotify)!
-        canvas.setPsram(true);
-        canvas.setColorDepth(16);
-        if (!canvas.createSprite(240, 240)) {
-            canvas.setPsram(false);
-            canvas.createSprite(240, 240);
-        }
-        canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.setPivot(120, 120);
-
-        state.shared_canvas_buf = (uint8_t*)canvas.getBuffer();
-
-        // Розміщення QR-кешу та Spotify Vinyl у швидкісній Octal OPI PSRAM (80 MHz)
-        // Це миттєво вивільняє +49 КБ внутрішньої SRAM для стабільності сокетів Wi-Fi та TLS!
-        qr_cache.setPsram(true);
-        qr_cache.setColorDepth(8);
-        qr_cache.createSprite(110, 110);
+        // Усі буфери кадру в PSRAM: внутрішня пам'ять потрібна Wi-Fi й шифруванню
+        initCanvas();
+        pages[1]   = newPage();
+        slide_from = newPage();
+        slide_to   = newPage();
+        if (pages[1]) pusher.begin();
 
         vinylSprite.setPsram(true);
         vinylSprite.setColorDepth(16);
         vinylSprite.createSprite(Config::VINYL_DIAMETER, Config::VINYL_DIAMETER);
         vinylSprite.setPivot(68, 68);
-
-        slideSprite.setPsram(true);
-        slideSprite.setColorDepth(16);
-        slideSprite.createSprite(240, 240);
-        slideSprite.fillScreen(HallmarkTheme::BG_PRIMARY);
 
         ScreenRenderer::putDisc(vinylSprite, nullptr);
 
@@ -180,38 +203,54 @@ public:
         }
     }
 
-    // Кадр іде на дисплей рядками: поки один передається через DMA, у другому буфері рахується наступний,
-    // одразу з поворотом і нічним притлумленням (GC9A01 без апаратного BL PWM). Кути поза круглим екраном не передаємо
-    void pushCanvas() {
-        const uint16_t* src = (const uint16_t*)canvas.getBuffer();
-        if (!src) return;
-        const int16_t ang = (state.screen_angle % 360 + 360) % 360;
+    bool deckOnScreen() const { return state.screen_mode == SCREEN_SMART_HUB && !state.tg_unread; }
 
-        // Кут у межах 10° від 0, 90, 180 чи 270 фіксуємо апаратно: пікселі 1:1, без жодного розмиття
-        const uint8_t hw_rot = ((ang + 45) / 90) % 4;
-        int16_t residual = ang - (hw_rot * 90);
-        if (residual > 180) residual -= 360;
-        const bool straight = abs(residual) <= 10;
-        const uint8_t rotation = straight ? hw_rot : 0;
-        if (lcd.getRotation() != rotation) lcd.setRotation(rotation);
-        const float a = straight ? 0.0f : (float)ang * 0.017453293f, c = cosf(a), s = sinf(a);
-        const uint32_t light = (applied_lcd_brt == 0 || applied_lcd_brt > 100) ? 256 : (uint32_t)constrain((int)applied_lcd_brt + 25, 36, 130);
+    // Віддає намальований кадр на екран і дає для наступного інший буфер.
+    // deck: це екран музики, він сам пам'ятає, що в якому буфері лежить; due_ms: коли показати, 0: одразу
+    void pushCanvas(bool deck = false, uint32_t due_ms = 0) {
+        if (!canvas.getBuffer()) return;
+        if (!deck) ScreenRenderer::Footer::forget(canvas.getBuffer());
+        page_deck[page] = deck;
 
-        constexpr int BLOCK = 8;                                    // одне вікно на вісім рядків: команд менше, а зайвих пікселів мало
-        static DMA_ATTR uint16_t s_line[2][240];
-        uint8_t n = 0;
-        lcd.startWrite();
-        for (int top = 0; top < 240; top += BLOCK) {
-            int xa, xb;
-            Gfx::screenChord(top < 120 ? top + BLOCK - 1 : top, xa, xb);
-            lcd.setAddrWindow(xa, top, xb - xa, BLOCK);
-            for (int y = top; y < top + BLOCK; ++y, n ^= 1) {
-                Gfx::turnRow(s_line[n], src, y, xa, xb, c, s, light);
-                lcd.writePixelsDMA((const lgfx::swap565_t*)s_line[n], xb - xa);
+        FramePusher::Frame f;
+        f.px     = (const uint16_t*)canvas.getBuffer();
+        f.angle  = (state.screen_angle % 360 + 360) % 360;
+        f.light  = (applied_lcd_brt == 0 || applied_lcd_brt > 100) ? 256 : (uint16_t)constrain((int)applied_lcd_brt + 25, 36, 130);
+        f.due_ms = due_ms;
+        pusher.push(f);
+        if (!pusher.async()) return;
+        page ^= 1;
+        canvas.setBuffer(pages[page], 240, 240, 16);                // цей буфер уже показано: push() дочекався
+        state.shared_canvas_buf = (uint8_t*)pages[page];
+    }
+
+    // Готує перехід: що на екрані зараз і який екран приїде. Далі кожен кадр лише складає їх поруч
+    void beginSlide(uint32_t now) {
+        const uint8_t last = pusher.async() ? page ^ 1 : page;
+        memcpy(slide_from, pages[last], Config::FRAME_BYTES_RGB565);
+        if (page_deck[last]) Gfx::clearCorners(slide_from);
+        renderCurrentScreen(now);
+        ScreenRenderer::drawPageIndicator(canvas, state);
+        ScreenRenderer::Footer::forget(canvas.getBuffer());
+        memcpy(slide_to, canvas.getBuffer(), Config::FRAME_BYTES_RGB565);
+        if (deckOnScreen()) Gfx::clearCorners(slide_to);
+        slide_seen_ms = state.slide_start_ms = millis();            // відлік, коли все готове: перший крок не стрибає
+    }
+
+    void drawSlide(uint32_t elapsed) {
+        const float p = (float)elapsed / (float)AppState::SLIDE_DURATION_MS;
+        const int offset = constrain((int)((1.0f - powf(1.0f - p, 3.0f)) * 240.0f), 0, 240);
+        uint16_t* out = (uint16_t*)canvas.getBuffer();
+        for (int y = 0; y < 240; ++y, out += 240) {
+            const uint16_t *was = slide_from + y * 240, *next = slide_to + y * 240;
+            if (state.slide_dir > 0) {                              // новий екран насувається справа
+                memcpy(out, was + offset, (240 - offset) * sizeof(uint16_t));
+                memcpy(out + 240 - offset, next, offset * sizeof(uint16_t));
+            } else {                                                // новий екран насувається зліва
+                memcpy(out, next + 240 - offset, offset * sizeof(uint16_t));
+                memcpy(out + offset, was, (240 - offset) * sizeof(uint16_t));
             }
         }
-        lcd.waitDMA();
-        lcd.endWrite();
     }
 
     bool isHighFpsNeeded() const {
@@ -285,79 +324,46 @@ public:
         } else if (state.screen_mode == SCREEN_SMART_HUB) {
             if (state.tg_unread) target_fps = 15;
             else if (state.spotify.playing || state.spotify.isSwitchingOptimistic(now) || state.tonearm_moving || cover_stage.moving() || (now - state.last_user_activity_ms < 1500)) {
-                target_fps = 30;
+                target_fps = cover_stage.moving() ? 60 : state.music_fps;
             } else target_fps = 6;
         }
 
         frame_interval = 1000 / target_fps;
         const uint32_t waited = now - last_frame_ms;
-        if ((waited < frame_interval) && !state.ui_force_dirty && !state.slide_active) return;
+        // Коли кадри й так ідуть часто, позачерговий лише збив би крок
+        if ((waited < frame_interval) && (!state.ui_force_dirty || frame_interval <= 34)) return;
         // Кадр, що почався трохи пізніше, не зсуває наступні: крок лишається рівним
         last_frame_ms = (waited >= frame_interval && waited < 2 * frame_interval) ? last_frame_ms + frame_interval : now;
         state.ui_force_dirty = false;
 
-        // Плавний перехід між екранами (Slide Transition 60 FPS, 240 мс)
+        // Плавний перехід між екранами
         if (state.slide_active) {
-            uint32_t elapsed = now - state.slide_start_ms;
-            if (elapsed >= AppState::SLIDE_DURATION_MS) {
-                state.slide_active = false;
-                slide_snapshot_taken = false;
-            } else {
-                if (!slide_snapshot_taken) {
-                    memcpy(slideSprite.getBuffer(), canvas.getBuffer(), Config::FRAME_BYTES_RGB565);
-                    slide_snapshot_taken = true;
-                }
-
-                renderCurrentScreen(now);
-                ScreenRenderer::drawPageIndicator(canvas, state);
-
-                float p = (float)elapsed / (float)AppState::SLIDE_DURATION_MS;
-                float ease = 1.0f - powf(1.0f - p, 3.0f); // Cubic ease out
-                int16_t offset = (int16_t)(ease * 240.0f);
-                if (offset < 0)   offset = 0;
-                if (offset > 240) offset = 240;
-
-                // Зшиваємо кадри зсуву прямо в canvas, щоб передати через pushCanvas()
-                // Це гарантує 100% збереження кута повороту екрана (state.screen_angle, наприклад 294°)
-                // без жодного смикання чи скидання на 0°!
-                uint16_t* old_buf = (uint16_t*)slideSprite.getBuffer();
-                uint16_t* new_buf = (uint16_t*)canvas.getBuffer();
-                if (old_buf && new_buf && offset > 0 && offset < 240) {
-                    if (state.slide_dir > 0) {
-                        // Зсув вліво (новий екран насувається справа)
-                        for (int y = 0; y < 240; ++y) {
-                            uint16_t* n_row = new_buf + y * 240;
-                            const uint16_t* o_row = old_buf + y * 240;
-                            memmove(n_row + (240 - offset), n_row, offset * sizeof(uint16_t));
-                            memcpy(n_row, o_row + offset, (240 - offset) * sizeof(uint16_t));
-                        }
-                    } else {
-                        // Зсув вправо (новий екран насувається зліва)
-                        for (int y = 0; y < 240; ++y) {
-                            uint16_t* n_row = new_buf + y * 240;
-                            const uint16_t* o_row = old_buf + y * 240;
-                            memmove(n_row, n_row + (240 - offset), offset * sizeof(uint16_t));
-                            memcpy(n_row + offset, o_row, (240 - offset) * sizeof(uint16_t));
-                        }
-                    }
-                } else if (old_buf && new_buf && offset == 0) {
-                    memcpy(new_buf, old_buf, Config::FRAME_BYTES_RGB565);
-                }
-
+            if (slide_from && slide_to && slide_seen_ms != state.slide_start_ms) {
+                beginSlide(now);
+                now = millis();
+            }
+            const uint32_t elapsed = now - state.slide_start_ms;
+            if (slide_from && slide_to && elapsed < AppState::SLIDE_DURATION_MS) {
+                drawSlide(elapsed);
                 pushCanvas();
                 return;
             }
+            state.slide_active = false;
+            slide_seen_ms = 0;
         }
+
+        // Платівка крутиться рівно, якщо рівний крок між кадрами: показуємо за розкладом, а не коли встигли намалювати
+        const bool deck = deckOnScreen();
+        const bool spinning = deck && state.spotify.playing && !cover_stage.moving();
+        state.frame_ms = spinning ? last_frame_ms : 0;
 
         const uint32_t started = micros();
         renderCurrentScreen(now);
         ScreenRenderer::drawPageIndicator(canvas, state);
         ScreenRenderer::drawHudToast(canvas, state, now);
-        const uint32_t drawn = micros();
-        pushCanvas();
-        smooth(state.frame_render_us10, drawn - started);
-        smooth(state.frame_push_us10, micros() - drawn);
-        countFrame(now);
+        smooth(state.frame_render_us10, micros() - started);
+        pushCanvas(deck, spinning ? last_frame_ms + min<uint32_t>(frame_interval, 24) : 0);
+        countFrames(now);
     }
 
     void update() override {
@@ -384,6 +390,7 @@ public:
         if (applied_lcd_brt != effective_lcd_brt) {
             bool was_off = (applied_lcd_brt == 0);
             applied_lcd_brt = effective_lcd_brt;
+            pusher.waitIdle();                                       // дисплеєм керує лише одне ядро водночас
             if (applied_lcd_brt == 0) {
                 lcd.setBrightness(0);
                 lcd.sleep();

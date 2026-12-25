@@ -176,6 +176,7 @@ SmartLamp/
 │   ├── core/
 │   │   ├── AppState.h              # Потокобезпечний стан системи (portMUX_TYPE)
 │   │   ├── BootSafetyGuard.h       # Anti-brick захист і авто-відкат прошивки
+│   │   ├── BootJournal.h           # Останні запуски: чому почалися й чи довго тривали
 │   │   ├── CommandRouter.h         # Маршрутизатор команд і JSON-телеметрія
 │   │   ├── DeviceId.h              # Чим одна лампа відрізняється від іншої
 │   │   ├── StorageService.h        # NVS Preferences + LittleFS (/default_saver.mbx)
@@ -200,6 +201,7 @@ SmartLamp/
 │       ├── SongSwitch.h            # Коли показати нову пісню: лише цілою, наступну з черги одразу
 │       ├── DisplayDriver.h         # LovyanGFX SPI 80 MHz DMA для GC9A01
 │       ├── DisplayService.h        # Стани екрана, переходи, вимір часу кадру
+│       ├── FramePusher.h           # Передає готовий кадр з ядра 0, поки ядро 1 малює наступний
 │       ├── Gfx.h                   # Згладжені лінії, кільця, обертання платівки
 │       ├── HallmarkTheme.h         # Кольори
 │       ├── LampFonts.h             # Шрифт Onest (дані: LampFontData.h)

@@ -216,8 +216,8 @@ public:
                  "\"ack\":%s,"
                  "\"ota\":%u,\"ota_pct\":%u,\"ws_rec\":%u,\"scr_ang\":%d,\"sav_f\":%u,\"anm_f\":%u,"
                  "\"cpu_mhz\":%u,\"chip_t\":%.1f,"
-                 "\"stk_net\":%lu,\"stk_cld\":%lu,\"stk_led\":%lu,"
-                 "\"led_bot\":%u,\"led_bak\":%u,\"led_cnt\":%u,\"led_off\":%u,\"led_rev\":%s,\"led_ma\":%u,\"spd\":%u,\"rgbw\":[%u,%u,%u,%u],\"t_off\":%.1f,\"h_off\":%.0f,\"p_off\":%.0f,\"up\":%lu,\"ota_sha\":\"%s\",\"ota_err\":\"%s\",\"sig\":%u,\"fps\":%u,\"f_ms\":%.1f,\"p_ms\":%.1f}",
+                 "\"stk_net\":%lu,\"stk_cld\":%lu,\"stk_led\":%lu,\"stk_push\":%lu,"
+                 "\"led_bot\":%u,\"led_bak\":%u,\"led_cnt\":%u,\"led_off\":%u,\"led_rev\":%s,\"led_ma\":%u,\"spd\":%u,\"rgbw\":[%u,%u,%u,%u],\"t_off\":%.1f,\"h_off\":%.0f,\"p_off\":%.0f,\"up\":%lu,\"ota_sha\":\"%s\",\"ota_err\":\"%s\",\"sig\":%u,\"fps\":%u,\"f_ms\":%.1f,\"p_ms\":%.1f,\"f_gap\":%u,\"mus_fps\":%u,\"boots\":\"%s\"}",
                  Config::FW_VERSION,
                  state.temperature, state.humidity, send_p, state.pressure_diff, state.light_percent,
                  state.light_mode, getModeNameUa(state.light_mode),
@@ -238,7 +238,7 @@ public:
                  state.ota_in_progress ? 1 : 0, (unsigned int)state.ota_progress.load(), (unsigned int)state.ws_reconnect_cnt,
                  (int)state.screen_angle, (unsigned int)state.saver_num_frames, (unsigned int)state.anim_frames_count,
                  (unsigned int)getCpuFrequencyMhz(), (float)state.chip_temp,
-                 (unsigned long)state.stk_net, (unsigned long)state.stk_cloud, (unsigned long)state.stk_led,
+                 (unsigned long)state.stk_net, (unsigned long)state.stk_cloud, (unsigned long)state.stk_led, (unsigned long)state.stk_push,
                  (unsigned int)state.led_layout.bottom_count, (unsigned int)state.led_layout.back_count,
                  (unsigned int)state.led_layout.totalCount(), (unsigned int)state.led_layout.bottom_offset,
                  state.led_layout.reversed ? "true" : "false",
@@ -247,7 +247,9 @@ public:
                  (unsigned int)state.custom_b, (unsigned int)state.custom_w,
                   state.temp_offset, state.humidity_offset, state.pressure_offset,
                   (unsigned long)(millis() / 1000UL), state.last_ota_sha256, state.ota_error, OTA_SIGNATURE_REQUIRED ? 1u : 0u,
-                 (unsigned)state.frame_fps, state.frame_render_us10 / 100.0f, state.frame_push_us10 / 100.0f);
+                 (unsigned)state.frame_fps, state.frame_render_us10 / 100.0f, state.frame_push_us10 / 100.0f,
+                 (unsigned)state.frame_gap_ms, (unsigned)state.music_fps, state.boot_log);
+        if (for_cloud) state.frame_gap_ms = 0;
     }
 
     static void buildInboxJson(AppState& state, char* out, size_t max_len) {

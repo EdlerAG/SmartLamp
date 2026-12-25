@@ -71,12 +71,13 @@ namespace Gfx {
     // Квадратне зображення size×size, вписане в коло радіуса r і повернуте на deg. Рухається й крутиться
     // з точністю до частки пікселя, тому обертання не «кроками», як у pushRotateZoom. Це найдорожче в кадрі музики,
     // тому src зберігають одразу в процесорному порядку байтів (ScreenRenderer::putDisc)
-    inline void spinDisc(LGFX_Sprite& canvas, const uint16_t* src, int size, float cx, float cy, float r, float deg, const Hole& hole = {}) {
+    // upto: малювати лише до цього радіуса, решту диска вже намальовано на тлі
+    inline void spinDisc(LGFX_Sprite& canvas, const uint16_t* src, int size, float cx, float cy, float r, float deg, const Hole& hole = {}, float upto = 1e9f) {
         uint16_t* buf = (uint16_t*)canvas.getBuffer();
         if (!buf || !src || r < 1.0f) return;
         const float half = (float)size * 0.5f, zoom = half / r, a = deg * 0.017453293f;
         const float dc = cosf(a) * zoom, ds = sinf(a) * zoom;
-        const float lim = r * (half - 1.02f) / half;                 // щоб сусід праворуч і знизу завжди існував
+        const float lim = min(upto, r * (half - 1.02f) / half);      // щоб сусід праворуч і знизу завжди існував
         const int32_t du = (int32_t)(dc * 65536.0f), dv = (int32_t)(-ds * 65536.0f);
         for (int y = max(0, (int)ceilf(cy - lim)); y <= min(W - 1, (int)floorf(cy + lim)); ++y) {
             const float dy = (float)y - cy, chord = sqrtf(max(0.0f, lim * lim - dy * dy));
@@ -148,6 +149,23 @@ namespace Gfx {
         b = min(W, (int)floorf(CX + chord) + 1);
     }
 
+    // Те саме із запасом: поворот округлює координати й може зачепити сусідній піксель
+    inline void seenChord(int y, int& a, int& b) {
+        const float dy = (float)y - CY, chord = sqrtf(max(0.0f, 121.5f * 121.5f - dy * dy));
+        a = max(0, (int)ceilf(CX - chord));
+        b = min(W, (int)floorf(CX + chord) + 1);
+    }
+
+    // Чорні кути поза круглим екраном: потрібні, коли кадр їде вбік і кут потрапляє на видиме місце
+    inline void clearCorners(uint16_t* px) {
+        for (int y = 0; px && y < W; ++y) {
+            int a, b;
+            seenChord(y, a, b);
+            memset(px + y * W, 0, (size_t)a * 2);
+            memset(px + y * W + b, 0, (size_t)(W - b) * 2);
+        }
+    }
+
     // Рядок y екрана, на якому кадр повернуто на кут (c, s): пікселі [xa, xb), поза кругом чорні. light: яскравість 0..256
     inline void turnRow(uint16_t* out, const uint16_t* src, int y, int xa, int xb, float c, float s, uint32_t light) {
         int a, b;
@@ -177,6 +195,7 @@ namespace Gfx {
         uint16_t* shown = nullptr;
         uint16_t* spare = nullptr;
         uint32_t  since = 0, span = 0;      // span: скільки триває перехід зі spare у shown; 0: його немає
+        uint32_t  count = 0;
 
         uint32_t blendAt(uint32_t now) const {
             const float t = constrain((float)(now - since) / (float)span, 0.0f, 1.0f);
@@ -187,6 +206,8 @@ namespace Gfx {
         }
     public:
         bool empty() const { return !shown; }
+        bool fading() const { return span != 0; }
+        uint32_t version() const { return count; }              // нова з кожною показаною картинкою
 
         // Буфер для наступної картинки (nullptr, якщо забракло пам'яті). Доки не викличемо show(), видно попередню
         uint16_t* begin(uint32_t now) {
@@ -198,16 +219,20 @@ namespace Gfx {
 
         void show(uint32_t now, uint32_t fade_ms) {
             std::swap(shown, spare);
+            ++count;
             since = now;
             span = spare ? fade_ms : 0;
         }
 
-        void draw(LGFX_Sprite& canvas, uint32_t now, const Hole& hole = {}) {
+        // Лише те, що видно на круглому екрані, з запасом у піксель для повороту; rows: до якого рядка
+        void draw(LGFX_Sprite& canvas, uint32_t now, const Hole& hole = {}, int rows = W) {
             uint16_t* buf = (uint16_t*)canvas.getBuffer();
             if (!buf || !shown) return;
             if (span && now - since >= span) span = 0;
             const uint32_t k = span ? blendAt(now) : 32;
-            for (int y = 0; y < W; ++y) {
+            for (int y = 0; y < rows; ++y) {
+                int left, right;
+                seenChord(y, left, right);
                 auto part = [&](int a, int b) {
                     if (a >= b) return;
                     const int i = y * W + a;
@@ -215,8 +240,8 @@ namespace Gfx {
                     else mixRow(buf + i, spare + i, shown + i, b - a, k);
                 };
                 int a, b;
-                if (hole.row(y, a, b)) { part(0, a); part(b, W); }
-                else part(0, W);
+                if (hole.row(y, a, b)) { part(left, min(a, right)); part(max(b, left), right); }
+                else part(left, right);
             }
         }
     };
@@ -374,9 +399,11 @@ namespace Gfx {
         Mask  mask;
         float cx, cy, r, width;
     public:
-        Ring(float cx_, float cy_, float r_, float width_) : cx(cx_), cy(cy_), r(r_), width(width_) {
+        // below: лише пікселі від цього рядка й нижче
+        Ring(float cx_, float cy_, float r_, float width_, float below = 0.0f) : cx(cx_), cy(cy_), r(r_), width(width_) {
             const float h = width * 0.5f;
-            buildMask(mask, (uint16_t)(6.2832f * r * (width + 2.5f)) + 64, [this, h](float x, float y, MaskPx& q) {
+            buildMask(mask, (uint16_t)(6.2832f * r * (width + 2.5f)) + 64, [this, h, below](float x, float y, MaskPx& q) {
+                if (y < below) return false;
                 const float dx = x - cx, dy = y - cy;
                 const float d2 = dx * dx + dy * dy;
                 if (d2 < (r - h - 1.0f) * (r - h - 1.0f) || d2 > (r + h + 1.0f) * (r + h + 1.0f)) return false;
@@ -409,8 +436,12 @@ namespace Gfx {
             }
         }
 
-        // Дуга з центром у center (0..1) і напівшириною half, що м'яко згасає до країв
-        void glow(LGFX_Sprite& canvas, float center, float half, uint16_t color, uint8_t alpha = 255) const {
+        uint16_t size() const { return mask.count; }
+        const Mask& pixels() const { return mask; }
+
+        // Дуга з центром у center (0..1) і напівшириною half, що м'яко згасає до країв.
+        // under: що лежить під кільцем (по одному пікселю на піксель маски), якщо в кадрі вже є попереднє світіння
+        void glow(LGFX_Sprite& canvas, float center, float half, uint16_t color, uint8_t alpha = 255, const uint16_t* under = nullptr) const {
             uint16_t* buf = (uint16_t*)canvas.getBuffer();
             if (!buf) return;
             const int c = (int)(center * 4096.0f), h = max(1, (int)(half * 4096.0f));
@@ -419,6 +450,7 @@ namespace Gfx {
                 if (d > 2048) d = 4096 - d;
                 if (d >= h) continue;
                 const uint32_t env = 255U - (uint32_t)(d * 255 / h);
+                if (under) buf[mask.px[i].idx] = under[i];
                 blend(buf + mask.px[i].idx, color, (uint8_t)((((mask.px[i].alpha * env) >> 8) * alpha) >> 8));
             }
         }
@@ -427,6 +459,49 @@ namespace Gfx {
             const float a = frac * 6.2831853f;
             x = cx + sinf(a) * r;
             y = cy - cosf(a) * r;
+        }
+    };
+
+    /**
+     * Кілька фігур, складених в один напівпрозорий малюнок: їхні відстані до краю рахуються раз, а не в кожному кадрі.
+     * Прозорість дізнаємося, намалювавши те саме на чорному й на білому (у різних кадрах, щоб жоден не чекав довго).
+     */
+    class Decal {
+        struct Px { uint16_t idx, add; uint16_t keep; };            // add: власний колір, keep: скільки лишити того, що під ним, 0..32
+        Px*      px = nullptr;
+        uint16_t count = 0, room = 0;
+        int      x0, y0, x1, y1;
+
+        void wipe(uint16_t* buf, uint16_t color) const { for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) buf[y * W + x] = color; }
+    public:
+        Decal(int x0_, int y0_, int x1_, int y1_, uint16_t room_) : room(room_), x0(x0_), y0(y0_), x1(x1_), y1(y1_) { px = (Px*)ps_malloc((size_t)room * sizeof(Px)); }
+
+        bool ready() const { return px != nullptr; }
+
+        // Обидва кроки псують прямокутник у buf: викликати, поки кадр ще не малювали. Спершу білий, потім чорний
+        template <typename F> void onWhite(uint16_t* buf, F paint) {
+            wipe(buf, 0xFFFF);
+            paint();
+            count = 0;
+            for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
+                const uint16_t c = buf[y * W + x];
+                if (c != 0xFFFF && count < room) px[count++] = Px{(uint16_t)(y * W + x), 0, (uint16_t)((__builtin_bswap16(c) >> 5) & 63)};
+            }
+        }
+        template <typename F> void onBlack(uint16_t* buf, F paint) {
+            wipe(buf, 0);
+            paint();
+            for (uint16_t i = 0; i < count; ++i) {
+                px[i].add = buf[px[i].idx];
+                const int on_black = (__builtin_bswap16(px[i].add) >> 5) & 63;
+                px[i].keep = (uint16_t)(max(0, (int)px[i].keep - on_black) * 32 / 63);      // униз: сума не вийде за 31
+            }
+        }
+        void draw(uint16_t* buf) const {
+            for (uint16_t i = 0; i < count; ++i) {
+                uint16_t* p = buf + px[i].idx;
+                *p = px[i].keep ? store((load(px[i].add) + ((load(*p) * px[i].keep >> 5) & WIDE)) & WIDE) : px[i].add;
+            }
         }
     };
 

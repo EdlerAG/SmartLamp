@@ -6,10 +6,12 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include "core/AppState.h"
+#include "core/BootJournal.h"
 #include "Config.h"
 
 class StorageService {
 private:
+    BootJournal journal;
     SemaphoreHandle_t nvs_mutex = nullptr;
     SemaphoreHandle_t fs_mutex  = nullptr;
     bool fs_mounted = false;
@@ -296,6 +298,32 @@ public:
         return true;
     }
 
+    // Записує цей запуск у журнал. Викликати якомога раніше: наступний збій може статися будь-де
+    void openBootJournal(AppState& state, char why) {
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("boot_log", false)) {
+            if (p.getBytesLength("boots") == sizeof(journal.boots)) p.getBytes("boots", journal.boots, sizeof(journal.boots));
+            journal.add(why);
+            p.putBytes("boots", journal.boots, sizeof(journal.boots));
+            p.end();
+        }
+        journal.text(state.boot_log);
+    }
+
+    void tickBootJournal(AppState& state) {
+        if (!journal.live(millis() / 1000UL)) return;
+        journal.text(state.boot_log);
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        if (p.begin("boot_log", false)) {
+            p.putBytes("boots", journal.boots, sizeof(journal.boots));
+            p.end();
+        }
+    }
+
     void loadUserSettings(AppState& state) {
         ensureMutexes();
         RecursiveLock lk(nvs_mutex);
@@ -334,6 +362,7 @@ public:
             if (p.isKey("m_brt"))   state.manual_brt_idx = p.getUChar("m_brt", 2) % 4;
             if (p.isKey("m_pct"))   state.manual_brt_pct = p.getUChar("m_pct", 65);
             if (p.isKey("scr_ang")) state.screen_angle   = (p.getShort("scr_ang", 0) % 360 + 360) % 360;
+            if (p.isKey("mus_fps")) state.music_fps      = AppState::musicFps(p.getUChar("mus_fps", 30));
             if (p.isKey("scr_mod")) state.screen_mode    = p.getUChar("scr_mod", SCREEN_CLIMATE) % MAIN_SCREEN_COUNT;
             if (p.isKey("sp_lnk"))  state.sp_linked      = p.getBool("sp_lnk", false);
             if (p.isKey("sp_view")) state.spotify_view = p.getUChar("sp_view", 0) % 2;
@@ -474,6 +503,7 @@ public:
                 p.putUChar("m_brt", state.manual_brt_idx);
                 p.putShort("scr_ang", state.screen_angle);
                 p.putUChar("m_pct", state.manual_brt_pct);
+                p.putUChar("mus_fps", state.music_fps);
                 p.putUChar("scr_mod", state.screen_mode % MAIN_SCREEN_COUNT);
                 p.putBool("sp_lnk", state.sp_linked);
                 p.putUChar("sp_view", state.spotify_view);

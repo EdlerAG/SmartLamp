@@ -94,6 +94,7 @@ struct AppState {
     volatile uint32_t stk_net   = 0;
     volatile uint32_t stk_cloud = 0;
     volatile uint32_t stk_led   = 0;
+    volatile uint32_t stk_push  = 0;
 
     void triggerCalibratePixel(int16_t px, uint32_t duration_ms = 4000) {
         portENTER_CRITICAL(&mux);
@@ -358,6 +359,11 @@ struct AppState {
     volatile uint16_t frame_render_us10     = 0;    // скільки триває малювання кадру, десятки мкс
     volatile uint16_t frame_push_us10       = 0;    // передача кадру на дисплей, десятки мкс
     volatile uint8_t  frame_fps             = 0;
+    volatile uint16_t frame_gap_ms          = 0;    // найдовша пауза між кадрами від попереднього звіту
+    volatile uint32_t frame_ms              = 0;    // розклад кадру, за яким крутиться платівка; 0: розкладу немає
+    char              boot_log[17]          = "";   // останні запуски, див. BootJournal
+    volatile uint8_t  music_fps             = 30;   // кадрів за секунду, поки крутиться платівка: 30, 45 або 60
+    static uint8_t musicFps(int v) { return v >= 60 ? 60 : (v >= 45 ? 45 : 30); }
 
     void copySpotify(SpotifyTrackInfo& dest) const {
         portENTER_CRITICAL(const_cast<portMUX_TYPE*>(&mux));
