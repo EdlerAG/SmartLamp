@@ -110,6 +110,10 @@ class SpotifyService:
         "_art_retry_at",
         "_art_fail_count",
         "_switch_from_track",
+        "_colors_track",
+        "_next_track",
+        "_queue_checked",
+        "_rendering_track",
         "last_action_error",
     )
 
@@ -166,6 +170,10 @@ class SpotifyService:
         self._last_track_id: str = ""
         self._switch_from_track: str = ""
         self._vinyl_track_id: str = ""      # якому треку належить файл платівки
+        self._colors_track: str = ""        # якому треку належать кольори у стані
+        self._next_track: Optional[Dict[str, Any]] = None  # наступний у черзі, його обкладинка вже намальована
+        self._queue_checked: str = ""       # трек, під кінець якого чергу вже перечитали
+        self._rendering_track: str = ""     # чию обкладинку малюємо просто зараз
         self._vinyl_gen_lock: Optional[asyncio.Lock] = None
         self._token_lock: Optional[asyncio.Lock] = None
         self._token_retry_at: float = 0.0
@@ -200,6 +208,7 @@ class SpotifyService:
                         saved_st["ambi3_rgb"] = [78, 66, 54]
                     self._cached_state.update(saved_st)
                     self._last_track_id = saved_st.get("track_id", "")
+                    self._colors_track = self._last_track_id
                     self._last_ambi_rgb = saved_st.get("ambi_rgb", [54, 48, 44])
                     self._last_ambi2_rgb = saved_st.get("ambi2_rgb", [38, 34, 32])
                     self._last_ambi3_rgb = saved_st.get("ambi3_rgb", [78, 66, 54])
@@ -242,9 +251,22 @@ class SpotifyService:
             cur_st = self.get_cached_state()
             realtime_hub.emit_to_dashboards({"type": "spotify", "spotify": cur_st})
             if to_box:
-                realtime_hub.emit_spotify_to_box(cur_st)
+                realtime_hub.emit_spotify_to_box(self.lamp_state())
         except Exception as emit_err:
             logger.debug("Spotify state emit error: %s", emit_err)
+
+    def lamp_state(self) -> Dict[str, Any]:
+        """Стан для лампи: без кольорів попередньої пісні й разом із наступною, щоб лампа завантажила її наперед."""
+        st = self.get_cached_state()
+        st.pop("cover_url", None)
+        track_id = st.get("track_id")
+        if track_id and self._colors_track != track_id:
+            for key in ("ambi_rgb", "ambi2_rgb", "ambi3_rgb", "is_mono"):
+                st.pop(key, None)
+        upcoming = self._next_track
+        if upcoming and upcoming["track_id"] != track_id and self._has_art(upcoming["track_id"]):
+            st["next"] = upcoming
+        return st
 
     def _save_last_state(self) -> None:
         import orjson
@@ -311,6 +333,7 @@ class SpotifyService:
         self._cached_state["ambi2_rgb"] = ambi2
         self._cached_state["ambi3_rgb"] = ambi3
         self._cached_state["is_mono"] = is_mono
+        self._colors_track = str(self._cached_state.get("track_id") or "")
 
     async def _store_vinyl(self, track_id: str, vinyl_bytes: bytes) -> None:
         await asyncio.to_thread(self._write_vinyl_atomic, vinyl_bytes)
@@ -413,6 +436,8 @@ class SpotifyService:
         self._hub_active = False
         self._vinyl_cache.clear()
         self._cover_cache.clear()
+        self._next_track = None
+        self._colors_track = ""
         self._cached_state = self._empty_state()
         self._applied_seq = self._poll_seq + 1  # відповіді на вже надіслані запити більше не потрібні
         self._poll_seq = self._applied_seq
@@ -556,23 +581,27 @@ class SpotifyService:
                 break
 
     async def _prefetch_next_queue_track(self) -> None:
-        """Pre-fetch next track in queue and pre-generate vinyl RGB565 into cache."""
+        """Малює обкладинку наступного треку черги й повідомляє лампу, щоб та завантажила його, поки грає поточний."""
+        playing = str(self._cached_state.get("track_id") or "")
         try:
             resp = await self._api("GET", "https://api.spotify.com/v1/me/player/queue", timeout=4.0)
             if resp is not None and resp.status_code == 200:
-                data = resp.json()
-                queue = data.get("queue", [])
-                if queue:
-                    next_item = queue[0]
-                    next_tid = next_item.get("id")
-                    if next_tid and next_tid not in self._vinyl_cache:
-                        images = (next_item.get("album") or {}).get("images", [])
-                        art_url = images[1].get("url") if len(images) > 1 else (images[0].get("url") if images else "")
-                        if art_url:
-                            art_resp = await http_pool.get().get(art_url, timeout=5.0)
-                            if art_resp.status_code == 200:
-                                await asyncio.to_thread(self._render_art, next_tid, art_resp.content, 120, 65)
-                                logger.info("Pre-cached vinyl for next queue track: %s (%s)", next_item.get("name"), next_tid)
+                queue = resp.json().get("queue") or []
+                upcoming = self._parse_player({"item": queue[0]}) if queue else {}
+                track_id = upcoming.get("track_id", "")
+                if track_id and not self._has_art(track_id) and upcoming["cover_url"]:
+                    art = await self._download_cover_image(upcoming["cover_candidates"])
+                    if art:
+                        await asyncio.to_thread(self._render_art, track_id, art, 120, 65)
+                        logger.info("Next queue track is ready: %s (%s)", upcoming["title"], track_id)
+                if self._cached_state.get("track_id") != playing:
+                    return  # поки готували, пісня змінилася: про наступну подбає новий виклик
+                known = track_id and track_id != playing and self._has_art(track_id)
+                before = self._next_track
+                self._next_track = {k: upcoming[k] for k in ("track_id", "title", "artist", "duration_ms")} if known else None
+                if self._next_track != before:
+                    from app.core.events import realtime_hub
+                    realtime_hub.emit_spotify_to_box(self.lamp_state())
         except Exception as q_err:
             logger.debug("Spotify queue prefetch error: %s", q_err)
 
@@ -916,6 +945,36 @@ class SpotifyService:
                 logger.warning("Full cover render error: %s", err)
         return entry
 
+    def _has_art(self, track_id: str) -> bool:
+        return track_id in self._vinyl_cache and track_id in self._cover_cache
+
+    async def art_for_lamp(self, track_id: str) -> Optional[bytes]:
+        """
+        Усе, що лампа показує про трек, одним пакетом: «ART1», id (36 байтів), три кольори, is_mono, нулі до 64-го байта,
+        платівка 136x136 і обкладинка 240x240. Лампа перемикає пісню, лише коли має пакет цілим.
+        """
+        if not track_id:
+            return None
+        for _ in range(60):
+            if self._has_art(track_id) or self._rendering_track != track_id:
+                break
+            await asyncio.sleep(0.1)
+        if not self._has_art(track_id):
+            if track_id != self._cached_state.get("track_id"):
+                return None
+            # Після перезапуску сервера файл платівки є, а кешу з обкладинкою ще немає
+            art = await self._download_cover_image([str(self._cached_state.get("cover_url") or "")])
+            if not art:
+                return None
+            bpm, energy = int(self._cached_state.get("bpm") or 120), int(self._cached_state.get("energy") or 65)
+            await asyncio.to_thread(self._render_art, track_id, art, bpm, energy)
+            if not self._has_art(track_id):
+                return None
+        disc, *colors, is_mono = self._vinyl_cache[track_id]
+        head = b"ART1" + track_id.encode("ascii", "ignore")[:35].ljust(36, b"\0")
+        head += bytes(max(0, min(255, int(c))) for rgb in colors for c in rgb) + bytes([bool(is_mono)])
+        return head.ljust(64, b"\0") + disc + self._cover_cache[track_id]
+
     async def ensure_cover_ready(self, track_id: str = "") -> Optional[bytes]:
         """Обкладинка поточного треку на весь екран. Для іншого треку не віддаємо нічого, щоб лампа не показала чужу."""
         current = str(self._cached_state.get("track_id") or "")
@@ -994,6 +1053,7 @@ class SpotifyService:
             "progress_ms": int(data.get("progress_ms") or 0),
             "duration_ms": int(item.get("duration_ms") or 0),
             "playing": bool(data.get("is_playing", False)),
+            "repeat_one": data.get("repeat_state") == "track",
         }
 
     async def fetch_current_playback(self, force: bool = False) -> Dict[str, Any]:
@@ -1087,6 +1147,10 @@ class SpotifyService:
             "energy": self._calc_song_energy(bpm, cur["progress_ms"], cur["duration_ms"]),
         })
         self._progress_ts = measured_at
+        if track_changed or cur["repeat_one"]:
+            self._next_track = None
+        if track_id in self._vinyl_cache:
+            self._apply_vinyl_colors(*self._vinyl_cache[track_id][1:])
         seeked = is_playing and abs(cur["progress_ms"] - expected_ms) > 2500
         self._emit(to_box=track_changed or is_playing != was_playing or seeked)
 
@@ -1102,10 +1166,23 @@ class SpotifyService:
             self._emit()
         if track_changed:
             self._save_last_state()
+        # Чергу могли змінити, поки грала пісня, тому ще раз дивимось у неї під самий кінець
+        near_end = is_playing and cur["duration_ms"] - cur["progress_ms"] < 15000 and self._queue_checked != track_id
+        if near_end:
+            self._queue_checked = track_id
+        if (track_changed or near_end) and not cur["repeat_one"]:
             spawn(self._prefetch_next_queue_track())
 
     async def _refresh_vinyl(self, cur: Dict[str, Any]) -> None:
-        """Готує платівку поточного треку (кеш або рендер) і надсилає її на лампу разом із кольорами."""
+        """Готує платівку поточного треку (кеш або рендер) і повідомляє лампу про кольори. Саму обкладинку вона просить сама."""
+        self._rendering_track = cur["track_id"]
+        try:
+            await self._prepare_vinyl(cur)
+        finally:
+            if self._rendering_track == cur["track_id"]:
+                self._rendering_track = ""
+
+    async def _prepare_vinyl(self, cur: Dict[str, Any]) -> None:
         track_id = cur["track_id"]
         entry = self._vinyl_cache.get(track_id)
         if entry is None:
@@ -1138,11 +1215,6 @@ class SpotifyService:
         self._cached_state["bpm"] = self._bpm_cache.get(track_id, 120)
         self._apply_vinyl_colors(*entry[1:])
         self._emit()
-        try:
-            from app.core.events import realtime_hub
-            realtime_hub.emit_vinyl_to_box(entry[0])
-        except Exception as p_err:
-            logger.debug("Vinyl push to box error: %s", p_err)
         self._save_last_state()
 
     def next_poll_delay(self) -> float:

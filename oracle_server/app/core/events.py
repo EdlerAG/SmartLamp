@@ -165,7 +165,7 @@ class RealtimeHub:
                             last_push_time = now
                             if self._dashboard_clients:
                                 await self.broadcast_to_dashboards({"type": "spotify", "spotify": cur_st})
-                            self.emit_spotify_to_box(cur_st)
+                            self.emit_spotify_to_box(spotify_service.lamp_state())
                     except Exception as poll_err:
                         logger.debug("Spotify poll error in realtime worker: %s", poll_err)
                 await asyncio.sleep(spotify_service.next_poll_delay())
@@ -229,10 +229,6 @@ class RealtimeHub:
     def emit_calendar_to_box(self, cal_event: Optional[Dict[str, Any]]) -> None:
         payload = {"bot_managed": True, "has_cmd": False, "has_more": False, "cal_event": cal_event}
         self._push_to_all(lambda: self.push_to_box(payload))
-
-    def emit_vinyl_to_box(self, vinyl_data: bytes) -> None:
-        if vinyl_data:
-            self._push_to_all(lambda: self.send_bytes_to_box(vinyl_data))
 
     def emit_to_dashboards(self, data: Dict[str, Any]) -> None:
         try:

@@ -49,6 +49,15 @@ def _short_weather(desc: str) -> str:
     return next((word for part, word in _WEATHER_WORDS if part in low), "Хмарно")
 
 
+async def _send_art(track_id: str) -> None:
+    """Обкладинку малюємо й надсилаємо окремою задачею, щоб команди з кнопок не чекали в черзі."""
+    art = await spotify_service.art_for_lamp(track_id)
+    if art:
+        await realtime_hub.send_bytes_to_box(art)
+    else:
+        await realtime_hub.push_to_box({"bot_managed": settings.SERVER_MANAGES_BOT, "has_cmd": False, "has_more": False, "no_art": track_id})
+
+
 def _store_batch_telemetry(points: list, default_light: int = 0) -> int:
     if not points:
         return 0
@@ -106,7 +115,7 @@ async def build_box_sync_response(
         routine_service.sync_timer(payload.tmr, payload.tmr_s, payload.tmr_p, payload.tmr_m)
 
     # 4. Demand-driven опитування Spotify
-    sp_data = await spotify_service.get_sync_state(
+    await spotify_service.get_sync_state(
         box_screen=payload.scr,
         box_unread=payload.unread,
         box_led_mode=payload.m,
@@ -123,11 +132,7 @@ async def build_box_sync_response(
         resp = state_service.pop_next_sync_response(box_ota_sha=box_ota_sha)
 
     resp["sp_linked"] = spotify_service.is_linked()
-    if sp_data:
-        box_sp = dict(sp_data)
-        resp["spotify"] = box_sp
-    elif spotify_service.is_linked():
-        resp["spotify"] = spotify_service.get_cached_state()
+    resp["spotify"] = spotify_service.lamp_state()
 
     # 5. Перевірка світанкового будильника
     alarm_st = routine_service.check_alarm_state()
@@ -286,7 +291,11 @@ async def box_websocket_endpoint(ws: WebSocket):
                     await realtime_hub.push_to_box(pong_resp)
                 continue
 
-            if msg_type == "get_vinyl":
+            if msg_type == "get_art":
+                spawn(_send_art(str(data.get("t") or "")[:36]))
+                continue
+
+            if msg_type == "get_vinyl":         # прошивка до v8.3
                 vinyl_data = await spotify_service.ensure_vinyl_ready()
                 if vinyl_data:
                     await realtime_hub.send_bytes_to_box(vinyl_data)
@@ -367,6 +376,15 @@ async def download_spotify_cover(t: str = Query("", description="Трек, об�
     if not cover:
         raise HTTPException(status_code=404, detail="Cover not ready")
     return Response(cover, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/v5/spotify/art.bin")
+async def download_spotify_art(t: str = Query("", max_length=36, description="Трек"), _: str = Depends(verify_box_download)):
+    """Той самий пакет, що й за командою get_art: для лампи, у якої WebSocket зараз не працює."""
+    art = await spotify_service.art_for_lamp(t)
+    if not art:
+        raise HTTPException(status_code=404, detail="Art not ready")
+    return Response(art, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/v5/media/live.mbx")
