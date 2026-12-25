@@ -211,7 +211,7 @@ SmartLamp/
 │       ├── DisplayDriver.h         # LovyanGFX SPI 80 MHz DMA для GC9A01
 │       ├── DisplayService.h        # Стани екрана, переходи, вимір часу кадру
 │       ├── FramePace.h             # Плавна яскравість і нерухомий екран, який не передають удруге
-│       ├── FramePusher.h           # Передає готовий кадр з ядра 0, поки ядро 1 малює наступний
+│       ├── FramePusher.h           # Передає кадр з ядра 0 рівномірно, поки ядро 1 малює наступний
 │       ├── Gfx.h                   # Згладжені лінії, кільця, обертання платівки
 │       ├── HallmarkTheme.h         # Кольори
 │       ├── LampFonts.h             # Шрифт Onest (дані: LampFontData.h)

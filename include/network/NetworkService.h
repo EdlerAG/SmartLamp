@@ -364,8 +364,8 @@ public:
             case NetMode::CONNECTED:
                 if (WiFi.status() == WL_CONNECTED) {
                     scanner.checkAsyncScan();
-                    // Адаптивний Modem Sleep: коли лампа давно спокійна, у тихі години або DND радіо дрімає між маяками роутера
-                    bool quiet = (state.quiet_hours_active || state.dnd_mode || state.isCalm(millis())) && !state.audio_playing && !state.ota_in_progress && !state.tls_in_flight &&
+                    // Modem Sleep лише з вимкненим екраном: радіо прокидається десять разів на секунду, і від цих ривків струму екран підморгував би
+                    bool quiet = state.current_lcd_brt == 0 && (state.quiet_hours_active || state.dnd_mode || state.isCalm(millis())) && !state.audio_playing && !state.ota_in_progress && !state.tls_in_flight &&
                                  !state.isMusicOn(millis());
                     if (quiet != modem_sleep_now) {
                         modem_sleep_now = quiet;

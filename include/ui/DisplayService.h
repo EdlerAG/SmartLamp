@@ -46,31 +46,48 @@ private:
     char     cached_qr_str[160] = "";
     float    vinyl_angle        = 0.0f;
 
-    static bool advanceAndCopyMbxFrame(
-        const uint8_t* psram_buf,
-        uint8_t num_frames,
-        uint8_t fps,
-        uint8_t* shared_canvas,
-        uint32_t now,
-        uint32_t& last_tick_ms,
-        uint8_t& cur_frame
-    ) {
-        if (!psram_buf || num_frames == 0 || !shared_canvas) return false;
-        bool advanced = false;
-        if (num_frames > 1) {
+    // Наступний кадр гіфки чи світіння готується між кадрами, по кілька рядків: без ривка навантаження щоразу, як настає його час
+    struct Ahead {
+        const uint16_t* src = nullptr;                              // кадр гіфки
+        bool glow = false;                                          // або світіння годинника
+        int  rows = 0;                                              // стільки рядків уже на полотні
+    } ahead;
+    uint32_t glow_text = 0;                                         // який текст стоїть поверх світіння
+
+    bool preparing() const { return (ahead.src || ahead.glow) && ahead.rows < Gfx::W; }
+
+    void prepareAhead(int rows) {
+        uint16_t* px = (uint16_t*)canvas.getBuffer();
+        if (!px || !preparing()) return;
+        const int to = min(Gfx::W, ahead.rows + rows);
+        if (ahead.glow) Gfx::auraUnder(px, lastPage(), glow_map, ahead.rows, to);
+        else memcpy(px + ahead.rows * Gfx::W, ahead.src + ahead.rows * Gfx::W, (size_t)(to - ahead.rows) * Gfx::W * 2);
+        ahead.rows = to;
+    }
+
+    static const uint16_t* gifFrame(const uint8_t* buf, uint8_t i) { return (const uint16_t*)(buf + sizeof(MbxHeader) + (size_t)i * Config::FRAME_BYTES_RGB565); }
+
+    // Кладе на полотно кадр гіфки, який має йти зараз. Повертає наступний, щоб готувати його заздалегідь
+    const uint16_t* playGif(const uint8_t* buf, uint8_t frames, uint8_t fps, uint32_t now, uint32_t& tick, uint8_t& cur) {
+        if (!buf || frames == 0 || !canvas.getBuffer()) return nullptr;
+        if (frames > 1) {
             // Рахуємо від розкладу, а не від цього кадру: інакше запізнення на мілісекунду пропускало кадр гіфки
-            const int32_t delay_ms = 1000 / (fps > 0 ? fps : 12), waited = (int32_t)(now - last_tick_ms);
+            const int32_t delay_ms = 1000 / (fps > 0 ? fps : 12), waited = (int32_t)(now - tick);
             if (waited + 4 >= delay_ms) {
-                last_tick_ms = waited < 2 * delay_ms ? last_tick_ms + delay_ms : now;
-                cur_frame = (cur_frame + 1) % num_frames;
-                advanced = true;
+                tick = waited < 2 * delay_ms ? tick + delay_ms : now;
+                cur = (cur + 1) % frames;
             }
         }
-        if (cur_frame >= num_frames) cur_frame = 0;
-        const uint8_t* frame_ptr = psram_buf + sizeof(MbxHeader) + ((size_t)cur_frame * Config::FRAME_BYTES_RGB565);
-        memcpy(shared_canvas, frame_ptr, Config::FRAME_BYTES_RGB565);
-        return advanced;
+        if (cur >= frames) cur = 0;
+        const uint16_t* src = gifFrame(buf, cur);
+        if (ahead.src != src || pace.wasForced()) {                 // готували не той кадр або гіфку щойно замінили
+            ahead = Ahead();
+            ahead.src = src;
+        }
+        prepareAhead(Gfx::W);
+        return frames > 1 ? gifFrame(buf, (cur + 1) % frames) : nullptr;
     }
+    const uint16_t* gif_next = nullptr;
 
     SongArt                    song_art;
     ScreenRenderer::CoverStage cover_stage;
@@ -223,6 +240,7 @@ public:
     // Повертає, чи на екрані тепер саме цей кадр
     bool pushCanvas(bool deck = false, uint32_t due_ms = 0) {
         glow_ready = false;
+        ahead = Ahead();
         if (!canvas.getBuffer()) return false;
         if (!deck) ScreenRenderer::Footer::forget(canvas.getBuffer());
         page_deck[page] = deck;
@@ -233,6 +251,8 @@ public:
         const uint32_t now = millis();
         f.light  = light.at(now);
         f.due_ms = due_ms;
+        // Щойно лампи торкнулися, кадр іде одразу; решту часу навантаження рівне
+        if (!deck && pace.every() >= 33 && !state.isActiveWithin(now, 1000)) f.spread_ms = (uint8_t)min<uint32_t>(pace.every() * 4 / 5, 80);
         // Коли на екрані мало що рухається, такий самий кадр удруге не передаємо
         const bool same = pace.every() >= 66 && pusher.async() && f.light == sent_light && f.angle == sent_angle && samePicture();
         if (same && still.canSkip(now)) { rested = true; return true; }
@@ -299,7 +319,7 @@ public:
     // Скільки можна відпочити до наступного кадру. Кнопки не чекають довше за 15 мс
     uint32_t restMs() const {
         if (applied_lcd_brt == 0) return 15;
-        const int32_t left = pace.left(millis()), most = isHighFpsNeeded() ? 4 : 15;
+        const int32_t left = pace.left(millis()), most = preparing() ? 3 : isHighFpsNeeded() ? 4 : 15;
         return left < 1 ? 1 : (uint32_t)min(left, most);
     }
 
@@ -310,7 +330,7 @@ public:
 
     // Вікно разом із підказкою. Текст під нею перемальовуємо, лише коли він змінився: плашка тоді їде вниз плавно
     void renderWithHud(uint32_t now) {
-        backdrop = ScreenRenderer::withHud(canvas, state, now, slide_to, backdrop && !pace.wasForced(), [&] {
+        backdrop = ScreenRenderer::withHud(canvas, state, now, slide_to, backdrop && !pace.wasForced() && !pace.wasTicked(), [&] {
             renderCurrentScreen(now);
             ScreenRenderer::drawPageIndicator(canvas, state);
         });
@@ -320,7 +340,7 @@ public:
         // Кожен екран сам замальовує весь кадр
         switch (state.screen_mode) {
             case SCREEN_CLIMATE:
-                ScreenRenderer::drawClimate(canvas, state, now);
+                ScreenRenderer::drawClimate(canvas, state, now, glow_map);
                 break;
 
             case SCREEN_TIMER:
@@ -331,13 +351,8 @@ public:
                 // Поки нова гіфка завантажується у psram_anim_buf, далі грає збережена
                 const bool saver = state.saver_loaded && state.saver_num_frames > 0;
                 const bool anim  = !saver && !state.canvas_loading && state.anim_frames_count > 0;
-                if (saver) {
-                    advanceAndCopyMbxFrame(state.psram_saver_buf, state.saver_num_frames, state.saver_fps,
-                                           state.shared_canvas_buf, now, last_saver_tick_ms, cur_saver_frame);
-                } else if (anim) {
-                    advanceAndCopyMbxFrame(state.psram_anim_buf, state.anim_frames_count, state.anim_fps,
-                                           state.shared_canvas_buf, now, last_anim_tick_ms, cur_anim_frame);
-                }
+                if (saver)     gif_next = playGif(state.psram_saver_buf, state.saver_num_frames, state.saver_fps, now, last_saver_tick_ms, cur_saver_frame);
+                else if (anim) gif_next = playGif(state.psram_anim_buf, state.anim_frames_count, state.anim_fps, now, last_anim_tick_ms, cur_anim_frame);
                 ScreenRenderer::drawLivingGif(canvas, state, now, saver || anim);
                 break;
             }
@@ -347,14 +362,18 @@ public:
                 break;
 
             default:
-                ScreenRenderer::drawClimate(canvas, state, now);
+                ScreenRenderer::drawClimate(canvas, state, now, glow_map);
                 break;
         }
     }
 
     void renderNormalScreens(uint32_t now) {
         const uint32_t every = ScreenPace::normal(state, now, cover_stage.moving());
-        if (!due(now, every, ScreenPace::tick(state))) return;
+        if (!due(now, every, ScreenPace::tick(state))) {
+            prepareAhead(max<int>(10, 240 * 4 / every + 1));        // цикл заходить сюди кожні 3 мс: до свого часу кадр готовий
+            return;
+        }
+        gif_next = nullptr;
 
         // Плавний перехід між екранами
         if (state.slide_active) {
@@ -378,18 +397,26 @@ public:
         state.frame_ms = spinning ? pace.lastMs() : 0;
 
         const uint32_t started = micros();
-        // «Жива аура» дихає під нерухомим текстом: повністю малюємо раз на секунду, а між цим міняємо лише світіння
-        const bool breathes = glow_map && state.screen_mode == SCREEN_CLIMATE && state.climate_bg_style == 1 && !state.isHudActive(now);
-        const ScreenRenderer::ClimateGlow glow = ScreenRenderer::climateGlow(state, now);
-        if (breathes && glow_ready && !pace.wasForced()) {
-            Gfx::auraUnder((uint16_t*)canvas.getBuffer(), lastPage(), glow_map, glow.center, glow.edge);
+        // Під текстом годинника міняються лише світіння й секунди: сам текст малюємо раз на п'ять секунд або коли він став інший
+        const bool climate = glow_map && state.screen_mode == SCREEN_CLIMATE && !was_busy;
+        const uint32_t text = ScreenRenderer::climateTextKey(now);
+        if (climate && glow_ready && ahead.glow && text == glow_text && !pace.wasForced()) {
+            prepareAhead(Gfx::W);
+            ScreenRenderer::drawBezel(canvas, ScreenRenderer::currentSecond(state), ScreenRenderer::climateGlow(state, now).accent);
         } else {
             renderWithHud(now);
-            if (breathes) Gfx::auraVisible((const uint16_t*)canvas.getBuffer(), glow.center, glow.edge, glow_map);
+            glow_text = text;
         }
         smooth(state.frame_render_us10, micros() - started);
         const bool shown = pushCanvas(deck, spinning ? pace.lastMs() + min<uint32_t>(pace.every(), 24) : 0);
-        glow_ready = breathes && shown;
+        glow_ready = climate && shown;
+        if (glow_ready) {
+            const ScreenRenderer::ClimateGlow glow = ScreenRenderer::climateGlow(state, now + every);
+            Gfx::auraMix(glow.center, glow.edge);
+            ahead.glow = true;
+        } else if (gif_next && shown) {
+            ahead.src = gif_next;
+        }
         countFrames(now);
     }
 
@@ -562,9 +589,11 @@ public:
         // 2. Пріоритет: Тимчасове спливаюче медіа з Telegram
         // (ТІЛЬКИ коли діє активний таймер показу media_expire_ms > 0 і ми НЕ на екрані заставки SCREEN_LIVING_GIF)
         if (state.isCustomFrameActive(now) && state.media_expire_ms > 0 && state.screen_mode != SCREEN_LIVING_GIF) {
-            if (due(now, ScreenPace::media(state, now))) {
-                advanceAndCopyMbxFrame(state.psram_anim_buf, state.anim_frames_count, state.anim_fps,
-                                       state.shared_canvas_buf, now, last_anim_tick_ms, cur_anim_frame);
+            const uint32_t every = ScreenPace::media(state, now);
+            if (!due(now, every)) {
+                prepareAhead(max<int>(10, 240 * 4 / every + 1));
+            } else {
+                gif_next = playGif(state.psram_anim_buf, state.anim_frames_count, state.anim_fps, now, last_anim_tick_ms, cur_anim_frame);
 
                 static const Gfx::Ring s_media_ring(Gfx::CX, Gfx::CY, 118.0f, 3.0f);
                 s_media_ring.fill(canvas, Gfx::pack(state.ambi_r, state.ambi_g, state.ambi_b));
@@ -574,7 +603,7 @@ public:
                 if (state.isHudActive(now)) Gfx::dim(canvas, 12);
                 ScreenRenderer::drawHudToast(canvas, state, now);
 
-                pushCanvas();
+                if (pushCanvas()) ahead.src = gif_next;
             }
             return;
         } else if (state.anim_frames_count > 0 && !state.canvas_loading && state.media_expire_ms > 0 && (int32_t)(now - state.media_expire_ms) >= 0) {

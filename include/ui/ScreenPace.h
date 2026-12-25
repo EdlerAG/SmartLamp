@@ -8,7 +8,7 @@
  */
 class ScreenPace {
     uint32_t last_ms = 0, every_ms = 33, shown_tick = 0;
-    bool     forced = false;
+    bool     forced = false, ticked = false, tick_waits = false;
 public:
     static constexpr uint32_t STILL_MS = 2000;                      // вікно саме скаже, коли зміниться: tick або ui_force_dirty
     static constexpr uint32_t PULSE_MS = 60000;                     // пульсування кличе хвилину, далі світить рівно
@@ -17,20 +17,22 @@ public:
     uint32_t every() const { return every_ms; }
     uint32_t lastMs() const { return last_ms; }
     bool     wasForced() const { return forced; }                   // кадр малюють, бо щось змінилося, а не за розкладом
+    bool     wasTicked() const { return ticked; }                   // або бо настала нова секунда
     bool     moving() const { return every_ms <= 34; }
     int32_t  left(uint32_t now) const { return (int32_t)(last_ms + every_ms - now); }
 
     // tick: те, що видно на екрані й міняється саме (секунда, відсоток). Щойно інше, малюємо одразу
     bool due(AppState& s, uint32_t now, uint32_t every, uint32_t tick = 0) {
-        if (tick != shown_tick) { shown_tick = tick; s.ui_force_dirty = true; }
+        if (tick != shown_tick) { shown_tick = tick; tick_waits = true; }
         every_ms = every;
         const uint32_t waited = now - last_ms;
         // Коли кадри й так ідуть часто, позачерговий лише збив би крок
-        if (waited < every && (!s.ui_force_dirty || every <= 34)) return false;
+        if (waited < every && ((!s.ui_force_dirty && !tick_waits) || every <= 34)) return false;
         // Кадр, що почався трохи пізніше, не зсуває наступні: крок лишається рівним
         last_ms = (waited >= every && waited < 2 * every) ? last_ms + every : now;
         forced = s.ui_force_dirty;
-        s.ui_force_dirty = false;
+        ticked = tick_waits;
+        s.ui_force_dirty = tick_waits = false;
         return true;
     }
 
@@ -82,7 +84,7 @@ public:
     }
 
     static uint32_t tick(const AppState& s) {
-        if (s.screen_mode == SCREEN_CLIMATE) return (uint32_t)time(nullptr);
+        if (s.screen_mode == SCREEN_CLIMATE) return s.climate_bg_style == 1 ? 0 : (uint32_t)time(nullptr);
         if (s.screen_mode == SCREEN_TIMER)   return s.timer_active ? s.timerLeftSeconds() + 1U : 0;
         return 0;
     }

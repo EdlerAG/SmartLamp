@@ -16,6 +16,7 @@ public:
         int16_t  angle = 0;                                         // поворот екрана в корпусі, 0..359
         uint16_t light = 256;                                       // яскравість 0..256: GC9A01 без власного притлумлення
         uint32_t due_ms = 0;                                        // коли показати; 0: одразу
+        uint8_t  spread_ms = 0;                                     // розтягнути передачу на стільки: десять коротких ривків струму на секунду видно оком, рівну течію ні
         bool     rested = false;                                    // перед ним екран навмисно стояв: це не затримка
     };
 
@@ -67,6 +68,7 @@ private:
     TaskHandle_t      task = nullptr;
     SemaphoreHandle_t idle = nullptr;
     Frame             frame;
+    volatile bool     hurry = false;                                // на кадр, що передається, вже чекають: далі без пауз
     volatile bool     pending = false;                              // у frame лежить кадр, якого ще не передали
     uint32_t          stuck_since_ms = 0;
     uint32_t          last_us = 0;
@@ -76,7 +78,10 @@ private:
 
     // Нескінченно не чекаємо: через один кадр не мають зупинитися кнопки, світло й таймер
     bool takeIdle() {
-        if (xSemaphoreTake(idle, pdMS_TO_TICKS(WAIT_MS)) == pdTRUE) { stuck_since_ms = 0; return true; }
+        hurry = true;
+        const bool taken = xSemaphoreTake(idle, pdMS_TO_TICKS(WAIT_MS)) == pdTRUE;
+        hurry = false;
+        if (taken) { stuck_since_ms = 0; return true; }
         const uint32_t now = millis();
         if (!stuck_since_ms) stuck_since_ms = now ? now : 1;
         if (stalls < 65535) stalls = stalls + 1;
@@ -119,8 +124,14 @@ private:
         constexpr int BLOCK = 8;                                    // одне вікно на вісім рядків: команд менше, а зайвих пікселів мало
         static DMA_ATTR uint16_t s_line[2][240];
         uint8_t n = 0;
+        uint32_t rest_us = 0;
         lcd.startWrite();
         for (int top = 0; top < 240; top += BLOCK) {
+            if (f.spread_ms) {
+                const uint32_t from = micros(), at = started + (uint32_t)f.spread_ms * 1000U * top / 240U;
+                for (int32_t left; !hurry && (left = (int32_t)(at - micros())) >= 1000;) vTaskDelay(pdMS_TO_TICKS(min<int32_t>(left / 1000, 3)));
+                rest_us += micros() - from;
+            }
             int xa, xb;
             Gfx::screenChord(top < 120 ? top + BLOCK - 1 : top, xa, xb);
             lcd.setAddrWindow(xa, top, xb - xa, BLOCK);
@@ -131,7 +142,7 @@ private:
         }
         lcd.waitDMA();
         lcd.endWrite();
-        push_us = micros() - started;
+        push_us = micros() - started - rest_us;
         ++frames;
     }
 };

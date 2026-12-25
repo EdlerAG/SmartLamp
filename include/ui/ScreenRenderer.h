@@ -643,23 +643,18 @@ namespace ScreenRenderer {
     }
 
     // «Жива аура»: світіння дихає в тон музики або поточного медіа
-    struct ClimateGlow { Gfx::Rgb center, edge; uint16_t accent; };
+    struct ClimateGlow { Gfx::Tone center, edge; uint16_t accent; };
     inline ClimateGlow climateGlow(const AppState& state, uint32_t now) {
         if (state.climate_bg_style != 1) return {{38, 32, 27}, {5, 4, 4}, T::ACCENT_AMBER};
         float r = state.ambi_r, g = state.ambi_g, b = state.ambi_b;
         if (r + g + b < 12.0f) { r = 54; g = 48; b = 44; }
         const float f = 0.40f + 0.07f * sinf((float)now * 0.0015f);
-        return {{(uint8_t)(r * f), (uint8_t)(g * f), (uint8_t)(b * f)},
-                {(uint8_t)(r * 0.07f), (uint8_t)(g * 0.07f), (uint8_t)(b * 0.07f)},
+        return {{r * f, g * f, b * f}, {r * 0.07f, g * 0.07f, b * 0.07f},
                 Gfx::pack((uint8_t)min(255.0f, r * 0.7f + 90.0f), (uint8_t)min(255.0f, g * 0.7f + 90.0f), (uint8_t)min(255.0f, b * 0.7f + 90.0f))};
     }
 
-    inline void drawClimate(LGFX_Sprite& canvas, AppState& state, uint32_t now) {
-        const ClimateGlow glow = climateGlow(state, now);
-        const uint16_t accent = glow.accent;
-        Gfx::aura(canvas, glow.center, glow.edge);
-        drawBezel(canvas, currentSecond(state), accent);
-
+    // Усе, крім світіння й секунд
+    inline void drawClimateText(LGFX_Sprite& canvas, AppState& state, uint32_t now, uint16_t accent) {
         // Дата
         char buf[48];
         if (state.time_synced) {
@@ -739,6 +734,18 @@ namespace ScreenRenderer {
 
         drawClimateFooter(canvas, state, now, accent);
     }
+
+    // glow_map запам'ятовує, де видно саме світіння: наступні кадри міняють лише його й секунди
+    inline void drawClimate(LGFX_Sprite& canvas, AppState& state, uint32_t now, uint8_t* glow_map = nullptr) {
+        const ClimateGlow glow = climateGlow(state, now);
+        Gfx::aura(canvas, glow.center, glow.edge);
+        drawClimateText(canvas, state, now, glow.accent);
+        if (glow_map) Gfx::auraVisible((const uint16_t*)canvas.getBuffer(), glow_map);
+        drawBezel(canvas, currentSecond(state), glow.accent);
+    }
+
+    // Нижній рядок і подія змінюють одне одного щоп'ять секунд; про решту скаже ui_force_dirty
+    inline uint32_t climateTextKey(uint32_t now) { return now / 5000UL; }
 
     // ======================================================================== Екран 2: жива заставка
 
@@ -1450,7 +1457,7 @@ namespace ScreenRenderer {
 
         if (state.timer_done) {
             const float pulse = (sinf((float)now * 0.004f) + 1.0f) * 0.5f;
-            Gfx::aura(canvas, {(uint8_t)(52 + 40 * pulse), (uint8_t)(34 + 22 * pulse), (uint8_t)(25 + 14 * pulse)}, {6, 5, 4});
+            Gfx::aura(canvas, {52 + 40 * pulse, 34 + 22 * pulse, 25 + 14 * pulse}, {6, 5, 4});
             s_ring.fill(canvas, accent, (uint8_t)(130 + 125 * pulse));
             char buf[24];
             snprintf(buf, sizeof(buf), "%u хв минуло", (unsigned)(state.timer_total_ms / 60000UL));

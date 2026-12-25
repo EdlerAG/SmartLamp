@@ -99,7 +99,7 @@ static void paceTest(AppState&s){ using namespace ScreenRenderer; base(s); s.onb
   auto truth=[&](){ canvas.setBuffer(full,240,240,16); window(); hud(s); canvas.setBuffer(shown,240,240,16); };
   canvas.setBuffer(shown,240,240,16);
   while(g_ms-from<(uint32_t)seconds*1000){ g_ms+=5; event((int)(g_ms-from)); s.updateTimer(g_ms); const uint8_t busy=(s.isHudActive(g_ms)?1:0)|(AppState::ago(g_ms,s.last_screen_switch_ms)<=2500?4:0); if(was&~busy)s.ui_force_dirty=true; was=busy;
-   if(pace.due(s,g_ms,ScreenPace::normal(s,g_ms,false),ScreenPace::tick(s))){ kept=withHud(canvas,s,g_ms,store,kept&&!pace.wasForced(),window); frames++; truth(); if(!same()){printf("%s: кадр на %u мс не такий, як треба\n",name,g_ms-from);exit(7);} }
+   if(pace.due(s,g_ms,ScreenPace::normal(s,g_ms,false),ScreenPace::tick(s))){ kept=withHud(canvas,s,g_ms,store,kept&&!pace.wasForced()&&!pace.wasTicked(),window); frames++; truth(); if(!same()){printf("%s: кадр на %u мс не такий, як треба\n",name,g_ms-from);exit(7);} }
    else if(still&&g_ms%20==0){ truth(); late=same()?0:late+20; worst=std::max(worst,late); if(late>60&&!(s.isHudActive(g_ms)&&s.hud_until_ms-g_ms<=ScreenPace::HUD_OUT_MS)){printf("%s: на %u мс екран відстав\n",name,g_ms-from);exit(7);} } }
   const int rate=frames*60/seconds; printf("%-38s %5d кадрів за хвилину%s\n",name,rate,still?", на склі завжди правильно":""); if(rate>most){printf("забагато\n");exit(7);} };
  auto nothing=[](int){}; auto quiet=[&](){ s.hud_until_ms=0; s.last_user_activity_ms=g_ms-ScreenPace::PULSE_MS-1000; s.last_screen_switch_ms=g_ms-9000; };
@@ -111,13 +111,21 @@ static void paceTest(AppState&s){ using namespace ScreenRenderer; base(s); s.onb
  s.timerStart(25); s.timerStartPause(); live("таймер на паузі, перша хвилина",55,false,120,920,nothing); g_ms+=6000; live("таймер на паузі далі",60,true,120,34,nothing); s.timerStop(); quiet();
  s.screen_mode=SCREEN_SMART_HUB; s.setTelegramData("Максим","Доброго ранку! Кава вже на столі, не забудь парасольку, після обіду обіцяють дощ. Увечері заїду по тебе о сьомій, а потім підемо гуляти на набережну"); s.tg_unread=true; s.registerActivity();
  live("повідомлення, перша хвилина",55,false,120,1210,nothing); g_ms+=6000; live("повідомлення далі",60,false,120,124,nothing); s.tg_unread=false; s.screen_mode=SCREEN_LIVING_GIF; live("годинник зі стрілками",20,false,120,1210,nothing); }
-// «Жива аура»: текст береться з попереднього кадру, міняється лише світіння. Через секунду різниця має бути непомітна навіть на краях літер
-static void glowTest(AppState&s){ using namespace ScreenRenderer; base(s); s.climate_bg_style=1; static uint16_t page[2][57600],full[57600]; static uint8_t map[57600]; int worst=0,wrong=0,n=0;
- for(auto rgb:std::vector<std::array<int,3>>{{0,0,0},{255,60,40},{60,120,255},{255,255,255}}){ s.ambi_r=rgb[0];s.ambi_g=rgb[1];s.ambi_b=rgb[2];
-  for(int i=0;i<200;i++){ g_ms+=100; canvas.setBuffer(page[n],240,240,16); const ClimateGlow now=climateGlow(s,g_ms); if(i%10==0){drawClimate(canvas,s,g_ms);Gfx::auraVisible(page[n],now.center,now.edge,map);} else Gfx::auraUnder(page[n],page[n^1],map,now.center,now.edge);
+// Годинник: текст береться з попереднього кадру, міняються лише світіння й секунди. Краї літер за п'ять секунд не мають помітно відстати
+static void glowTest(AppState&s){ using namespace ScreenRenderer; base(s); static uint16_t page[2][57600],full[57600]; static uint8_t map[57600]; int worst=0,wrong=0,n=0,at=0;
+ for(int style=0;style<2;style++)for(auto rgb:std::vector<std::array<int,3>>{{0,0,0},{255,60,40},{60,120,255},{255,255,255}}){ s.climate_bg_style=style; s.ambi_r=rgb[0];s.ambi_g=rgb[1];s.ambi_b=rgb[2]; uint32_t text=0;
+  for(int i=0;i<200;i++){ g_ms+=100; canvas.setBuffer(page[n],240,240,16); const ClimateGlow now=climateGlow(s,g_ms);
+   if(i==0||climateTextKey(g_ms)!=text){drawClimate(canvas,s,g_ms,map);text=climateTextKey(g_ms);} else {Gfx::auraMix(now.center,now.edge);for(int y=0;y<240;y+=10)Gfx::auraUnder(page[n],page[n^1],map,y,y+10);drawBezel(canvas,currentSecond(s),now.accent);}
    canvas.setBuffer(full,240,240,16); drawClimate(canvas,s,g_ms);
-   for(int y=0;y<240;y++){int a,b;Gfx::seenChord(y,a,b);for(int x=a;x<b;x++){const int k=y*240+x,d=worstDiff(page[n][k],full[k]);if(!d)continue;int&most=map[k]!=255?wrong:worst;most=std::max(most,d);}} n^=1; } }
- printf("жива аура: світіння відрізняється щонайбільше на %d, краї літер на %d з 31\n",wrong,worst); if(wrong>1||worst>3)exit(8);
- bench("вікно: жива аура, лише світіння",[&](int){g_ms+=100;const ClimateGlow c=climateGlow(s,g_ms);Gfx::auraUnder(page[n],page[n^1],map,c.center,c.edge);}); s.climate_bg_style=0; }
+   for(int y=0;y<240;y++){int a,b;Gfx::seenChord(y,a,b);for(int x=a;x<b;x++){const int k=y*240+x,d=worstDiff(page[n][k],full[k]);if(!d)continue;int&most=map[k]!=255?wrong:worst;if(d>most&&map[k]!=255)at=k;most=std::max(most,d);}} n^=1; } }
+ printf("годинник зі світінням: тло відрізняється щонайбільше на %d (%d,%d), краї літер на %d з 31\n",wrong,at%240,at/240,worst); if(wrong>1||worst>5)exit(8);
+ bench("вікно: годинник, лише світіння",[&](int){g_ms+=100;const ClimateGlow c=climateGlow(s,g_ms);canvas.setBuffer(page[n],240,240,16);Gfx::auraMix(c.center,c.edge);Gfx::auraUnder(page[n],page[n^1],map,0,240);drawBezel(canvas,currentSecond(s),c.accent);}); s.climate_bg_style=0; }
+// Повільне світіння має текти і вдень, і на притлумленому екрані: світло всього екрана між сусідніми кадрами не стрибає
+static void flickerTest(){ static uint16_t row[240]; auto level=[](uint16_t v){v=__builtin_bswap16(v);return 0.21*pow((v>>11)/31.0,2.2)+0.72*pow(((v>>5)&63)/63.0,2.2)+0.07*pow((v&31)/31.0,2.2);}; double most=0;
+ for(auto rgb:std::vector<std::array<int,3>>{{54,48,44},{200,90,60},{60,120,255}})for(int light:{256,70})for(float turn:{0.0f,5.131f}){ double was=-1,lo=1e9,hi=0,jump=0,sum=0; int k=0;
+  for(int ms=0;ms<4200;ms+=100,k++){ const float f=0.40f+0.07f*sinf(ms*0.0015f); Gfx::aura(canvas,{rgb[0]*f,rgb[1]*f,rgb[2]*f},{rgb[0]*.07f,rgb[1]*.07f,rgb[2]*.07f}); double t=0;
+   for(int y=0;y<240;y++){Gfx::turnRow(row,(const uint16_t*)canvas.getBuffer(),y,0,240,cosf(turn),sinf(turn),light);for(int x=0;x<240;x++)t+=level(row[x]);} if(was>=0)jump=std::max(jump,fabs(t-was)); was=t; sum+=t; lo=std::min(lo,t); hi=std::max(hi,t); }
+  const double part=100*jump/(sum/k); most=std::max(most,part); printf("світіння %3d,%3d,%3d яскравість %3d%% поворот %3.0f: найбільший стрибок %.1f%%\n",rgb[0],rgb[1],rgb[2],light*100/256,turn*57.3,part); }
+ if(most>12)exit(9); }
 int main(int c,char**v){ outdir=c>1?v[1]:"out"; canvas.setColorDepth(16);canvas.createSprite(240,240);vinyl.setColorDepth(16);vinyl.createSprite(136,136);qr.setColorDepth(16);
- AppState*sp=new AppState(); if(c>2&&!strcmp(v[2],"bench")) benchmarks(*sp); else if(c>2&&!strcmp(v[2],"film")) film(*sp); else scenes(*sp); turnTest(); keepTest(*new AppState()); restTest(*new AppState()); paceTest(*new AppState()); glowTest(*new AppState()); printf("ok\n"); }
+ AppState*sp=new AppState(); if(c>2&&!strcmp(v[2],"bench")) benchmarks(*sp); else if(c>2&&!strcmp(v[2],"film")) film(*sp); else scenes(*sp); turnTest(); keepTest(*new AppState()); restTest(*new AppState()); paceTest(*new AppState()); glowTest(*new AppState()); flickerTest(); printf("ok\n"); }

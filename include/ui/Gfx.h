@@ -167,6 +167,24 @@ namespace Gfx {
         }
     }
 
+    // Упорядкований дизеринг 4x4: шістнадцять порогів, рівно розкладених по площі
+    constexpr uint8_t BAYER[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+
+    // Пороги 0..255 для притлумлення. На темному екрані відтінків лишається один-два, тож проміжні складаються з сусідніх
+    // пікселів, інакше повільне світіння стрибало б сходинками. Візерунок не збігається з BAYER, яким уже намальовано вікна
+    inline const uint8_t (*dimThresholds())[8] {
+        static uint8_t t[8][8];
+        static bool ready = false;
+        if (!ready) {
+            for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) {
+                const int hx = ((x >> 2) ^ (x >> 1) ^ y) & 1, hy = ((y >> 2) ^ (y >> 1) ^ x) & 1;
+                t[y][x] = (uint8_t)((hx ^ hy) * 128 + hy * 64 + (15 - BAYER[y & 3][x & 3]) * 4 + 2);
+            }
+            ready = true;
+        }
+        return t;
+    }
+
     // Рядок y екрана, на якому кадр повернуто на кут (c, s): пікселі [xa, xb), поза кругом чорні. light: яскравість 0..256
     inline void turnRow(uint16_t* out, const uint16_t* src, int y, int xa, int xb, float c, float s, uint32_t light) {
         int a, b;
@@ -180,9 +198,10 @@ namespace Gfx {
         if (light >= 256) {
             for (int x = a; x < b; ++x, u += du, v += dv) *out++ = src[(v >> 16) * W + (u >> 16)];
         } else {
+            const uint8_t* t = dimThresholds()[y & 7];
             for (int x = a; x < b; ++x, u += du, v += dv) {
-                const uint32_t p = __builtin_bswap16(src[(v >> 16) * W + (u >> 16)]);
-                *out++ = __builtin_bswap16((uint16_t)(((((p >> 11) * light) >> 8) << 11) | (((((p >> 5) & 63) * light) >> 8) << 5) | (((p & 31) * light) >> 8)));
+                const uint32_t p = __builtin_bswap16(src[(v >> 16) * W + (u >> 16)]), k = t[x & 7];
+                *out++ = __builtin_bswap16((uint16_t)((((p >> 11) * light + k) >> 8) << 11 | ((((p >> 5) & 63) * light + k) >> 8) << 5 | (((p & 31) * light + k) >> 8)));
             }
         }
         for (int x = b; x < xb; ++x) *out++ = 0;
@@ -525,63 +544,70 @@ namespace Gfx {
         return m;
     }
 
-    // Оксамитове радіальне світіння на весь екран: таблиця відстаней + 4 палітри з упорядкованим дизерингом
-    // Відстань до центру екрана для кожного пікселя; 255: уже поза склом
+    // Оксамитове радіальне світіння на весь екран: відстань до центру (0..127) і палітра з упорядкованим дизерингом
+    struct Tone { float r, g, b; };                                 // 0..255, із дробовою частиною: повільне дихання має текти
+    typedef uint16_t AuraPalette[16][128];
+
     inline const uint8_t* auraMap() {
         static uint8_t* s_dist = nullptr;
         if (!s_dist) {
             s_dist = (uint8_t*)ps_malloc(W * W);
             if (s_dist) for (int i = 0; i < W * W; ++i) {
                 const float dx = (float)(i % W) - CX, dy = (float)(i / W) - CY;
-                s_dist[i] = (uint8_t)min(255.0f, sqrtf(dx * dx + dy * dy) * 2.125f);
+                s_dist[i] = (uint8_t)min(127.0f, sqrtf(dx * dx + dy * dy) * 1.0625f);
             }
         }
         return s_dist;
     }
 
-    typedef uint16_t AuraPalette[4][256];
-    inline AuraPalette& auraPalette(Rgb center, Rgb edge) {
-        static AuraPalette pal;
-        static const int8_t D[4] = { -3, 1, 3, -1 };
-        for (int i = 0; i < 256; ++i) {
-            const float t = (float)i / 255.0f, k = t * t * (3.0f - 2.0f * t);
-            const float r = center.r + (edge.r - center.r) * k, g = center.g + (edge.g - center.g) * k, b = center.b + (edge.b - center.b) * k;
-            for (int d = 0; d < 4; ++d) {
-                pal[d][i] = __builtin_bswap16(pack((uint8_t)constrain(r + D[d], 0.0f, 255.0f),
-                                                   (uint8_t)constrain(g + D[d] * 0.5f, 0.0f, 255.0f),
-                                                   (uint8_t)constrain(b + D[d], 0.0f, 255.0f)));
+    inline AuraPalette& auraPalette() { static AuraPalette pal; return pal; }
+
+    inline void auraMix(Tone center, Tone edge) {
+        AuraPalette& pal = auraPalette();
+        for (int i = 0; i < 128; ++i) {
+            const float t = (float)i / 127.0f, k = t * t * (3.0f - 2.0f * t);
+            // 1/256 рівня; половину кроку RGB565 знято, щоб темне лишалося темним
+            const int r = (int)((center.r + (edge.r - center.r) * k - 3.5f) * 256.0f), g = (int)((center.g + (edge.g - center.g) * k - 1.5f) * 256.0f),
+                      b = (int)((center.b + (edge.b - center.b) * k - 3.5f) * 256.0f);
+            for (int d = 0; d < 16; ++d) {
+                const int hr = constrain((r + d * 128 + 64) >> 11, 0, 31), hg = constrain((g + d * 64 + 32) >> 10, 0, 63), hb = constrain((b + d * 128 + 64) >> 11, 0, 31);
+                pal[d][i] = __builtin_bswap16((uint16_t)(hr << 11 | hg << 5 | hb));
             }
         }
-        return pal;
     }
 
-    inline void aura(LGFX_Sprite& canvas, Rgb center, Rgb edge) {
+    inline void aura(LGFX_Sprite& canvas, Tone center, Tone edge) {
         uint16_t* buf = (uint16_t*)canvas.getBuffer();
         const uint8_t* dist = auraMap();
-        if (!buf || !dist) { canvas.fillScreen(pack(edge.r, edge.g, edge.b)); return; }
-        const AuraPalette& pal = auraPalette(center, edge);
+        if (!buf || !dist) { canvas.fillScreen(pack((uint8_t)edge.r, (uint8_t)edge.g, (uint8_t)edge.b)); return; }
+        auraMix(center, edge);
+        const AuraPalette& pal = auraPalette();
         for (int y = 0, i = 0; y < W; ++y) {
-            const uint16_t* a = pal[(y & 1) * 2];
-            const uint16_t* b = pal[(y & 1) * 2 + 1];
-            for (int x = 0; x < W; x += 2, i += 2) {
+            const uint8_t* row = BAYER[y & 3];
+            const uint16_t *a = pal[row[0]], *b = pal[row[1]], *c = pal[row[2]], *d = pal[row[3]];
+            for (int x = 0; x < W; x += 4, i += 4) {
                 buf[i]     = a[dist[i]];
                 buf[i + 1] = b[dist[i + 1]];
+                buf[i + 2] = c[dist[i + 2]];
+                buf[i + 3] = d[dist[i + 3]];
             }
         }
     }
 
-    // Запам'ятовує, де у вікні видно саме світіння, а де (255) поверх нього вже щось намальовано
-    inline void auraVisible(const uint16_t* px, Rgb center, Rgb edge, uint8_t* visible) {
+    // Запам'ятовує, де після aura() видно саме світіння, а де (255) поверх нього вже щось намальовано
+    inline void auraVisible(const uint16_t* px, uint8_t* visible) {
         const uint8_t* dist = auraMap();
-        const AuraPalette& pal = auraPalette(center, edge);
+        const AuraPalette& pal = auraPalette();
         for (int y = 0, i = 0; y < W; ++y)
-            for (int x = 0; x < W; ++x, ++i) visible[i] = px[i] == pal[(y & 1) * 2 + (x & 1)][dist[i]] ? dist[i] : 255;
+            for (int x = 0; x < W; ++x, ++i) visible[i] = px[i] == pal[BAYER[y & 3][x & 3]][dist[i]] ? dist[i] : 255;
     }
 
-    // Те саме вікно з іншим світінням: усе, що поверх, береться з попереднього кадру готовим
-    inline void auraUnder(uint16_t* out, const uint16_t* shown, const uint8_t* visible, Rgb center, Rgb edge) {
-        const AuraPalette& pal = auraPalette(center, edge);
-        for (int y = 0, i = 0; y < W; ++y)
-            for (int x = 0; x < W; ++x, ++i) out[i] = visible[i] == 255 ? shown[i] : pal[(y & 1) * 2 + (x & 1)][visible[i]];
+    // Рядки [from, to) того самого вікна з новим світінням із auraMix(): усе, що поверх, береться з попереднього кадру готовим
+    inline void auraUnder(uint16_t* out, const uint16_t* shown, const uint8_t* visible, int from, int to) {
+        const AuraPalette& pal = auraPalette();
+        for (int y = from, i = from * W; y < to; ++y) {
+            const uint8_t* row = BAYER[y & 3];
+            for (int x = 0; x < W; ++x, ++i) out[i] = visible[i] == 255 ? shown[i] : pal[row[x & 3]][visible[i]];
+        }
     }
 }

@@ -89,6 +89,23 @@ int main() {
     CHECK(pusher.waitIdle());
     CHECK(dropped == 0 && sent == 300 && pusher.stalls == 0);
 
+    // Розтягнута передача триває, скільки просили, але не затримує того, хто вже чекає
+    {
+        FramePusher::Frame f; f.px = page[n ^ 1];
+        auto lasts = [&](int spread, bool wanted) {
+            f.spread_ms = (uint8_t)spread;
+            const uint32_t a = millis();
+            const int was = sent;
+            CHECK(pusher.push(f));
+            if (wanted) CHECK(pusher.waitIdle()); else while (sent == was) napMs(1);
+            return (int)(millis() - a);
+        };
+        const int plain = lasts(0, false);
+        CHECK(lasts(250, false) >= 230);
+        CHECK(lasts(250, true) < plain + 60);
+        sent = 300;
+    }
+
     lose_notify = 1;                                                // сповіщення загубилося: лікується саме
     for (int i = 0; i < 40; ++i) frame();
     CHECK(pusher.waitIdle());
