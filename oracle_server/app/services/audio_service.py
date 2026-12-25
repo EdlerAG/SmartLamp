@@ -10,6 +10,7 @@ from typing import Dict, Any, Tuple, List
 from fastapi import UploadFile, HTTPException
 
 from app.core.config import settings
+from app.core.lamp import current_lamp
 from app.core.http_client import http_pool
 from app.core.logger import logger
 from app.core.memory_guard import memory_guard
@@ -54,12 +55,12 @@ class AudioService:
             best_idx = 0
             oldest_seq = self._slot_seq + 1
             for idx in range(self.RAM_RING_SLOTS):
-                cand = f"{prefix}_{idx}.{ext}"
+                cand = f"{prefix}_{current_lamp()}_{idx}.{ext}"
                 used_seq = self._slot_last_used.get(cand, 0)
                 if used_seq < oldest_seq:
                     oldest_seq = used_seq
                     best_idx = idx
-            fname = f"{prefix}_{best_idx}.{ext}"
+            fname = f"{prefix}_{current_lamp()}_{best_idx}.{ext}"
             self._slot_last_used[fname] = self._slot_seq
             return fname, os.path.join(settings.RAM_MEDIA_DIR, fname)
 
@@ -222,12 +223,13 @@ class AudioService:
             out_bytes, out_ext = await asyncio.to_thread(self._transcode_ogg_to_mp3_sync, raw_bytes, ext)
 
         safe_name = re.sub(r"[^a-zA-Z0-9_-]", "", name)[:24].lower() or f"v_{int(time.time())}"
-        out_path = os.path.join(settings.SOUNDS_DIR, f"voice_{safe_name}.{out_ext}")
+        safe_name = db_service.free_media_name(f"voice_{safe_name}", max_len=30)
+        out_path = os.path.join(settings.SOUNDS_DIR, f"{safe_name}.{out_ext}")
         await asyncio.to_thread(self._write_bytes_sync, out_path, out_bytes)
 
         crc_hex = f"{(zlib.crc32(out_bytes) & 0xFFFFFFFF):08x}"
         db_service.upsert_custom_media(
-            name=f"voice_{safe_name}",
+            name=safe_name,
             media_type="voice",
             file_path=out_path,
             crc32_hex=crc_hex,
@@ -236,7 +238,7 @@ class AudioService:
             byte_size=len(out_bytes),
         )
         host = state_service.resolve_public_url(base_url)
-        return sign_box_url(f"{host}/api/v1/media/sound/voice_{safe_name}.{out_ext}?c={crc_hex}", ttl_sec=86400)
+        return sign_box_url(f"{host}/api/v1/media/sound/{safe_name}.{out_ext}?c={crc_hex}", ttl_sec=86400)
 
     def list_voice_presets(self) -> List[Dict[str, Any]]:
         all_media = db_service.list_custom_media()
@@ -246,6 +248,8 @@ class AudioService:
         safe_name = re.sub(r"[^a-zA-Z0-9_-]", "", name)[:32].lower()
         if not safe_name.startswith("voice_"):
             safe_name = f"voice_{safe_name}"
+        if not db_service.get_media_by_name(safe_name):
+            return False
 
         candidate_exts = ["mp3", "ogg", "wav"]
         for ext in candidate_exts:
@@ -279,6 +283,7 @@ class AudioService:
         host = state_service.resolve_public_url(base_url)
 
         if safe_name:
+            safe_name = db_service.free_media_name(safe_name)
             out_path = os.path.join(settings.SOUNDS_DIR, f"{safe_name}.mp3")
             await asyncio.to_thread(self._write_bytes_sync, out_path, raw_mp3)
             crc_hex = f"{(zlib.crc32(raw_mp3) & 0xFFFFFFFF):08x}"

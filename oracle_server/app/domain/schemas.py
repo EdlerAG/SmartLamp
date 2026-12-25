@@ -206,6 +206,10 @@ class BirthdayRequest(BaseModel):
     name: str = Field("", max_length=18)
 
 
+class LampPersonRequest(BaseModel):
+    person: str = Field("", max_length=20)
+
+
 class LampNameRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=64)
 

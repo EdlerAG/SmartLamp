@@ -3,6 +3,7 @@ import time
 from typing import Dict, Any
 
 from app.services.database_service import db_service
+from app.services.lamp_service import ADMIN, lamp_service
 from app.services.spotify_service import spotify_service
 from app.services.google_calendar_service import google_calendar_service
 from app.services.state_service import state_service
@@ -33,9 +34,9 @@ class SetupService:
 
     @staticmethod
     def is_paired(steps: Dict[str, Any]) -> bool:
-        """Людина справді відкрила бота. Одного TG_GIRL_ID у налаштуваннях сервера мало:
-        тоді лампа не показала б код, і про бота ніхто б не дізнався."""
-        return steps.get("pairing", {}).get("status") == "done" or bool(db_service.get_setting("owner_chat_id", None))
+        """Людина справді відкрила бота. Одного вибору адміна мало: тоді лампа не показала б код,
+        і про бота ніхто б не дізнався. Свою лампу адмін і так знає."""
+        return steps.get("pairing", {}).get("status") == "done" or lamp_service.person() == ADMIN
 
     def summary(self) -> Dict[str, bool]:
         """Що показати на картці «Закінчити налаштування» у студії."""
@@ -98,18 +99,14 @@ class SetupService:
 
         return {
             "bitmask": self.get_setup_bitmask(),
-            "claimed": db_service.is_device_claimed(),
-            "owner_chat_id": db_service.get_owner_chat_id(),
+            "claimed": self.is_paired(steps),
+            "owner_chat_id": lamp_service.person_chat(),
             "theme_mood": db_service.get_theme_mood(),
             "steps": steps,
             "spotify_linked": sp_linked,
             "calendar_linked": cal_linked,
             "viewer_alerts_enabled": db_service.get_viewer_alerts_enabled(),
         }
-
-    def record_claim(self, secret: str, chat_id: str) -> bool:
-        """Реєстрація секрету прив'язки власниці."""
-        return db_service.claim_device(secret, chat_id)
 
     def advance_step(self, step_id: str, status: str) -> None:
         """Перехід етапу (done, skipped, dismissed, pending)."""
@@ -125,10 +122,9 @@ class SetupService:
         - Не більше 3 нагадувань на фічу.
         - Інтервал між нагадуваннями не менше 24 годин.
         """
-        if not db_service.is_device_claimed():
-            return False
-
         steps = db_service.get_setup_state()
+        if not self.is_paired(steps):
+            return False
         st = steps.get(step_id, {}).get("status", "pending")
         if st in ("done", "dismissed"):
             return False

@@ -1,6 +1,8 @@
 # Файл: oracle_server/app/services/lamp_service.py
 """
-Лампи цього дому. Перша завжди має id "main", решта додаються самі, щойно вийдуть на зв'язок.
+Лампи цього сервера й люди, яким вони належать. Перша завжди має id "main", решта додаються самі, щойно вийдуть на зв'язок.
+
+Адмін бачить усі лампи, решта людей лише свої. Чия лампа, вирішує адмін у Студії або код на її екрані.
 
 Загальний ключ (MAGICBOX_KEY) потрібен лише для знайомства: у відповідь лампа отримує власний.
 Тож він не літає мережею щоразу, а зайву лампу можна відключити, не чіпаючи інших.
@@ -9,14 +11,15 @@ import hashlib
 import re
 import secrets
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from app.core.config import settings
-from app.core.lamp import MAIN_LAMP, current_lamp
+from app.core.lamp import MAIN_LAMP, can_see, current_lamp, for_lamp
 from app.core.logger import logger
 from app.services.database_service import db_service
 
 MAX_LAMPS = 8
+ADMIN = "admin"        # замість Telegram id у лампи, яку адмін лишив собі
 
 
 def _hash(key: str) -> str:
@@ -39,13 +42,25 @@ class LampService:
         self._lamps: Dict[str, Dict[str, Any]] = {row["id"]: row for row in db_service.list_lamps()}
         if MAIN_LAMP not in self._lamps:
             self._save({"id": MAIN_LAMP, "name": "Лампа", "chip": "", "key_hash": "", "created_at": time.time()})
+        # До v8.5 людина була одна на весь сервер, а лампа, яку їй призначили, перша
+        before = [str(db_service.get_setting(key, "") or "") for key in ("girl_id", "owner_chat_id")]
+        if any(before):
+            if not self.person(MAIN_LAMP):
+                self.give(MAIN_LAMP, before[0] or before[1])
+            for key in ("girl_id", "owner_chat_id"):
+                db_service.set_setting(key, "")
 
     def _save(self, lamp: Dict[str, Any]) -> None:
+        lamp = {"person": "", **lamp}
         self._lamps[lamp["id"]] = lamp
         db_service.save_lamp(lamp)
 
     def ids(self) -> List[str]:
         return list(self._lamps)
+
+    def visible(self) -> List[str]:
+        """Лампи, які може бачити той, хто зараз звертається."""
+        return [lamp_id for lamp_id in self._lamps if can_see(lamp_id)]
 
     def exists(self, lamp_id: str) -> bool:
         return lamp_id in self._lamps
@@ -57,6 +72,78 @@ class LampService:
         """Додає назву лампи до сповіщення, коли ламп кілька."""
         return f"{self.name()}: {text}" if len(self._lamps) > 1 else text
 
+    # --- Чия лампа ---
+    def person(self, lamp_id: Optional[str] = None) -> str:
+        """Telegram id людини, ADMIN або порожньо, якщо лампа ще нічия."""
+        return self._lamps.get(lamp_id or current_lamp(), {}).get("person", "")
+
+    def person_chat(self, admin_chat: str = "") -> str:
+        """Куди писати людині поточної лампи. Якщо лампа адміна, повертає admin_chat."""
+        person = self.person() or (settings.TG_GIRL_ID if len(self._lamps) == 1 and settings.TG_GIRL_ID != "0" else "")
+        return admin_chat if person == ADMIN else person
+
+    def lamps_of(self, person: str) -> List[str]:
+        """Лампи людини. Порожній id: вхід за OWNER_PASSWORD, тобто той єдиний, кому адмін віддав лампу."""
+        given = {lamp_id: lamp["person"] for lamp_id, lamp in self._lamps.items() if lamp["person"]}
+        if not given and len(self._lamps) == 1:
+            return [MAIN_LAMP]                  # одна лампа й нічия: нею керують усі, кого впускає .env
+        if not person:
+            guests = set(given.values()) - {ADMIN}
+            person = guests.pop() if len(guests) == 1 else "?"
+        return [lamp_id for lamp_id, owner in given.items() if owner == person]
+
+    def home(self, person: str) -> str:
+        """Яку лампу показати, коли людина ще не вибрала."""
+        return next(iter(self.lamps_of(person)), MAIN_LAMP)
+
+    def known_people(self) -> Set[str]:
+        """Усі, кому адмін може віддати лампу."""
+        named = {*settings.ALLOWED_USER_IDS, settings.TG_GIRL_ID, *(lamp["person"] for lamp in self._lamps.values())}
+        return named - {"", "0", ADMIN}
+
+    def guests(self) -> Set[str]:
+        """Хто, крім адмінів, може користуватися ботом і Студією."""
+        return {p for p in self.known_people() if self.lamps_of(p)}
+
+    def give(self, lamp_id: str, person: str) -> bool:
+        person = person.strip()
+        if lamp_id not in self._lamps or (person not in ("", ADMIN) and not re.fullmatch(r"\d{4,20}", person)):
+            return False
+        if person != self.person(lamp_id):
+            self._save({**self._lamps[lamp_id], "person": person})
+            # Нова людина ще не знайома з ботом: лампа має показати їй код
+            knows_bot = person == ADMIN or bool(db_service.get_setting(f"person_name:{person}", ""))
+            with for_lamp(lamp_id):
+                db_service.update_setup_step("pairing", "done" if person and knows_bot else "pending")
+        return True
+
+    def claim(self, secret: str, chat_id: str, is_admin: bool = False) -> Optional[str]:
+        """Людина відкрила код з екрана лампи: відтепер ця лампа її. Лампу, яку адмін віддав іншому, код не забере."""
+        lamp_id = db_service.claim_device(secret, chat_id, lambda lamp: is_admin or self.person(lamp) in ("", chat_id))
+        if not lamp_id or lamp_id not in self._lamps:
+            return None
+        for other in self.ids():
+            # Лампу, яку їй приписали раніше, а коду з неї вона не відкривала, забираємо: своя тепер відома точно
+            with for_lamp(other):
+                if other != lamp_id and self.person() == chat_id and chat_id not in db_service.claimed_by():
+                    self.give(other, "")
+        self.give(lamp_id, ADMIN if is_admin else chat_id)
+        with for_lamp(lamp_id):
+            db_service.update_setup_step("pairing", "done")
+        logger.info("Lamp %s claimed by its person", lamp_id)
+        return lamp_id
+
+    @staticmethod
+    def person_name(person: str) -> str:
+        return str(db_service.get_setting(f"person_name:{person}", "") or f"Telegram …{person[-4:]}")
+
+    @staticmethod
+    def remember_name(person: str, name: str) -> None:
+        name = " ".join(name.split())[:32]
+        if person and name and db_service.get_setting(f"person_name:{person}", "") != name:
+            db_service.set_setting(f"person_name:{person}", name)
+
+    # --- Знайомство й ключі ---
     def authenticate(self, key: str, chip: str = "") -> Optional[str]:
         """Id лампи, якій належить ключ, або None."""
         if not key:

@@ -15,9 +15,11 @@ import zoneinfo
 from typing import Optional
 
 from app.core.config import settings
+from app.core.lamp import current_lamp, for_lamp
 from app.core.logger import logger
 from app.core.security import sign_box_url
 from app.services.database_service import db_service
+from app.services.lamp_service import lamp_service
 from app.services.state_service import state_service
 from app.services.routine_service import routine_service
 from app.services.setup_service import setup_service
@@ -64,7 +66,9 @@ class ReminderService:
         await asyncio.sleep(30.0)
         while self._running:
             try:
-                await self.check_and_send_reminders()
+                for lamp_id in lamp_service.ids():
+                    with for_lamp(lamp_id):
+                        await self.check_and_send_reminders()
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -77,7 +81,7 @@ class ReminderService:
         """
         Перевіряє передумови та надсилає одне делікатне нагадування власниці, якщо настав час.
         """
-        owner_id = db_service.get_owner_chat_id()
+        owner_id = lamp_service.person_chat()
         if not owner_id:
             return False
 
@@ -128,7 +132,7 @@ class ReminderService:
             "parse_mode": "HTML",
             "reply_markup": {"inline_keyboard": [
                 # Повідомлення можуть відкрити й увечері, тому посилання живе тиждень
-                [{"text": button, "url": sign_box_url(f"{base}/connect/{service}", ttl_sec=7 * 86400)}],
+                [{"text": button, "url": sign_box_url(f"{base}/connect/{service}/{current_lamp()}", ttl_sec=7 * 86400)}],
                 [
                     {"text": "Пізніше", "callback_data": f"reminder_later:{service}"},
                     {"text": "Не нагадувати", "callback_data": f"reminder_dismiss:{service}"},

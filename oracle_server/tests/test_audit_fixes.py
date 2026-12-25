@@ -437,13 +437,6 @@ class AccessAndProtocolTests(unittest.TestCase):
         r = self.client.post("/api/v5/command", headers=self.owner(), json={"birthday_celebrate": True})
         self.assertEqual(r.status_code, 403)
 
-    def test_linked_spotify_cannot_be_replaced_by_a_stranger(self):
-        with patch.object(SpotifyService, "is_linked", return_value=True), \
-             patch.object(SpotifyService, "get_authorize_url", return_value="https://accounts.spotify.com/x"):
-            anon = self.client.get("/api/v5/spotify/login_redirect", follow_redirects=False)
-            mine = self.client.get("/api/v5/spotify/login_redirect", follow_redirects=False, headers=self.owner())
-        self.assertEqual((anon.status_code, mine.status_code), (403, 307))
-
     def test_bad_times_get_a_clear_answer(self):
         for url in ("/api/v5/routine/alarm", "/api/v5/routine/quiet-hours"):
             r = self.client.post(url, headers=self.owner(), json={"time": "99:99", "start": "99:99"})

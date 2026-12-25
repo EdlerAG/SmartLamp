@@ -39,7 +39,7 @@ def _resolve_ram_cache_dir(fallback_storage: str) -> str:
 @dataclass(frozen=True, slots=True)
 class Settings:
     PROJECT_NAME: str = "SmartLamp Sovereign Cloud"
-    VERSION: str = "8.4.2"
+    VERSION: str = "8.5.0"
 
     # Безпека та мережа
     APP_ENV: str = os.getenv("APP_ENV", "development").lower()

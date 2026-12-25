@@ -8,14 +8,16 @@ from app.services.state_service import state_service
 from app.services.routine_service import routine_service
 from app.services.reminder_service import reminder_service
 from app.services.bot_service import bot_service, TelegramBotService
-from app.services.spotify_service import spotify_service
-from app.services.google_calendar_service import google_calendar_service
+from app.services.spotify_service import SpotifyService, spotify_service
+from app.services.google_calendar_service import GoogleCalendarService, google_calendar_service
+from app.services.lamp_service import lamp_service
 
 
 class TestOnboardingStage5(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         # Очищуємо та ініціалізуємо тестовий стан
-        db_service.set_setting("owner_chat_id", "777000123")
+        lamp_service.give("main", "777000123")
+        setup_service.advance_step("pairing", "done")
         db_service.set_setting("theme_mood", "chornobyl")
         db_service.set_setting("reminder_last_check_day", "")
         db_service.set_setting("reminder_count_spotify", 0)
@@ -73,17 +75,17 @@ class TestOnboardingStage5(unittest.IsolatedAsyncioTestCase):
         routine_service.set_quiet_hours(False)
 
         # Без ключів сервісу кнопка нікуди не веде, тож і нагадувати нема про що
-        with patch.object(type(spotify_service), "client_id", ""), patch.object(type(google_calendar_service), "client_id", ""):
+        with patch.object(SpotifyService, "client_id", ""), patch.object(GoogleCalendarService, "client_id", ""):
             self.assertFalse(await reminder_service.check_and_send_reminders(force_check=True))
 
-        for service in (spotify_service, google_calendar_service):
-            keys = patch.object(type(service), "client_id", "test-client")
+        for service in (SpotifyService, GoogleCalendarService):
+            keys = patch.object(service, "client_id", "test-client")
             keys.start()
             self.addCleanup(keys.stop)
         sent = await reminder_service.check_and_send_reminders(force_check=True)
         self.assertTrue(sent)
         link = self.sent_messages[-1]["payload"]["reply_markup"]["inline_keyboard"][0][0]["url"]
-        self.assertIn("/connect/spotify?", link)
+        self.assertIn("/connect/spotify/main?", link)
 
         # Перевіряємо, що збережено лічильник і timestamp
         count = int(db_service.get_setting("reminder_count_spotify", 0))

@@ -10,6 +10,7 @@ from typing import Dict, Any, Tuple, List, Optional
 from fastapi import UploadFile, HTTPException
 
 from app.core.config import settings
+from app.core.lamp import lamp_file
 from app.core.memory_guard import memory_guard
 from app.core.security import sign_box_url
 from app.services.database_service import db_service
@@ -175,7 +176,7 @@ class MediaService:
         persist_without_name: bool = False,
     ) -> Dict[str, Any]:
         num_frames = len(frames_bytes)
-        with open(cls.RAM_FRAME_PATH, "wb") as f:
+        with open(lamp_file(cls.RAM_FRAME_PATH), "wb") as f:
             f.write(frames_bytes[num_frames // 2])
 
         body_blob = b"".join(frames_bytes)
@@ -187,7 +188,7 @@ class MediaService:
             ambi_rgb[0], ambi_rgb[1], ambi_rgb[2], 0, crc_val,
         )
         full_mbx = header + body_blob
-        with open(cls.RAM_ANIM_PATH, "wb") as f:
+        with open(lamp_file(cls.RAM_ANIM_PATH), "wb") as f:
             f.write(full_mbx)
 
         ascii_candidate = re.sub(r"[^a-zA-Z0-9_-]", "", save_name)[:28].lower()
@@ -197,6 +198,7 @@ class MediaService:
         title = save_name.strip() if save_name else ("" if media_type == "video_note" else default_title)
 
         if persist_without_name or save_name:
+            safe_name = db_service.free_media_name(safe_name)
             perm_path = os.path.join(settings.STICKERS_DIR, f"{safe_name}.mbx")
             with open(perm_path, "wb") as f:
                 f.write(full_mbx)
@@ -444,10 +446,10 @@ class MediaService:
 
         with open(info["file_path"], "rb") as src:
             raw_mbx = src.read()
-        with open(self.RAM_ANIM_PATH, "wb") as dst:
+        with open(lamp_file(self.RAM_ANIM_PATH), "wb") as dst:
             dst.write(raw_mbx)
         if len(raw_mbx) >= 16 + 115200:
-            with open(self.RAM_FRAME_PATH, "wb") as f_dst:
+            with open(lamp_file(self.RAM_FRAME_PATH), "wb") as f_dst:
                 f_dst.write(raw_mbx[16:16 + 115200])
 
         host = self._resolve_media_host(base_url)

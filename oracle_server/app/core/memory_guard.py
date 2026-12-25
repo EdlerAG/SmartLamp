@@ -122,10 +122,14 @@ class MemoryAndStorageGuard:
         if total_bytes <= settings.MAX_STORAGE_BYTES:
             return 0
 
+        from app.core.lamp import for_lamp
         from app.core.logger import logger
         from app.services.database_service import db_service
-        saver = str(db_service.get_setting("active_saver_name", "") or "")
-        known = {m["name"] for m in db_service.list_custom_media()}
+        known = {m["name"] for m in db_service.list_custom_media(any_lamp=True)}
+        savers = set()
+        for lamp in db_service.list_lamps():
+            with for_lamp(lamp["id"]):
+                savers.add(str(db_service.get_setting("active_saver_name", "") or ""))
 
         candidates: List[Tuple[int, float, int, str, str]] = []  # (черга, час, розмір, шлях, назва в галереї)
         for root, _, filenames in os.walk(settings.STORAGE_DIR):
@@ -137,7 +141,7 @@ class MemoryAndStorageGuard:
                     rank, media = 0, ""
                 elif in_gallery and fname.endswith(".mbx") and name not in known:
                     rank, media = 1, ""
-                elif in_gallery and fname.endswith(".mbx") and name != saver:
+                elif in_gallery and fname.endswith(".mbx") and name not in savers:
                     rank, media = 2, name
                 else:
                     continue
@@ -159,7 +163,7 @@ class MemoryAndStorageGuard:
             total_bytes -= size
             removed_bytes += size
             if media:
-                db_service.delete_custom_media(media)
+                db_service.delete_custom_media(media, any_lamp=True)
                 logger.warning("Storage limit reached, removed the oldest gallery item: %s", media)
 
         self._cached_disk_bytes = total_bytes

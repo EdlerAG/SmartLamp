@@ -5,7 +5,9 @@ from typing import Dict, Any, Optional
 import orjson
 
 from app.core.config import settings
+from app.core.lamp import current_lamp
 from app.services.database_service import db_service
+from app.services.lamp_service import ADMIN, lamp_service
 
 logger = logging.getLogger("magicbox.push")
 
@@ -63,12 +65,17 @@ class PushService:
     def is_available(self) -> bool:
         return PYWEBPUSH_AVAILABLE and bool(self._public_b64 and self._private_pem)
 
+    @staticmethod
+    def wants_to_know(person: str) -> bool:
+        """Сповіщення про лампу отримують її людина й адмін."""
+        return person == ADMIN or current_lamp() in lamp_service.lamps_of(person)
+
     async def broadcast_push(self, title: str, body: str, url: str = "/", tag: Optional[str] = None) -> int:
         if not self.is_available():
             logger.debug("Push service not available or not configured")
             return 0
 
-        subs = db_service.get_push_subscriptions()
+        subs = db_service.get_push_subscriptions(self.wants_to_know)
         if not subs:
             return 0
 

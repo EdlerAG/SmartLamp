@@ -101,11 +101,7 @@ class StateService:
     __slots__ = (
         "_lamps",
         "admin_id",
-        "girl_id",
         "detected_base_url",
-        "ai_persona_name",
-        "ai_system_prompt",
-        "ai_temperature",
         "boot_time",
     )
 
@@ -129,12 +125,23 @@ class StateService:
         self._lamps: Dict[str, LampState] = {}
 
         self.admin_id: str = db_service.get_setting("admin_id", settings.TG_ADMIN_ID) or settings.TG_ADMIN_ID
-        self.girl_id: str = db_service.get_setting("girl_id", settings.TG_GIRL_ID) or settings.TG_GIRL_ID
         self.detected_base_url: str = db_service.get_setting("detected_base_url", "") or ""
 
-        self.ai_persona_name: str = db_service.get_setting("ai_persona_name", "Дух MagicBox")
-        self.ai_system_prompt: str = db_service.get_setting("ai_system_prompt", self.DEFAULT_AI_PROMPT)
-        self.ai_temperature: float = float(db_service.get_setting("ai_temperature", 0.75))
+    @property
+    def ai_persona_name(self) -> str:
+        return db_service.get_setting("ai_persona_name", "Дух MagicBox")
+
+    @property
+    def ai_system_prompt(self) -> str:
+        return db_service.get_setting("ai_system_prompt", self.DEFAULT_AI_PROMPT)
+
+    @property
+    def ai_temperature(self) -> float:
+        return float(db_service.get_setting("ai_temperature", 0.75))
+
+    def admins(self) -> set[str]:
+        """Telegram id адмінів: вони бачать усі лампи."""
+        return {str(x) for x in (*settings.ALLOWED_ADMIN_IDS, self.admin_id) if x}
 
     @property
     def lamp(self) -> LampState:
@@ -167,21 +174,14 @@ class StateService:
             result.append(cmd)
         return result[-32:]
 
-    def save_auth_ids(self, admin_id: Optional[str] = None, girl_id: Optional[str] = None) -> None:
-        if admin_id is not None:
-            self.admin_id = admin_id
-            db_service.set_setting("admin_id", admin_id)
-        if girl_id is not None:
-            self.girl_id = girl_id
-            db_service.set_setting("girl_id", girl_id)
+    def save_admin_id(self, admin_id: str) -> None:
+        self.admin_id = admin_id
+        db_service.set_setting("admin_id", admin_id)
 
     def save_ai_persona(self, name: str, prompt: str, temp: float = 0.75) -> None:
-        self.ai_persona_name = name.strip() or "Дух MagicBox"
-        self.ai_system_prompt = prompt.strip() or self.DEFAULT_AI_PROMPT
-        self.ai_temperature = round(float(temp), 2)
-        db_service.set_setting("ai_persona_name", self.ai_persona_name)
-        db_service.set_setting("ai_system_prompt", self.ai_system_prompt)
-        db_service.set_setting("ai_temperature", self.ai_temperature)
+        db_service.set_setting("ai_persona_name", name.strip() or "Дух MagicBox")
+        db_service.set_setting("ai_system_prompt", prompt.strip() or self.DEFAULT_AI_PROMPT)
+        db_service.set_setting("ai_temperature", round(float(temp), 2))
 
     def remember_request_base_url(self, base_url: str) -> None:
         clean = base_url.rstrip("/")

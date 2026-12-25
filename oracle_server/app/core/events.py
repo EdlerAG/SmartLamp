@@ -1,15 +1,11 @@
 # Файл: oracle_server/app/core/events.py
 import asyncio
-from typing import Any, Callable, Coroutine, Dict, List, Optional
+from typing import Any, Dict, Optional
 from fastapi import WebSocket
 import orjson
-from app.core.lamp import current_lamp, for_lamp
+from app.core.lamp import current_lamp
 from app.core.logger import logger
 from app.core.tasks import spawn
-
-
-# Ці події стосуються однієї лампи, тож їх бачать лише вкладки, де вона вибрана
-_LAMP_EVENTS = frozenset({"telemetry", "command_queued", "batch", "blackout"})
 
 
 class LampLink:
@@ -32,12 +28,12 @@ class RealtimeHub:
     - Двостороння WebSocket-трансляція для відкритих вкладок Web-Студії (/ws/dashboard).
     """
 
-    __slots__ = ("_links", "_dashboard_clients", "_spotify_poll_task")
+    __slots__ = ("_links", "_dashboard_clients", "_spotify_workers")
 
     def __init__(self) -> None:
         self._links: Dict[str, LampLink] = {}
         self._dashboard_clients: Dict[WebSocket, str] = {}      # вкладка Студії -> лампа, яку вона показує
-        self._spotify_poll_task: Optional[asyncio.Task] = None
+        self._spotify_workers: Dict[str, asyncio.Task] = {}     # лампа -> хто стежить за її музикою
 
     @property
     def link(self) -> LampLink:
@@ -47,12 +43,14 @@ class RealtimeHub:
             link = self._links[lamp_id] = LampLink()
         return link
 
-    def connected_lamps(self) -> List[str]:
-        return [lamp_id for lamp_id, link in self._links.items() if link.ws is not None]
-
     @property
     def is_box_ws_connected(self) -> bool:
         return self.link.ws is not None
+
+    @property
+    def is_watched(self) -> bool:
+        """Чи відкрито Студію саме з цією лампою."""
+        return current_lamp() in self._dashboard_clients.values()
 
     def notify_new_command(self) -> None:
         """Миттєво пробуджує очікуючий Long-Poll запит лампи (латентність < 5 мс)."""
@@ -119,8 +117,10 @@ class RealtimeHub:
         return bool(data) and await self._send_to_box("send_bytes", data)
 
     def _ensure_spotify_worker(self) -> None:
-        if self._spotify_poll_task is None or self._spotify_poll_task.done():
-            self._spotify_poll_task = asyncio.create_task(self._demand_spotify_worker())
+        """У кожної лампи свій акаунт Spotify, тож за музикою кожної стежить окрема задача."""
+        worker = self._spotify_workers.get(current_lamp())
+        if worker is None or worker.done():
+            self._spotify_workers[current_lamp()] = asyncio.create_task(self._demand_spotify_worker())
 
     async def register_dashboard_ws(self, ws: WebSocket) -> None:
         await ws.accept()
@@ -130,11 +130,20 @@ class RealtimeHub:
     def unregister_dashboard_ws(self, ws: WebSocket) -> None:
         self._dashboard_clients.pop(ws, None)
 
+    async def close_dashboards(self) -> None:
+        """Лампа дісталась іншій людині: вкладки з нею під'єднаються наново, вже з новими правами."""
+        for ws, shown in list(self._dashboard_clients.items()):
+            if shown == current_lamp():
+                self._dashboard_clients.pop(ws, None)
+                try:
+                    await ws.close(code=1012)
+                except Exception:
+                    pass
+
     async def _demand_spotify_worker(self) -> None:
         """
-        Demand-driven воркер: активний ВИКЛЮЧНО коли є відкриті клієнти Студії / Telegram.
-        Опитує Spotify та транслює свіжий трек у відкриті вкладки при зміні або кожні 15с.
-        Коли клієнтів 0 — завершується (0.00% CPU).
+        Опитує Spotify поточної лампи, поки вона на зв'язку або на неї дивляться у Студії.
+        Свіжий трек іде на лампу й у вкладки при зміні або кожні 15 с. Дивитися нікому: задача завершується (0% CPU).
         """
         import time
         from app.services.spotify_service import spotify_service
@@ -144,26 +153,18 @@ class RealtimeHub:
         last_push_time = 0.0
 
         try:
-            while self._dashboard_clients or self.connected_lamps():
+            while self.is_box_ws_connected or self.is_watched:
                 if spotify_service.is_linked():
                     try:
                         cur_st = await spotify_service.fetch_current_playback(force=spotify_service.is_near_end())
                         now = time.time()
                         cur_track = cur_st.get("track_id", "")
                         cur_playing = cur_st.get("playing", False)
-
-                        needs_push = (
-                            cur_track != last_track_id
-                            or cur_playing != last_playing
-                            or (now - last_push_time > 15.0)
-                        )
-
-                        if needs_push:
+                        if cur_track != last_track_id or cur_playing != last_playing or now - last_push_time > 15.0:
                             last_track_id = cur_track
                             last_playing = cur_playing
                             last_push_time = now
-                            if self._dashboard_clients:
-                                await self.broadcast_to_dashboards({"type": "spotify", "spotify": cur_st})
+                            await self.broadcast_to_dashboards({"type": "spotify", "spotify": cur_st})
                             self.emit_spotify_to_box(spotify_service.lamp_state())
                     except Exception as poll_err:
                         logger.debug("Spotify poll error in realtime worker: %s", poll_err)
@@ -171,9 +172,8 @@ class RealtimeHub:
         except asyncio.CancelledError:
             pass
         finally:
-            self._spotify_poll_task = None
-
-
+            if self._spotify_workers.get(current_lamp()) is asyncio.current_task():
+                self._spotify_workers.pop(current_lamp(), None)
 
     def emit_to_box_immediate(self) -> None:
         """Миттєвий пуш команд у WebSocket лампи при будь-якій дії (з Telegram-бота, розкладу чи API)."""
@@ -209,31 +209,20 @@ class RealtimeHub:
                 if next_cmd.get("ota_url"):
                     break
 
-    def _push_to_all(self, send: Callable[[], Coroutine[Any, Any, Any]]) -> None:
-        """Те, що спільне для дому (музика), отримують усі лампи на зв'язку."""
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        for lamp_id in self.connected_lamps():
-            with for_lamp(lamp_id):
-                spawn(send())
-
-    def emit_spotify_to_box(self, spotify_state: Dict[str, Any]) -> None:
-        payload = {
-            "bot_managed": True, "has_cmd": False, "has_more": False, "sp_linked": True, "spotify": dict(spotify_state),
-        }
-        self._push_to_all(lambda: self.push_to_box(payload))
-
-    def emit_calendar_to_box(self, cal_event: Optional[Dict[str, Any]]) -> None:
-        """Календар у кожної лампи свій, тож подію отримує лише та, про яку йдеться."""
-        payload = {"bot_managed": True, "has_cmd": False, "has_more": False, "cal_event": cal_event}
+    def _push_soon(self, payload: Dict[str, Any]) -> None:
+        """Надсилає лампі у фоні. Музика й календар у кожної свої, тож отримує лише та, про яку йдеться."""
         try:
             asyncio.get_running_loop()
         except RuntimeError:
             return
         if self.is_box_ws_connected:
-            spawn(self.push_to_box(payload))
+            spawn(self.push_to_box({"bot_managed": True, "has_cmd": False, "has_more": False, **payload}))
+
+    def emit_spotify_to_box(self, spotify_state: Dict[str, Any]) -> None:
+        self._push_soon({"sp_linked": True, "spotify": dict(spotify_state)})
+
+    def emit_calendar_to_box(self, cal_event: Optional[Dict[str, Any]]) -> None:
+        self._push_soon({"cal_event": cal_event})
 
     def emit_to_dashboards(self, data: Dict[str, Any]) -> None:
         try:
@@ -243,23 +232,17 @@ class RealtimeHub:
             pass
 
     async def broadcast_to_dashboards(self, data: Dict[str, Any]) -> None:
-        # 1. Трансляція для WebSocket (ітеруємо по snapshot, щоб уникнути RuntimeError під час await)
-        if self._dashboard_clients:
-            msg = orjson.dumps(data).decode("utf-8")
-            dead = []
-            only_lamp = current_lamp() if data.get("type") in _LAMP_EVENTS else None
-            for ws, shown in list(self._dashboard_clients.items()):
-                if only_lamp is not None and shown != only_lamp:
-                    continue
-                try:
-                    await ws.send_text(msg)
-                except Exception as ws_err:
-                    logger.debug("Pruning dead dashboard WS: %s", ws_err)
-                    dead.append(ws)
-            for ws in dead:
+        """Подію бачать лише вкладки, де відкрито цю лампу."""
+        msg = orjson.dumps(data).decode("utf-8")
+        # Ідемо по копії: під час await вкладка може закритися
+        for ws, shown in list(self._dashboard_clients.items()):
+            if shown != current_lamp():
+                continue
+            try:
+                await ws.send_text(msg)
+            except Exception as ws_err:
+                logger.debug("Pruning dead dashboard WS: %s", ws_err)
                 self._dashboard_clients.pop(ws, None)
-
-
 
 
 realtime_hub = RealtimeHub()

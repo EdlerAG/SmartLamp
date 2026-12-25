@@ -21,14 +21,14 @@ class Wave4AudioPipelineTests(unittest.TestCase):
             fname, _ = self.svc._next_ram_slot_path("tts", "mp3")
             seen.append(fname)
         self.assertEqual(len(set(seen)), 8)
-        self.assertEqual(seen, [f"tts_{i}.mp3" for i in range(8)])
+        self.assertEqual(seen, [f"tts_main_{i}.mp3" for i in range(8)])
 
         # 9th & 10th calls wrap cleanly in strict LRU order without repeating slot 0 twice
         next_two = [
             self.svc._next_ram_slot_path("tts", "mp3")[0],
             self.svc._next_ram_slot_path("tts", "mp3")[0],
         ]
-        self.assertEqual(next_two, ["tts_0.mp3", "tts_1.mp3"])
+        self.assertEqual(next_two, ["tts_main_0.mp3", "tts_main_1.mp3"])
 
     def test_02_transcode_ogg_to_mp3_success(self) -> None:
         fake_mp3 = b"ID3" + (b"\x00" * 400)

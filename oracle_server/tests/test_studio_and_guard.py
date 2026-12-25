@@ -158,11 +158,11 @@ def test_google_sign_in_cancel_and_refusals_are_explained(client, monkeypatch):
 
     google = Google()
     monkeypatch.setattr(module, "http_pool", SimpleNamespace(get=lambda: google))
-    monkeypatch.setattr(type(service), "client_id", property(lambda _: "id"))
-    monkeypatch.setattr(type(service), "client_secret", property(lambda _: "secret"))
+    monkeypatch.setattr(module.GoogleCalendarService, "client_id", property(lambda _: "id"))
+    monkeypatch.setattr(module.GoogleCalendarService, "client_secret", property(lambda _: "secret"))
 
     def back(name="google", **params):
-        return client.get(f"/api/v5/{name}/callback", params={"state": generate_oauth_state(name), **params})
+        return client.get(f"/api/v5/{name}/callback", params={"state": generate_oauth_state(name, "main"), **params})
 
     try:
         for name in ("google", "spotify"):                           # «Повернутися» на сторінці входу

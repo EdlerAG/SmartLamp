@@ -5,20 +5,22 @@ import hmac
 import secrets
 import time
 import urllib.parse
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import orjson
 from fastapi import Cookie, Header, HTTPException, Request, status
 from starlette.requests import HTTPConnection
 
 from app.core.config import settings
-from app.core.lamp import use_lamp
+from app.core.lamp import MAIN_LAMP, show_only, use_lamp
 from app.core.logger import logger
 from app.services.database_service import db_service
 from app.services.lamp_service import lamp_service
 
 # Rate limiter для невдалих спроб логіну (IP -> список timestamps)
 _login_failures: Dict[str, List[float]] = {}
+
+NO_LAMP_YET = "Твою лампу ще не вибрано. Наведи камеру на код на її екрані або попроси адміністратора"
 
 try:
     from cryptography.fernet import Fernet, InvalidToken
@@ -259,6 +261,23 @@ def clear_login_failures(client_ip: str) -> None:
     _login_failures.pop(client_ip, None)
 
 
+def enter_lamp(role: str, person: str, wanted: str = "") -> bool:
+    """
+    Вибирає лампу для того, хто увійшов: адмін може взяти будь-яку, решта лише свою.
+    False: для цієї людини лампи немає.
+    """
+    if role == "admin":
+        show_only(None)
+        use_lamp(wanted if lamp_service.exists(wanted) else MAIN_LAMP)
+        return True
+    lamps = lamp_service.lamps_of(person)
+    if not lamps:
+        return False
+    show_only(lamps)
+    use_lamp(wanted if wanted in lamps else lamps[0])
+    return True
+
+
 async def verify_access(
     request: Request,
     x_device_key: Optional[str] = Header(None),
@@ -268,11 +287,10 @@ async def verify_access(
     """
     Перевіряє доступ і запам'ятовує, про яку лампу запит: лампу видає її ключ, Студія називає вибрану в X-Lamp.
     """
-    role = await _verify_role(request, x_device_key, mb_session, authorization)
-    if role != "device":
-        wanted = request.headers.get("x-lamp") or ""
-        if wanted and lamp_service.exists(wanted):
-            use_lamp(wanted)
+    role, person = await _verify_role(request, x_device_key, mb_session, authorization)
+    request.state.person = person
+    if role != "device" and not enter_lamp(role, person, request.headers.get("x-lamp") or ""):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=NO_LAMP_YET)
     return role
 
 
@@ -281,9 +299,9 @@ async def _verify_role(
     x_device_key: Optional[str],
     mb_session: Optional[str],
     authorization: Optional[str],
-) -> str:
+) -> Tuple[str, str]:
     """
-    Універсальна перевірка доступу (Device, Session або Admin API-Key):
+    Універсальна перевірка доступу (Device, Session або Admin API-Key). Повертає роль і людину:
     - Для плати ESP32-S3: заголовок X-Device-Key
     - Для Web Studio: випадковий криптографічний токен у Cookie 'mb_session'
     - Для API / curl: заголовок 'Authorization: Bearer <token>' або прямий ключ
@@ -300,9 +318,9 @@ async def _verify_role(
         )
 
     # 1. Перевірка валідності збереженої сесії в БД (криптографічний хеш)
-    role = db_service.validate_session(token)
-    if role:
-        return role
+    who = db_service.session_of(token)
+    if who:
+        return who
 
     # Для прямих заголовків/Bearer застосовуємо brute-force rate limit
     is_direct_secret = bool(x_device_key or bearer_token)
@@ -318,19 +336,20 @@ async def _verify_role(
         lamp_id = lamp_service.authenticate(x_device_key, request.headers.get("x-lamp-id") or "")
         if lamp_id is not None:
             use_lamp(lamp_id)
+            show_only((lamp_id,))
             clear_login_failures(client_ip)
-            return "device"
+            return "device", ""
 
     # 3. Пряма перевірка пароля панелі адміністратора
     if same_secret(token, settings.DASHBOARD_PASSWORD):
         if is_direct_secret:
             clear_login_failures(client_ip)
-        return "admin"
+        return "admin", ""
 
     # 4. Якщо запит надійшов із заголовком Authorization: Bearer <API_KEY> (адміністративний API-доступ)
     if bearer_token and same_secret(bearer_token, settings.API_KEY):
         clear_login_failures(client_ip)
-        return "admin"
+        return "admin", ""
 
     if is_direct_secret:
         record_login_failure(client_ip)
@@ -338,12 +357,6 @@ async def _verify_role(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Unauthorized: Недійсний ключ доступу або сесію завершено",
     )
-
-
-def has_valid_session(request: Request) -> bool:
-    """Чи прийшов запит із браузера, де вже увійшли у Студію."""
-    token = request.cookies.get("mb_session") or ""
-    return bool(token and db_service.validate_session(token))
 
 
 async def verify_box_download(
@@ -357,6 +370,9 @@ async def verify_box_download(
     Дозволяє або HMAC-підписаний URL (?exp=...&sig=...), або стандартну авторизацію.
     """
     if verify_signed_box_request(request):
+        # Лампа називає себе й тут: так вона отримає свій файл, а не той, що готували для іншої
+        lamp_id = lamp_service.authenticate(x_device_key or "", request.headers.get("x-lamp-id") or "")
+        use_lamp(lamp_id or MAIN_LAMP)
         return "signed_box"
     return await verify_access(request, x_device_key, mb_session, authorization)
 

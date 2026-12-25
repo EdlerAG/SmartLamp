@@ -5,6 +5,7 @@ from datetime import datetime
 from PIL import Image, ImageDraw, ImageFont
 
 from app.core.config import settings
+from app.core.lamp import lamp_file
 from app.services.database_service import db_service
 from app.services.state_service import state_service, MODES_UA
 
@@ -246,7 +247,7 @@ class InfographicService:
         png_bytes = buf.getvalue()
 
         try:
-            with open(settings.INFOGRAPHIC_PATH, "wb") as f:
+            with open(lamp_file(settings.INFOGRAPHIC_PATH), "wb") as f:
                 f.write(png_bytes)
         except Exception:
             pass
@@ -257,7 +258,7 @@ class InfographicService:
         """Асинхронний фасад для збереження та повернення шляху до PNG інфографіки."""
         import asyncio
         await asyncio.to_thread(self.generate_status_infographic)
-        return settings.INFOGRAPHIC_PATH
+        return lamp_file(settings.INFOGRAPHIC_PATH)
 
 
 infographic_service = InfographicService()

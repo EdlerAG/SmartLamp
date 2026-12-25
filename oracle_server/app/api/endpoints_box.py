@@ -7,13 +7,13 @@ from typing import Any, Dict, Optional, Tuple
 
 import orjson
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, Response
 
 from app.core.config import settings
 from app.core.events import realtime_hub
-from app.core.lamp import current_lamp, use_lamp
+from app.core.lamp import current_lamp, lamp_file, use_lamp
 from app.core.logger import logger
-from app.core.security import has_valid_session, is_https_request, lamp_link, verify_access, verify_box_download
+from app.core.security import is_https_request, lamp_link, verify_access, verify_box_download
 from app.core.tasks import spawn
 from app.domain.schemas import BoxTelemetryPayload
 from app.services.blackout_service import blackout_service
@@ -337,18 +337,6 @@ async def box_websocket_endpoint(ws: WebSocket):
         realtime_hub.unregister_box_ws(ws)
 
 
-@router.get("/api/v5/spotify/login_redirect")
-async def spotify_login_redirect(request: Request):
-    """Компактний 307 Redirect для простого та легкого QR-коду на екрані плати."""
-    # QR потрібен лише для першого підключення. Коли акаунт уже є, чужа людина не має змоги його підмінити
-    if spotify_service.is_linked() and not has_valid_session(request):
-        raise HTTPException(status_code=403, detail="Spotify вже підключено. Змінити акаунт можна у Студії")
-    auth_url = spotify_service.get_authorize_url(str(request.base_url))
-    if not auth_url:
-        raise HTTPException(status_code=400, detail="Spotify client credentials not configured")
-    return RedirectResponse(auth_url, status_code=307)
-
-
 @router.get("/api/v5/spotify/vinyl.rgb565")
 async def download_spotify_vinyl(
     t: Optional[str] = Query(None, description="Cache buster track id"),
@@ -362,7 +350,7 @@ async def download_spotify_vinyl(
         detail = f"Spotify vinyl art not ready ({reason})" if reason else "Spotify vinyl art not ready"
         raise HTTPException(status_code=404, detail=detail)
     return FileResponse(
-        settings.SPOTIFY_VINYL_PATH,
+        spotify_service.vinyl_path(),
         media_type="application/octet-stream",
         filename="vinyl.rgb565",
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
@@ -390,9 +378,10 @@ async def download_spotify_art(t: str = Query("", max_length=36, description="Т
 @router.get("/api/v5/media/live.mbx")
 async def download_live_mbx(_: str = Depends(verify_box_download)):
     """Віддає активну мультикадрову анімацію .mbx із RAM-диска (/dev/shm)."""
-    if not os.path.exists(media_service.RAM_ANIM_PATH):
+    path = lamp_file(media_service.RAM_ANIM_PATH)
+    if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="Active animation not found")
-    return FileResponse(media_service.RAM_ANIM_PATH, media_type="application/octet-stream", filename="live.mbx")
+    return FileResponse(path, media_type="application/octet-stream", filename="live.mbx")
 
 
 @router.post("/api/v5/box/batch-telemetry")
@@ -432,12 +421,17 @@ async def receive_crash_dump(request: Request, fw: str = Query("", max_length=40
     return {"ok": True}
 
 
+def _may_download(access: str, name: str) -> bool:
+    """Підписане посилання вже веде на дозволений файл. Решті віддаємо лише те, що в галереї їхньої лампи."""
+    return access in ("signed_box", "admin") or db_service.get_media_by_name(name) is not None
+
+
 @router.get("/api/v5/media/{name}.mbx")
-async def download_named_mbx(name: str, _: str = Depends(verify_box_download)):
+async def download_named_mbx(name: str, access: str = Depends(verify_box_download)):
     """Віддає збережену кастомну гіфку/наліпку з каталогу."""
     safe_name = re.sub(r"[^a-zA-Z0-9_-]", "", name)[:28].lower()
     logger.info("Box requested MBX download: %s", safe_name)
-    info = db_service.get_media_by_name(safe_name)
+    info = db_service.get_media_by_name(safe_name, any_lamp=True) if _may_download(access, safe_name) else None
     if info and os.path.isfile(info["file_path"]):
         return FileResponse(info["file_path"], media_type="application/octet-stream", filename=f"{safe_name}.mbx")
     raise HTTPException(status_code=404, detail="MBX media not found")
@@ -446,27 +440,29 @@ async def download_named_mbx(name: str, _: str = Depends(verify_box_download)):
 @router.get("/api/v1/media/frame.rgb565")
 async def download_rgb565_frame(_: str = Depends(verify_box_download)):
     """Віддає 115200 байт кадру RGB565 із RAM-диска (/dev/shm)."""
-    if not os.path.exists(media_service.RAM_FRAME_PATH):
+    path = lamp_file(media_service.RAM_FRAME_PATH)
+    if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="Frame not found")
-    return FileResponse(media_service.RAM_FRAME_PATH, media_type="application/octet-stream")
+    return FileResponse(path, media_type="application/octet-stream")
 
 
 @router.get("/api/v5/ram/{filename}")
-async def download_ram_audio(filename: str, _: str = Depends(verify_box_download)):
+async def download_ram_audio(filename: str, access: str = Depends(verify_box_download)):
     """Миттєва роздача TTS та голосових повідомлень із RAM-диска (/dev/shm)."""
     safe_fname = re.sub(r"[^a-zA-Z0-9_.-]", "", filename)[:32]
     path = os.path.join(settings.RAM_MEDIA_DIR, safe_fname)
-    if not safe_fname or safe_fname in (".", "..") or not os.path.isfile(path):
+    mine = access == "signed_box" or f"_{current_lamp()}_" in safe_fname
+    if not mine or safe_fname in (".", "..") or not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="RAM audio stream not found")
     m_type = "audio/ogg" if safe_fname.endswith(".ogg") else "audio/mpeg"
     return FileResponse(path, media_type=m_type, filename=safe_fname)
 
 
 @router.get("/api/v1/media/sound/{name}")
-async def download_custom_sound(name: str, _: str = Depends(verify_box_download)):
+async def download_custom_sound(name: str, access: str = Depends(verify_box_download)):
     """Роздача MP3, OGG та WAV звуків та збережених голосових пресетів."""
     safe_name = re.sub(r"[^a-zA-Z0-9_.-]", "", name)[:36].lower()
-    if not safe_name or safe_name in (".", ".."):
+    if safe_name in ("", ".", "..") or not _may_download(access, os.path.splitext(safe_name)[0]):
         raise HTTPException(status_code=404, detail="Sound not found")
     path = os.path.join(settings.SOUNDS_DIR, safe_name)
     if not os.path.isfile(path):

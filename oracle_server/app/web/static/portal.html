@@ -72,6 +72,13 @@
   <progress id="otaBar" max="100" value="0" aria-label="Хід оновлення"></progress>
 </div>
 
+<section class="no-lamp" id="noLamp" hidden>
+  <svg><use href="#i-lamp"/></svg>
+  <h2>Лампу ще не вибрано</h2>
+  <p>Наведи камеру телефона на код на екрані своєї лампи. Щойно вона стане твоєю, студія відкриється сама.</p>
+  <button type="button" class="btn" id="noLampOut">Вийти</button>
+</section>
+
 <div class="app">
 
   <!-- Лампа наживо: те саме світло й той самий екран, що і в кімнаті -->
@@ -337,7 +344,7 @@
       <section>
         <h2 id="lampsTitle">Лампа</h2>
         <div class="panel rows" id="lampList"></div>
-        <p class="hint">Нова лампа з'явиться тут сама, щойно під'єднається до Wi-Fi.</p>
+        <p class="hint admin-only">Нова лампа з'явиться тут сама, щойно під'єднається до Wi-Fi. Чия вона, можна й не вибирати: лампа стане тієї людини, яка першою відкриє код на її екрані.</p>
       </section>
 
       <section>

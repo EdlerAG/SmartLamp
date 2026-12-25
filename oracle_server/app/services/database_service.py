@@ -7,7 +7,7 @@ import os
 import sqlite3
 import threading
 import time
-from typing import Dict, Any, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import orjson
 
 from app.core.config import settings
@@ -33,14 +33,22 @@ _SENSITIVE_KV_KEYS = frozenset({
 })
 
 
-# Налаштування, які в кожної лампи свої. Решта (будильник, тихі години, Spotify) спільні для дому
+# Налаштування, які в кожної лампи свої: лампи можуть жити в різних домівках у різних людей.
+# Спільні лише ключі додатків, адреса сервера й усе, що стосується самого сервера
 _PER_LAMP_SETTINGS = frozenset({
-    "active_saver_name", "climate_bg_style", "spotify_view", "pre_dnd_brt_pct", "alarm_last_fired",
+    "active_saver_name", "climate_bg_style", "spotify_view", "pre_dnd_brt_pct", "theme_mood",
     "climate_t_off", "climate_h_off", "climate_p_off",
-    "google_calendar_tokens", "google_calendar_ical_url",       # у кожної лампи календар своєї людини
+    "google_calendar_tokens", "google_calendar_ical_url",
+    "spotify_refresh_token", "spotify_last_state", "spotify_vinyl_track",
+    "alarm_enabled", "alarm_time", "alarm_days", "alarm_last_fired", "alarm_last_dismissed",
+    "quiet_hours_enabled", "quiet_hours_start", "quiet_hours_end",
+    "ai_persona_name", "ai_system_prompt", "ai_temperature",
+    "tts_provider", "tts_edge_voice", "voice_clone_id", "voice_clone_api_key",
+    "setup_message", "birthday_greeted", "reminder_last_check_day",
+    "reminder_count_spotify", "reminder_ts_spotify", "reminder_count_calendar", "reminder_ts_calendar",
 })
 
-# Таблиці, де запис визначають лампа й час
+# Таблиці, де лампа входить у первинний ключ
 _PER_LAMP_TABLES = {
     "climate_history": f"""(
         lamp VARCHAR(16) NOT NULL DEFAULT '{MAIN_LAMP}',
@@ -78,7 +86,18 @@ _PER_LAMP_TABLES = {
         created_at FLOAT NOT NULL,
         PRIMARY KEY (lamp, date_str)
     )""",
+    "setup_steps": f"""(
+        lamp VARCHAR(16) NOT NULL DEFAULT '{MAIN_LAMP}',
+        step_id VARCHAR(32) NOT NULL,
+        status VARCHAR(16) NOT NULL,
+        completed_at FLOAT,
+        updated_at FLOAT NOT NULL,
+        PRIMARY KEY (lamp, step_id)
+    )""",
 }
+
+# Решта таблиць, де в кожного запису є своя лампа
+_LAMP_COLUMN_TABLES = ("power_outages", "pending_commands", "event_log", "calendar_events", "custom_media", "device_claim")
 
 
 def _make_kv_fernet(secret_seed: str) -> Optional["Fernet"]:
@@ -193,7 +212,8 @@ class DatabaseService:
                 name VARCHAR(32) NOT NULL,
                 chip VARCHAR(12) DEFAULT '',
                 key_hash VARCHAR(64) DEFAULT '',
-                created_at FLOAT NOT NULL
+                created_at FLOAT NOT NULL,
+                person VARCHAR(64) NOT NULL DEFAULT ''
             );
         """)
         for table, ddl in _PER_LAMP_TABLES.items():
@@ -275,14 +295,6 @@ class DatabaseService:
                 created_at FLOAT NOT NULL
             );
         """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS setup_steps (
-                step_id VARCHAR(32) PRIMARY KEY,
-                status VARCHAR(16) NOT NULL,
-                completed_at FLOAT,
-                updated_at FLOAT NOT NULL
-            );
-        """)
         # Створення високопродуктивних B-Tree індексів
         conn.execute("CREATE INDEX IF NOT EXISTS idx_cal_start_ts ON calendar_events(start_ts);")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_outages_disc ON power_outages(disconnected_at);")
@@ -294,6 +306,10 @@ class DatabaseService:
         for col_name in ("ws_rec", "ota"):
             if not self._has_column("box_health_history", col_name):
                 conn.execute(f"ALTER TABLE box_health_history ADD COLUMN {col_name} INTEGER DEFAULT 0;")
+        # Чия лампа, хто увійшов і чий браузер чекає на сповіщення. Старі підписки оформлював адмін
+        for table, default in (("lamps", ""), ("web_sessions", ""), ("push_subscriptions", "admin")):
+            if not self._has_column(table, "person"):
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN person VARCHAR(64) NOT NULL DEFAULT '{default}';")
         self._split_history_by_lamp()
 
         # Міграція: додаємо title до custom_media для імен з пробілами, кирилицею та емодзі
@@ -310,7 +326,7 @@ class DatabaseService:
     def _split_history_by_lamp(self) -> None:
         """Міграція бази з часів однієї лампи: уся наявна історія належить лампі main."""
         conn = self._get_conn()
-        for table in ("power_outages", "pending_commands", "event_log", "calendar_events"):
+        for table in _LAMP_COLUMN_TABLES:
             if not self._has_column(table, "lamp"):
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN lamp VARCHAR(16) NOT NULL DEFAULT '{MAIN_LAMP}';")
         conn.commit()
@@ -332,38 +348,39 @@ class DatabaseService:
 
     # --- ЛАМПИ ---
     def list_lamps(self) -> List[Dict[str, Any]]:
-        rows = self._get_conn().execute("SELECT id, name, chip, key_hash, created_at FROM lamps ORDER BY created_at, id")
+        rows = self._get_conn().execute("SELECT id, name, chip, key_hash, created_at, person FROM lamps ORDER BY created_at, id")
         return [dict(row) for row in rows]
 
     def save_lamp(self, lamp: Dict[str, Any]) -> None:
         conn = self._get_conn()
         conn.execute(
-            "INSERT INTO lamps (id, name, chip, key_hash, created_at) VALUES (:id, :name, :chip, :key_hash, :created_at) "
-            "ON CONFLICT(id) DO UPDATE SET name=excluded.name, chip=excluded.chip, key_hash=excluded.key_hash",
-            lamp,
+            "INSERT INTO lamps (id, name, chip, key_hash, created_at, person) VALUES (:id, :name, :chip, :key_hash, :created_at, :person) "
+            "ON CONFLICT(id) DO UPDATE SET name=excluded.name, chip=excluded.chip, key_hash=excluded.key_hash, person=excluded.person",
+            {"person": "", **lamp},
         )
         conn.commit()
 
     def delete_lamp(self, lamp_id: str) -> None:
         conn = self._get_conn()
-        for table in (*_PER_LAMP_TABLES, "power_outages", "pending_commands", "event_log", "calendar_events"):
+        for table in (*_PER_LAMP_TABLES, *_LAMP_COLUMN_TABLES):
             conn.execute(f"DELETE FROM {table} WHERE lamp = ?", (lamp_id,))
         conn.execute("DELETE FROM kv_settings WHERE key LIKE ?", (f"{lamp_id}/%",))
         conn.execute("DELETE FROM lamps WHERE id = ?", (lamp_id,))
         conn.commit()
         self._kv_cache.clear()
+        self._media_cache = None
 
     # --- СЕСІЇ ТА АВТОРИЗАЦІЯ ---
-    def create_session(self, token: str, role: str = "admin", duration_sec: float = 86400 * 14) -> str:
+    def create_session(self, token: str, role: str = "admin", duration_sec: float = 86400 * 14, person: str = "") -> str:
         token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
         now = time.time()
         expires = now + duration_sec
         try:
             conn = self._get_conn()
             conn.execute(
-                "INSERT INTO web_sessions (token_hash, role, created_at, expires_at) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(token_hash) DO UPDATE SET role=excluded.role, expires_at=excluded.expires_at",
-                (token_hash, role, now, expires),
+                "INSERT INTO web_sessions (token_hash, role, created_at, expires_at, person) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(token_hash) DO UPDATE SET role=excluded.role, expires_at=excluded.expires_at, person=excluded.person",
+                (token_hash, role, now, expires, person),
             )
             conn.commit()
             return token
@@ -372,17 +389,23 @@ class DatabaseService:
             return token
 
     def validate_session(self, token: str) -> Optional[str]:
+        """Роль чинної сесії або None."""
+        who = self.session_of(token)
+        return who[0] if who else None
+
+    def session_of(self, token: str) -> Optional[Tuple[str, str]]:
+        """Роль і людина (Telegram id, якщо вхід був через Telegram) чинної сесії."""
         if not token:
             return None
         token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
         now = time.time()
         try:
             row = self._get_conn().execute(
-                "SELECT role, expires_at FROM web_sessions WHERE token_hash = ?",
+                "SELECT role, expires_at, person FROM web_sessions WHERE token_hash = ?",
                 (token_hash,),
             ).fetchone()
             if row and row["expires_at"] > now:
-                return str(row["role"])
+                return str(row["role"]), str(row["person"])
             if row:
                 self.delete_session(token)
             return None
@@ -553,6 +576,13 @@ class DatabaseService:
             return []
 
     # --- МЕДІА ТА АНІМАЦІЇ ---
+    def free_media_name(self, name: str, max_len: int = 28) -> str:
+        """Файли всіх ламп лежать поруч. Якщо назву вже має інша лампа, додаємо мітку своєї, щоб не переписати чуже."""
+        row = self._get_conn().execute("SELECT lamp FROM custom_media WHERE name = ?", (name,)).fetchone()
+        if not row or row["lamp"] == current_lamp():
+            return name
+        return f"{name[:max_len - 5]}_{current_lamp()[-4:]}"
+
     def upsert_custom_media(
         self,
         name: str,
@@ -570,8 +600,8 @@ class DatabaseService:
             conn.execute(
                 """
                 INSERT INTO custom_media
-                (name, title, media_type, file_path, crc32_hex, frames, fps, byte_size, ambi_r, ambi_g, ambi_b, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (lamp, name, title, media_type, file_path, crc32_hex, frames, fps, byte_size, ambi_r, ambi_g, ambi_b, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(name) DO UPDATE SET
                     title=CASE WHEN excluded.title != '' THEN excluded.title ELSE custom_media.title END,
                     media_type=excluded.media_type,
@@ -586,7 +616,7 @@ class DatabaseService:
                     created_at=excluded.created_at
                 """,
                 (
-                    name, title, media_type, file_path, crc32_hex, int(frames), int(fps),
+                    current_lamp(), name, title, media_type, file_path, crc32_hex, int(frames), int(fps),
                     int(byte_size), int(ambi_rgb[0]), int(ambi_rgb[1]), int(ambi_rgb[2]),
                     int(time.time()),
                 ),
@@ -599,7 +629,7 @@ class DatabaseService:
     def update_media_title(self, name: str, new_title: str) -> bool:
         try:
             conn = self._get_conn()
-            cur = conn.execute("UPDATE custom_media SET title = ? WHERE name = ?", (new_title.strip(), name))
+            cur = conn.execute("UPDATE custom_media SET title = ? WHERE name = ? AND lamp = ?", (new_title.strip(), name, current_lamp()))
             conn.commit()
             self._media_cache = None
             return cur.rowcount > 0
@@ -616,34 +646,34 @@ class DatabaseService:
     def set_active_saver(self, name: str) -> None:
         self.set_setting("active_saver_name", name.strip())
 
-    def get_media_by_name(self, name: str) -> Optional[Dict[str, Any]]:
+    def get_media_by_name(self, name: str, any_lamp: bool = False) -> Optional[Dict[str, Any]]:
         try:
             row = self._get_conn().execute("SELECT * FROM custom_media WHERE name = ?", (name,)).fetchone()
-            return dict(row) if row else None
+            return dict(row) if row and (any_lamp or row["lamp"] == current_lamp()) else None
         except Exception as e:
             logger.warning("get_media_by_name error: %s", e)
             return None
 
-    def list_custom_media(self) -> List[Dict[str, Any]]:
-        if self._media_cache is not None:
-            return self._media_cache
-        try:
-            rows = self._get_conn().execute(
-                "SELECT name, title, media_type, crc32_hex, frames, fps, byte_size, "
-                "ambi_r, ambi_g, ambi_b, created_at "
-                "FROM custom_media ORDER BY created_at DESC"
-            ).fetchall()
-            self._media_cache = [dict(r) for r in rows]
-            return self._media_cache
-        except Exception as e:
-            logger.warning("list_custom_media error: %s", e)
-            return []
+    def list_custom_media(self, any_lamp: bool = False) -> List[Dict[str, Any]]:
+        """Галерея поточної лампи. any_lamp=True: усі файли сервера."""
+        if self._media_cache is None:
+            try:
+                rows = self._get_conn().execute(
+                    "SELECT lamp, name, title, media_type, crc32_hex, frames, fps, byte_size, "
+                    "ambi_r, ambi_g, ambi_b, created_at "
+                    "FROM custom_media ORDER BY created_at DESC"
+                ).fetchall()
+                self._media_cache = [dict(r) for r in rows]
+            except Exception as e:
+                logger.warning("list_custom_media error: %s", e)
+                return []
+        return [m for m in self._media_cache if any_lamp or m["lamp"] == current_lamp()]
 
-    def delete_custom_media(self, name: str) -> Optional[str]:
+    def delete_custom_media(self, name: str, any_lamp: bool = False) -> Optional[str]:
         try:
             conn = self._get_conn()
-            row = conn.execute("SELECT file_path FROM custom_media WHERE name = ?", (name,)).fetchone()
-            if not row:
+            row = conn.execute("SELECT file_path, lamp FROM custom_media WHERE name = ?", (name,)).fetchone()
+            if not row or not (any_lamp or row["lamp"] == current_lamp()):
                 return None
             conn.execute("DELETE FROM custom_media WHERE name = ?", (name,))
             conn.commit()
@@ -798,13 +828,13 @@ class DatabaseService:
             if category:
                 rows = conn.execute(
                     "SELECT id, ts, actor, category, action, details FROM event_log "
-                    "WHERE category = ? ORDER BY id DESC LIMIT ?",
-                    (category, limit),
+                    "WHERE lamp = ? AND category = ? ORDER BY id DESC LIMIT ?",
+                    (current_lamp(), category, limit),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT id, ts, actor, category, action, details FROM event_log ORDER BY id DESC LIMIT ?",
-                    (limit,),
+                    "SELECT id, ts, actor, category, action, details FROM event_log WHERE lamp = ? ORDER BY id DESC LIMIT ?",
+                    (current_lamp(), limit),
                 ).fetchall()
             res = []
             for r in rows:
@@ -912,15 +942,15 @@ class DatabaseService:
             logger.warning("clear_pending_commands error: %s", e)
 
     # --- WEB PUSH ПІДПИСКИ (VAPID) ---
-    def save_push_subscription(self, sub: Dict[str, Any]) -> bool:
+    def save_push_subscription(self, sub: Dict[str, Any], person: str = "admin") -> bool:
         endpoint = sub.get("endpoint")
         if not endpoint:
             return False
         try:
             conn = self._get_conn()
             conn.execute(
-                "INSERT OR REPLACE INTO push_subscriptions (endpoint, sub_json, created_at) VALUES (?, ?, ?)",
-                (endpoint, orjson.dumps(sub).decode("utf-8"), time.time()),
+                "INSERT OR REPLACE INTO push_subscriptions (endpoint, sub_json, created_at, person) VALUES (?, ?, ?, ?)",
+                (endpoint, orjson.dumps(sub).decode("utf-8"), time.time(), person),
             )
             conn.commit()
             return True
@@ -928,13 +958,16 @@ class DatabaseService:
             logger.warning("save_push_subscription error: %s", e)
             return False
 
-    def get_push_subscriptions(self) -> List[Dict[str, Any]]:
+    def get_push_subscriptions(self, wants: Callable[[str], bool] = lambda person: True) -> List[Dict[str, Any]]:
+        """Підписки людей, для яких wants(людина) істинне."""
         try:
             rows = self._get_conn().execute(
-                "SELECT sub_json FROM push_subscriptions ORDER BY id DESC"
+                "SELECT sub_json, person FROM push_subscriptions ORDER BY id DESC"
             ).fetchall()
             subs = []
             for r in rows:
+                if not wants(r["person"]):
+                    continue
                 try:
                     subs.append(orjson.loads(r["sub_json"]))
                 except Exception:
@@ -1007,29 +1040,21 @@ class DatabaseService:
     # --- ЧИСТЕ ПЕРЕДПОДАРУНКОВЕ СКИДАННЯ (SANDBOX PURGE) ---
     def purge_sandbox_test_data(self) -> Dict[str, int]:
         """
-        Повне очищення тестових даних перед подарунком:
-        - Видаляє тестові події календаря, історію клімату, блекаути, здоров'я плати та лог подій.
+        Повне очищення тестових даних лампи перед подарунком:
+        - Видаляє події календаря, історію клімату, блекаути, здоров'я плати та лог подій.
         - Скидає прив'язку пристрою (device_claim) та кроки налаштування (setup_steps).
-        - ЗБЕРІГАЄ завантажені кастомні медіа (.mbx, MP3 звуки), пресети голосу та сесії.
+        - ЗБЕРІГАЄ завантажені кастомні медіа (.mbx, MP3 звуки), пресети голосу та сесії. Інших ламп не чіпає.
         """
         stats = {}
         try:
             conn = self._get_conn()
-            stats["calendar_events"] = conn.execute("DELETE FROM calendar_events WHERE lamp = ?", (current_lamp(),)).rowcount
-            stats["climate_history"] = conn.execute("DELETE FROM climate_history").rowcount
-            stats["power_outages"] = conn.execute("DELETE FROM power_outages").rowcount
-            stats["box_health"] = conn.execute("DELETE FROM box_health_history").rowcount
-            stats["event_log"] = conn.execute("DELETE FROM event_log").rowcount
-            stats["telemetry_rollups"] = conn.execute("DELETE FROM telemetry_rollups").rowcount
-            stats["device_claim"] = conn.execute("DELETE FROM device_claim").rowcount
-            stats["setup_steps"] = conn.execute("DELETE FROM setup_steps").rowcount
+            for name, table in (
+                ("calendar_events", "calendar_events"), ("climate_history", "climate_history"), ("power_outages", "power_outages"),
+                ("box_health", "box_health_history"), ("event_log", "event_log"), ("telemetry_rollups", "telemetry_rollups"),
+                ("device_claim", "device_claim"), ("setup_steps", "setup_steps"),
+            ):
+                stats[name] = conn.execute(f"DELETE FROM {table} WHERE lamp = ?", (current_lamp(),)).rowcount
             conn.commit()
-
-            # Скидаємо збереженого власника в KV кеші
-            self._kv_cache.pop("owner_chat_id", None)
-            conn.execute("DELETE FROM kv_settings WHERE key = 'owner_chat_id'")
-            conn.commit()
-
             self.init_setup_steps()
             logger.info("Sandbox test data purged successfully: %s", stats)
             return stats
@@ -1054,8 +1079,8 @@ class DatabaseService:
             conn = self._get_conn()
             for step_id, status, comp_at in default_steps:
                 conn.execute(
-                    "INSERT OR IGNORE INTO setup_steps (step_id, status, completed_at, updated_at) VALUES (?, ?, ?, ?)",
-                    (step_id, status, comp_at, now),
+                    "INSERT OR IGNORE INTO setup_steps (lamp, step_id, status, completed_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    (current_lamp(), step_id, status, comp_at, now),
                 )
             conn.commit()
         except Exception as e:
@@ -1070,83 +1095,52 @@ class DatabaseService:
         try:
             conn = self._get_conn()
             conn.execute(
-                "INSERT OR IGNORE INTO device_claim (claim_hash, claimed_by_chat_id, claimed_at, created_at) VALUES (?, NULL, NULL, ?)",
-                (claim_hash, now),
+                "INSERT INTO device_claim (claim_hash, created_at, lamp) VALUES (?, ?, ?) "
+                "ON CONFLICT(claim_hash) DO UPDATE SET lamp = excluded.lamp WHERE lamp != excluded.lamp",
+                (claim_hash, now, current_lamp()),
             )
             conn.commit()
         except Exception as e:
             logger.error("register_device_claim error: %s", e)
 
-    def claim_device(self, secret: str, chat_id: str) -> bool:
+    def claim_device(self, secret: str, chat_id: str, may_take: Callable[[str], bool]) -> Optional[str]:
         """
-        Атомарна прив'язка шкатулки до Telegram chat_id власниці:
-        - Перевіряє або реєструє хеш секрету.
-        - Запобігає захопленню чужою особою, якщо вже прив'язано.
-        - Оновлює статус етапу 'pairing' на 'done'.
+        Код з екрана лампи відкрила людина з цим chat_id. Повертає id тієї лампи
+        або None, якщо код невідомий чи лампа належить іншому (may_take(лампа) хибне).
         """
         if not secret or not chat_id:
-            return False
+            return None
         claim_hash = hashlib.sha256(secret.strip().encode("utf-8")).hexdigest()
-        now = time.time()
         chat_id_str = str(chat_id).strip()
         try:
             conn = self._get_conn()
-            row = conn.execute(
-                "SELECT claimed_by_chat_id FROM device_claim WHERE claim_hash = ?",
-                (claim_hash,),
-            ).fetchone()
-
+            row = conn.execute("SELECT lamp FROM device_claim WHERE claim_hash = ?", (claim_hash,)).fetchone()
             if not row:
                 logger.warning("Claim rejected: unknown/unregistered claim secret from chat_id %s", chat_id_str)
-                return False
-            existing = row["claimed_by_chat_id"]
-            if existing and existing != chat_id_str:
-                logger.warning("Claim rejected: already claimed by chat_id %s", existing)
-                return False
+                return None
+            if not may_take(str(row["lamp"])):
+                logger.warning("Claim rejected: lamp %s belongs to someone else", row["lamp"])
+                return None
             conn.execute(
                 "UPDATE device_claim SET claimed_by_chat_id = ?, claimed_at = ? WHERE claim_hash = ?",
-                (chat_id_str, now, claim_hash),
+                (chat_id_str, time.time(), claim_hash),
             )
             conn.commit()
-
-            self.set_owner_chat_id(chat_id_str)
-            self.update_setup_step("pairing", "done")
-            logger.info("Device successfully claimed by owner chat_id: %s", chat_id_str)
-            return True
+            return str(row["lamp"])
         except Exception as e:
             logger.error("claim_device error: %s", e)
-            return False
+            return None
 
-    def is_device_claimed(self) -> bool:
-        """Перевіряє, чи шафа вже прив'язана до власниці."""
-        if self.get_owner_chat_id():
-            return True
-        try:
-            row = self._get_conn().execute(
-                "SELECT 1 FROM device_claim WHERE claimed_by_chat_id IS NOT NULL LIMIT 1"
-            ).fetchone()
-            return bool(row)
-        except Exception:
-            return False
-
-    def get_owner_chat_id(self) -> Optional[str]:
-        """Повертає Telegram chat_id поточної законної власниці."""
-        val = self.get_setting("owner_chat_id", None)
-        if val:
-            return str(val)
-        if settings.TG_GIRL_ID:
-            return str(settings.TG_GIRL_ID)
-        return None
-
-    def set_owner_chat_id(self, chat_id: str) -> None:
-        """Зберігає Telegram chat_id власниці в KV-налаштуваннях."""
-        self.set_setting("owner_chat_id", str(chat_id).strip())
+    def claimed_by(self) -> set[str]:
+        """Хто відкривав код з екрана поточної лампи."""
+        rows = self._get_conn().execute("SELECT claimed_by_chat_id FROM device_claim WHERE lamp = ?", (current_lamp(),))
+        return {row["claimed_by_chat_id"] for row in rows if row["claimed_by_chat_id"]}
 
     def get_setup_state(self) -> Dict[str, Any]:
         """Повертає поточний статус усіх етапів першого налаштування."""
         self.init_setup_steps()
         try:
-            rows = self._get_conn().execute("SELECT * FROM setup_steps").fetchall()
+            rows = self._get_conn().execute("SELECT * FROM setup_steps WHERE lamp = ?", (current_lamp(),)).fetchall()
             return {
                 r["step_id"]: {
                     "status": r["status"],
@@ -1167,14 +1161,14 @@ class DatabaseService:
             conn = self._get_conn()
             conn.execute(
                 """
-                INSERT INTO setup_steps (step_id, status, completed_at, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(step_id) DO UPDATE SET
+                INSERT INTO setup_steps (lamp, step_id, status, completed_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(lamp, step_id) DO UPDATE SET
                     status=excluded.status,
                     completed_at=COALESCE(excluded.completed_at, setup_steps.completed_at),
                     updated_at=excluded.updated_at
                 """,
-                (step_id, status, completed_at, now),
+                (current_lamp(), step_id, status, completed_at, now),
             )
             conn.commit()
         except Exception as e:

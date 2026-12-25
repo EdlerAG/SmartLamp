@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from fastapi.testclient import TestClient
 from main import app
 from app.services.database_service import db_service
+from app.services.lamp_service import lamp_service
 from app.services.setup_service import setup_service
 from app.core.config import settings
 
@@ -42,19 +43,19 @@ class TestOnboardingStage1(unittest.TestCase):
         db_service.register_device_claim(secret)
 
         # Прив'язуємо пристрій
-        ok = db_service.claim_device(secret, chat_id_owner)
+        ok = lamp_service.claim(secret, chat_id_owner)
         self.assertTrue(ok)
-        self.assertEqual(db_service.get_owner_chat_id(), chat_id_owner)
-        self.assertTrue(db_service.is_device_claimed())
+        self.assertEqual(lamp_service.person(), chat_id_owner)
+        self.assertTrue(setup_service.get_full_status()["claimed"])
 
         # Повторна прив'язка тим самим користувачем (ідемпотентність)
-        ok_again = db_service.claim_device(secret, chat_id_owner)
+        ok_again = lamp_service.claim(secret, chat_id_owner)
         self.assertTrue(ok_again)
 
         # Спроба перехоплення іншим користувачем
-        ok_hijack = db_service.claim_device(secret, "999888111")
+        ok_hijack = lamp_service.claim(secret, "999888111")
         self.assertFalse(ok_hijack)
-        self.assertEqual(db_service.get_owner_chat_id(), chat_id_owner)
+        self.assertEqual(lamp_service.person(), chat_id_owner)
 
     def test_03_setup_state_and_bitmask(self):
         """Перевірка розрахунку бітової маски 'su' та зміни тем настрою."""
@@ -141,7 +142,7 @@ class TestOnboardingStage1(unittest.TestCase):
         self.assertEqual(data["mood"], "ocean")
 
         # Перевіряємо, що секрет плати зареєстровано в БД
-        claim_hash = import_hashlib = __import__("hashlib").sha256(claim_secret.encode("utf-8")).hexdigest()
+        claim_hash = __import__("hashlib").sha256(claim_secret.encode("utf-8")).hexdigest()
         row = db_service._get_conn().execute(
             "SELECT claim_hash FROM device_claim WHERE claim_hash = ?", (claim_hash,)
         ).fetchone()

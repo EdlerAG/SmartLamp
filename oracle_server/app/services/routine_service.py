@@ -19,8 +19,6 @@ class RoutineService:
 
     __slots__ = (
         "_timers",
-        "_alarm_dismissed_date",
-        "_last_morning_brief_date",
     )
 
     SUNRISE_MIN = 20       # світанок починається за стільки хвилин до будильника
@@ -29,9 +27,6 @@ class RoutineService:
 
     def __init__(self) -> None:
         self._timers: Dict[str, Dict[str, Any]] = {}   # лампа -> її таймер
-        # Мітка «дата й час будильника», який вимкнули: дотик до однієї лампи вимикає його для всього дому
-        self._alarm_dismissed_date: str = str(db_service.get_setting("alarm_last_dismissed", "") or "")
-        self._last_morning_brief_date: str = ""
 
     @staticmethod
     def get_kyiv_now() -> datetime.datetime:
@@ -139,8 +134,8 @@ class RoutineService:
             return {"active": False}
 
         key, left_min = current
-        # А дзвонить кожна лампа сама, тож «уже дзвонив» у кожної своє. У базі, щоб рестарт не дзвонив удруге
-        if key in (self._alarm_dismissed_date, db_service.get_setting("alarm_last_fired", "")):
+        # У базі, щоб рестарт не дзвонив удруге
+        if key in (db_service.get_setting("alarm_last_dismissed", ""), db_service.get_setting("alarm_last_fired", "")):
             return {"active": False}
         if left_min > 0:
             ramp_pct = int((self.SUNRISE_MIN - left_min) / self.SUNRISE_MIN * 100)
@@ -157,7 +152,6 @@ class RoutineService:
         """
         current = self._current_alarm() or (self._current_alarm(ahead_min=24 * 60.0) if upcoming else None)
         if current:
-            self._alarm_dismissed_date = current[0]
             db_service.set_setting("alarm_last_dismissed", current[0])
         logger.info("Alarm dismissed: %s", current[0] if current else "nothing scheduled now")
 

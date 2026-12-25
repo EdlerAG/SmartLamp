@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import settings
 from app.services.database_service import db_service
-from app.services.state_service import state_service
+from app.services.lamp_service import lamp_service
 from app.services.spotify_service import spotify_service
 from app.services.maintenance_service import maintenance_service
 from main import app
@@ -80,7 +80,7 @@ class TestStage1AndStage2(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         self.assertTrue(data.get("ok"))
-        self.assertEqual(state_service.girl_id, settings.TG_GIRL_ID)
+        self.assertEqual(lamp_service.person(), settings.TG_GIRL_ID)
 
     def test_06_event_audit_log_and_health(self):
         """Перевірка журналу подій event_log та телеметрії здоров'я плати."""

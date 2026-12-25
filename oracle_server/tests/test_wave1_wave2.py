@@ -23,6 +23,7 @@ from app.core.security import (
 )
 from app.services.bot_service import TelegramBotService, bot_service
 from app.services.database_service import db_service
+from app.services.lamp_service import lamp_service
 from app.services.ota_service import ota_service
 from app.services.state_service import state_service
 
@@ -239,8 +240,8 @@ class TestWave1BotSecurityAsync(unittest.IsolatedAsyncioTestCase):
                 "from": {"first_name": "Stranger"},
                 "text": cmd,
             })
-        self.assertNotEqual(db_service.get_owner_chat_id(), str(stranger))
-        self.assertNotEqual(state_service.girl_id, str(stranger))
+        self.assertNotEqual(lamp_service.person(), str(stranger))
+        self.assertNotIn(str(stranger), lamp_service.guests())
 
         # Сторонній не може викликати setup_mood callback
         await bot_service._handle_callback({

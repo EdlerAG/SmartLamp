@@ -9,10 +9,12 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Stre
 import orjson
 
 from app.core.config import settings, weak_secrets
-from app.core.lamp import MAIN_LAMP, current_lamp, for_lamp, use_lamp
+from app.core.lamp import MAIN_LAMP, can_see, current_lamp, for_lamp, use_lamp
 from app.core.logger import logger
 from app.core.events import realtime_hub
 from app.core.security import (
+    NO_LAMP_YET,
+    enter_lamp,
     same_secret,
     verify_access,
     verify_admin_access,
@@ -34,6 +36,7 @@ from app.domain.schemas import (
     AiPersonaConfigRequest,
     AiAskRequest,
     LampNameRequest,
+    LampPersonRequest,
     TimerRequest,
     BirthdayRequest,
     LoginRequest,
@@ -47,7 +50,7 @@ from app.services.database_service import db_service
 from app.services.state_service import state_service
 from app.services.blackout_service import blackout_service
 from app.services.ota_service import ota_service
-from app.services.lamp_service import lamp_service
+from app.services.lamp_service import ADMIN, lamp_service
 from app.services.media_service import media_service
 from app.services.weather_ai_service import weather_ai_service
 from app.services.audio_service import audio_service
@@ -162,20 +165,19 @@ async def login_telegram_webapp(request: Request, response: Response):
         user = validate_telegram_init_data(init_data, max_age_sec=86400)
         user_id = str(user.get("id", ""))
 
-        allowed_admins = {x for x in (*settings.ALLOWED_ADMIN_IDS, state_service.admin_id) if x}
-        owner_id = db_service.get_owner_chat_id()
-        allowed_owners = {x for x in (*settings.ALLOWED_USER_IDS, state_service.girl_id, owner_id) if x}
-
-        role = None
-        if user_id in allowed_admins:
+        if user_id in state_service.admins():
             role = "admin"
-        elif user_id in allowed_owners:
+        elif user_id in lamp_service.guests():
             role = "owner"
+        elif user_id in lamp_service.known_people():
+            raise HTTPException(status_code=403, detail=NO_LAMP_YET)
         else:
             raise HTTPException(status_code=403, detail="Доступ заборонено для цього Telegram акаунту")
+        enter_lamp(role, user_id, request.headers.get("x-lamp") or "")
+        lamp_service.remember_name(user_id, str(user.get("first_name") or ""))
 
         session_token = secrets.token_urlsafe(36)
-        db_service.create_session(session_token, role=role, duration_sec=86400 * 14)
+        db_service.create_session(session_token, role=role, duration_sec=86400 * 14, person=user_id)
 
         is_https = is_https_request(request)
         response.set_cookie(
@@ -187,31 +189,7 @@ async def login_telegram_webapp(request: Request, response: Response):
             samesite="lax",
         )
 
-        fast_state = {
-            "ok": True,
-            "user_role": role,
-            "is_online": state_service.is_online(),
-            "mood": db_service.get_theme_mood(),
-            "telemetry": state_service.latest_telemetry,
-            "spotify": spotify_service.get_cached_state(),
-            "quiet_hours": routine_service.get_quiet_hours(),
-            "alarm": routine_service.get_alarm_config(),
-            "timer": routine_service.get_timer(),
-            "google_calendar_linked": google_calendar_service.is_linked(),
-            "next_calendar_event": google_calendar_service.cached_event,
-            "custom_media": db_service.list_custom_media(),
-            "voice_presets": audio_service.list_voice_presets(),
-            "ai_persona": {
-                "name": state_service.ai_persona_name,
-                "prompt": state_service.ai_system_prompt,
-                "temperature": state_service.ai_temperature,
-            },
-            "tts_config": {
-                "provider": db_service.get_setting("tts_provider", settings.TTS_PROVIDER),
-                "edge_voice": db_service.get_setting("tts_edge_voice", settings.TTS_EDGE_VOICE),
-                "clone_voice_id": db_service.get_setting("voice_clone_id", settings.VOICE_CLONE_ID),
-            },
-        }
+        fast_state = {"ok": True, **_dashboard_state(role, google_calendar_service.cached_event), **_dashboard_library()}
         return {"ok": True, "token": session_token, "role": role, "user": user, "state": fast_state}
     except HTTPException:
         raise
@@ -243,7 +221,7 @@ def _dashboard_state(role: str, cal_event: Optional[Dict[str, Any]]) -> Dict[str
         "is_online": state_service.is_online(),
         "seconds_since_last_ping": state_service.seconds_since_seen(),
         "lamp": current_lamp(),
-        "lamps": [{"id": lamp_id, "name": lamp_service.name(lamp_id)} for lamp_id in lamp_service.ids()],
+        "lamps": [{"id": lamp_id, "name": lamp_service.name(lamp_id)} for lamp_id in lamp_service.visible()],
         "mood": db_service.get_theme_mood(),
         "pending_commands": len(state_service.command_queue),
         "telemetry": state_service.latest_telemetry,
@@ -297,9 +275,9 @@ async def get_full_cloud_state(hours: int = 24, fast: bool = False, role: str = 
 
 
 @router.get("/api/v5/lamps")
-async def list_lamps(_: str = Depends(verify_access)):
+async def list_lamps(role: str = Depends(verify_access)):
     lamps = []
-    for lamp_id in lamp_service.ids():
+    for lamp_id in lamp_service.visible():
         with for_lamp(lamp_id):
             t = state_service.latest_telemetry
             lamps.append({
@@ -308,8 +286,12 @@ async def list_lamps(_: str = Depends(verify_access)):
                 "online": state_service.is_online(),
                 "seen_ago": state_service.seconds_since_seen(),
                 "fw": t.get("fw", ""),
+                **({"person": lamp_service.person()} if role == "admin" else {}),
             })
-    return {"ok": True, "lamps": lamps}
+    if role != "admin":
+        return {"ok": True, "lamps": lamps}
+    people = sorted(lamp_service.known_people() - state_service.admins())
+    return {"ok": True, "lamps": lamps, "people": [{"id": p, "name": lamp_service.person_name(p)} for p in people]}
 
 
 @router.get("/api/v5/admin/security")
@@ -335,30 +317,60 @@ async def security_check(request: Request, _: str = Depends(verify_system_admin_
 
 @router.post("/api/v5/lamps/{lamp_id}/name")
 async def rename_lamp(lamp_id: str, req: LampNameRequest, _: str = Depends(verify_admin_access)):
-    if not lamp_service.rename(lamp_id, req.name):
+    if not can_see(lamp_id) or not lamp_service.rename(lamp_id, req.name):
         raise HTTPException(status_code=400, detail="Така назва не підходить")
     return {"ok": True, "name": lamp_service.name(lamp_id)}
 
 
+@router.post("/api/v5/lamps/{lamp_id}/person")
+async def give_lamp(lamp_id: str, req: LampPersonRequest, _: str = Depends(verify_system_admin_access)):
+    """Чия лампа: «admin», Telegram id людини або порожньо. Решта людей її більше не бачать."""
+    if not lamp_service.give(lamp_id, ADMIN if req.person in state_service.admins() else req.person):
+        raise HTTPException(status_code=400, detail="Не вдалося вибрати власника лампи")
+    db_service.log_event("admin", "lamp", "give", {"lamp": lamp_id})
+    with for_lamp(lamp_id):
+        await realtime_hub.close_dashboards()
+        linked = [name for name, on in (("Spotify", spotify_service.is_linked()), ("Google Календар", google_calendar_service.is_linked())) if on]
+    return {"ok": True, "linked": linked}
+
+
+@router.post("/api/v5/lamps/{lamp_id}/unlink")
+async def unlink_lamp(lamp_id: str, _: str = Depends(verify_system_admin_access)):
+    """Відключає від лампи Spotify і календар, щоб вони не дісталися наступній людині."""
+    if not lamp_service.exists(lamp_id):
+        raise HTTPException(status_code=404, detail="Такої лампи немає")
+    with for_lamp(lamp_id):
+        spotify_service.disconnect()
+        google_calendar_service.disconnect()
+        realtime_hub.emit_spotify_to_box(spotify_service.lamp_state())
+        realtime_hub.emit_calendar_to_box(None)
+    return {"ok": True}
+
+
 @router.delete("/api/v5/lamps/{lamp_id}")
 async def forget_lamp(lamp_id: str, _: str = Depends(verify_system_admin_access)):
-    if not lamp_service.forget(lamp_id):
+    if lamp_id == MAIN_LAMP or not lamp_service.exists(lamp_id):
         raise HTTPException(status_code=400, detail="Першу лампу прибрати не можна")
-    state_service.forget_lamp(lamp_id)
-    blackout_service.forget_lamp(lamp_id)
-    google_calendar_service.forget_lamp(lamp_id)
+    with for_lamp(lamp_id):
+        spotify_service.disconnect()                    # разом із файлами обкладинок
+        for media in db_service.list_custom_media():
+            _remove_media(media["name"])
+        await realtime_hub.close_dashboards()
     await realtime_hub.disconnect_lamp(lamp_id)
+    lamp_service.forget(lamp_id)
+    for service in (state_service, blackout_service, google_calendar_service, spotify_service):
+        service.forget_lamp(lamp_id)
     return {"ok": True}
 
 
 @router.post("/api/v5/auth/ws-ticket")
-async def create_ws_ticket(role: str = Depends(verify_access)):
+async def create_ws_ticket(request: Request, role: str = Depends(verify_access)):
     """
     Створює одноразовий квиток для безпечного WebSocket підключення (TTL 60 с).
     Дозволяє уникнути передачі постійних API-ключів або паролів у URL query-параметрах.
     """
     ticket = secrets.token_urlsafe(32)
-    db_service.create_session(ticket, role=role, duration_sec=60)
+    db_service.create_session(ticket, role=role, duration_sec=60, person=request.state.person)
     return {"ok": True, "ticket": ticket}
 
 
@@ -399,17 +411,17 @@ async def dashboard_websocket(ws: WebSocket):
 
     ticket_param = ws.query_params.get("ticket") or ""
     token = ws.cookies.get("mb_session") or ticket_param or ws.query_params.get("token") or ws.query_params.get("key") or ""
-    role = None
+    role, person = "", ""
     if token:
         if same_secret(token, settings.API_KEY) or same_secret(token, settings.DASHBOARD_PASSWORD):
             role = "admin"
         else:
-            role = db_service.validate_session(token)
+            role, person = db_service.session_of(token) or ("", "")
             # Одноразовий квиток споживається миттєво при встановленні WS-з'єднання
             if role and ticket_param and token == ticket_param:
                 db_service.delete_session(ticket_param)
 
-    if not role:
+    if not role or not enter_lamp(role, person, ws.query_params.get("lamp") or ""):
         logger.debug("Rejecting unauthenticated dashboard WS connection (1008)")
         await ws.close(code=1008)
         return
@@ -417,9 +429,6 @@ async def dashboard_websocket(ws: WebSocket):
     if ws.query_params.get("token") or ws.query_params.get("key"):
         logger.debug("Dashboard WS connected via query param; recommend cookies or /api/v5/auth/ws-ticket")
 
-    wanted_lamp = ws.query_params.get("lamp") or ""
-    if lamp_service.exists(wanted_lamp):
-        use_lamp(wanted_lamp)
     await realtime_hub.register_dashboard_ws(ws)
     if spotify_service.is_linked():
         spawn(spotify_service.fetch_current_playback())
@@ -593,12 +602,14 @@ async def trigger_saved_media(
     )
 
 
-@router.delete("/api/v5/media/{name}")
-async def delete_custom_media(name: str, _: str = Depends(verify_access)):
+def _remove_media(name: str) -> bool:
+    """Прибирає файл із галереї поточної лампи разом із мініатюрою й прев'ю."""
     import re
     safe_name = re.sub(r"[^a-zA-Z0-9_-]", "", name)
     fpath = db_service.delete_custom_media(name)
-    if fpath and os.path.exists(fpath):
+    if fpath is None:
+        return False
+    if os.path.exists(fpath):
         try:
             os.remove(fpath)
         except OSError:
@@ -610,6 +621,12 @@ async def delete_custom_media(name: str, _: str = Depends(verify_access)):
                 os.remove(derived_path)
             except OSError:
                 pass
+    return True
+
+
+@router.delete("/api/v5/media/{name}")
+async def delete_custom_media(name: str, _: str = Depends(verify_access)):
+    _remove_media(name)
     if db_service.get_setting("active_saver_name", "") == name:
         db_service.set_active_saver("")
         state_service.enqueue_raw({"clear_saver": True})
@@ -640,7 +657,7 @@ async def get_media_thumbnail(name: str, _: str = Depends(verify_access)):
     import re
     safe_name = re.sub(r"[^a-zA-Z0-9_-]", "", name)
     file_path = os.path.join(settings.STICKERS_DIR, f"{safe_name}.mbx")
-    if not os.path.exists(file_path):
+    if not db_service.get_media_by_name(safe_name) or not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="Media not found")
 
     thumb_path = os.path.join(settings.STICKERS_DIR, f"{safe_name}_thumb.png")
@@ -715,7 +732,7 @@ async def get_spotify_login(request: Request, _: str = Depends(verify_access)):
 
 
 @router.post("/api/v5/spotify/credentials")
-async def save_spotify_credentials(request: Request, _: str = Depends(verify_admin_access)):
+async def save_spotify_credentials(request: Request, _: str = Depends(verify_system_admin_access)):
     body = await request.json()
     cid = body.get("client_id", "").strip()
     csec = body.get("client_secret", "").strip()
@@ -727,10 +744,12 @@ async def save_spotify_credentials(request: Request, _: str = Depends(verify_adm
 
 
 @router.get("/connect/{service}", include_in_schema=False)
-async def connect_service(service: str, request: Request):
+@router.get("/connect/{service}/{lamp_id}", include_in_schema=False)
+async def connect_service(service: str, request: Request, lamp_id: str = ""):
     """Підписане посилання з бота. Вхід у Spotify чи Google живе 15 хвилин, тож адресу створюємо в мить натискання."""
-    if not verify_signed_box_request(request):
+    if not verify_signed_box_request(request) or not lamp_service.exists(lamp_id):
         return notice_page("Посилання застаріло", "Напиши боту /setup, і він надішле свіже.", ok=False)
+    use_lamp(lamp_id)
     provider = {"spotify": spotify_service, "calendar": google_calendar_service}.get(service)
     url = provider.get_authorize_url(state_service.resolve_public_url(str(request.base_url))) if provider else None
     if not url:
@@ -738,26 +757,41 @@ async def connect_service(service: str, request: Request):
     return RedirectResponse(url, status_code=307)
 
 
+def _returned_from(provider: str, state: Optional[str]) -> bool:
+    """Spotify і Google повертають браузер, а не лампу: чия вона, каже підпис у state."""
+    if not state or not verify_oauth_state(provider, state) or not lamp_service.exists(oauth_state_lamp(state)):
+        return False
+    use_lamp(oauth_state_lamp(state))
+    return True
+
+
+async def _tell_linked(text: str, admins_only: bool = False) -> None:
+    try:
+        from app.services.bot_service import bot_service
+        await bot_service.tell_lamp_people(text, admins_only)
+        await bot_service.refresh_setup()
+    except Exception as notify_err:
+        logger.warning("Telegram notification error after linking: %s", notify_err)
+
+
 @router.get("/api/v5/spotify/callback", response_class=HTMLResponse)
 async def spotify_oauth_callback(request: Request, code: str = Query(""), state: Optional[str] = Query(None)):
-    if not verify_oauth_state("spotify", state):
+    if not _returned_from("spotify", state):
         return notice_page("Посилання застаріло", "Почни підключення Spotify ще раз зі Студії або з бота.", ok=False)
     if not code:
         return notice_page("Spotify не підключено", "Доступ не надано. Щоб підключити, почни ще раз зі Студії.", ok=False)
     ok = await spotify_service.handle_callback(code, str(request.base_url))
+    problem = await spotify_service.link_problem() if ok else ""
+    if problem:
+        await _tell_linked(
+            "<b>Spotify не пускає новий акаунт.</b>\n"
+            "Додай його ім'я й пошту в кабінеті developer.spotify.com/dashboard: твій додаток, вкладка User Management. "
+            "Після цього Spotify треба підключити ще раз.",
+            admins_only=True,
+        )
+        return notice_page("Spotify ще не пускає цей акаунт", problem, ok=False)
     if ok:
-        try:
-            from app.services.bot_service import bot_service
-            target_notify_ids = {tid for tid in (state_service.admin_id, state_service.girl_id, *settings.ALLOWED_ADMIN_IDS) if tid}
-            for tid in target_notify_ids:
-                await bot_service._api("sendMessage", {
-                    "chat_id": tid,
-                    "text": "<b>Spotify підключено.</b>\nУвімкни музику, і обкладинка з'явиться на лампі.",
-                    "parse_mode": "HTML",
-                })
-            await bot_service.refresh_setup()
-        except Exception as notify_err:
-            logger.warning("Telegram notification error on Spotify connect: %s", notify_err)
+        await _tell_linked("<b>Spotify підключено.</b>\nУвімкни музику, і обкладинка з'явиться на лампі.")
         return notice_page("Spotify підключено", "Обкладинка й назва треку з'являться на лампі, щойно заграє музика.")
     return notice_page("Spotify не підключився", "Перевір Client ID та Client Secret у налаштуваннях сервера і спробуй ще раз.", ok=False)
 
@@ -918,7 +952,7 @@ async def get_google_login(request: Request, _: str = Depends(verify_access)):
 
 
 @router.post("/api/v5/google/credentials")
-async def save_google_credentials(request: Request, _: str = Depends(verify_admin_access)):
+async def save_google_credentials(request: Request, _: str = Depends(verify_system_admin_access)):
     body = await request.json()
     cid = body.get("client_id", "").strip()
     csec = body.get("client_secret", "").strip()
@@ -931,10 +965,8 @@ async def save_google_credentials(request: Request, _: str = Depends(verify_admi
 
 @router.get("/api/v5/google/callback", response_class=HTMLResponse)
 async def google_oauth_callback(request: Request, code: str = Query(""), state: Optional[str] = Query(None)):
-    lamp_id = (oauth_state_lamp(state) or MAIN_LAMP) if state and verify_oauth_state("google", state) else ""
-    if not lamp_service.exists(lamp_id):
+    if not _returned_from("google", state):
         return notice_page("Посилання застаріло", "Почни підключення Google Календаря ще раз зі Студії або з бота.", ok=False)
-    use_lamp(lamp_id)                                                # Google повертає браузер, а не лампу: чия вона, каже підпис
     if not code:                                                     # на сторінці Google натиснули «Повернутися» чи «Скасувати»
         return notice_page("Календар не підключено", "Доступ не надано. Щоб підключити, почни ще раз зі Студії.", ok=False)
     ok = await google_calendar_service.handle_callback(code, str(request.base_url))
@@ -942,18 +974,7 @@ async def google_oauth_callback(request: Request, code: str = Query(""), state: 
     if problem:
         return notice_page("Google не віддає події", problem, ok=False)
     if ok:
-        try:
-            from app.services.bot_service import bot_service
-            target_notify_ids = {tid for tid in (state_service.admin_id, state_service.girl_id, *settings.ALLOWED_ADMIN_IDS) if tid}
-            for tid in target_notify_ids:
-                await bot_service._api("sendMessage", {
-                    "chat_id": tid,
-                    "text": lamp_service.label("<b>Google Календар підключено.</b>\nНайближча справа з'явиться на лампі."),
-                    "parse_mode": "HTML",
-                })
-            await bot_service.refresh_setup()
-        except Exception as notify_err:
-            logger.warning("Telegram notification error on Google connect: %s", notify_err)
+        await _tell_linked("<b>Google Календар підключено.</b>\nНайближча справа з'явиться на лампі.")
         return notice_page("Google Календар підключено", "Лампа нагадуватиме про найближчі події.")
     return notice_page("Google Календар не підключився", "Перевір GOOGLE_CLIENT_ID та GOOGLE_CLIENT_SECRET у налаштуваннях сервера і спробуй ще раз.", ok=False)
 
@@ -1165,7 +1186,7 @@ async def trigger_birthday_celebration(req: Optional[BirthdayRequest] = None, _:
     )
     state_service.enqueue_command(cmd)
 
-    target_user_id = state_service.girl_id or settings.TG_GIRL_ID
+    target_user_id = lamp_service.person_chat(state_service.admin_id)
     if settings.TG_BOT_TOKEN and target_user_id:
         from app.services.bot_service import bot_service
         await bot_service._api("sendMessage", {
@@ -1182,7 +1203,7 @@ async def trigger_birthday_celebration(req: Optional[BirthdayRequest] = None, _:
 @router.post("/api/v5/nastya/morning-brief/trigger", include_in_schema=False)
 async def trigger_morning_brief(_: str = Depends(verify_access)):
     brief = await routine_service.generate_morning_brief()
-    target_user_id = state_service.girl_id or settings.TG_GIRL_ID
+    target_user_id = lamp_service.person_chat(state_service.admin_id)
     if settings.TG_BOT_TOKEN and target_user_id:
         from app.services.bot_service import bot_service
         await bot_service._api("sendMessage", {
@@ -1275,7 +1296,7 @@ async def trigger_silent_push(request: Request, _: str = Depends(verify_admin_ac
         raise HTTPException(status_code=400, detail="Повідомлення не може бути порожнім")
     cmd = CommandPayload(sender="Studio", msg=msg)
     state_service.enqueue_command(cmd)
-    target_user_id = state_service.girl_id or settings.TG_GIRL_ID
+    target_user_id = lamp_service.person_chat()
     if settings.TG_BOT_TOKEN and target_user_id:
         import html as _html
         from app.services.bot_service import bot_service
@@ -1295,18 +1316,18 @@ async def reset_sandbox_for_nastya(_: str = Depends(verify_system_admin_access))
     Передподарункове скидання:
     - Відключає тестові Spotify та Google Calendar.
     - Видаляє тестові події, клімат, блекаути та історію здоров'я плати.
-    - Встановлює TG ID отримувача зі змінних середовища.
+    - Віддає лампу людині з TG_GIRL_ID, а якщо його немає, то першому, хто відкриє код з екрана.
     - Зберігає кастомні наліпки/гіфки, звуки та налаштування AI.
     """
     spotify_service.disconnect()
     google_calendar_service.disconnect()
     purged = db_service.purge_sandbox_test_data()
-    target_user = str(settings.TG_GIRL_ID)
-    state_service.save_auth_ids(girl_id=target_user)
+    target_user = settings.TG_GIRL_ID
+    lamp_service.give(current_lamp(), target_user)
     db_service.log_event("admin", "sandbox", "reset_sandbox", {"purged": purged, "target_user": target_user})
     return {
         "ok": True,
-        "message": f"Тестові сервіси відключено, тестові дані очищено. Власником встановлено профіль {target_user}.",
+        "message": "Тестові сервіси відключено, тестові дані лампи очищено.",
         "purged": purged,
     }
 
@@ -1421,9 +1442,9 @@ async def get_vapid_public_key(_: str = Depends(verify_access)):
 
 
 @router.post("/api/v5/push/subscribe")
-async def register_push_subscription(payload: Dict[str, Any], _: str = Depends(verify_access)):
+async def register_push_subscription(payload: Dict[str, Any], request: Request, role: str = Depends(verify_access)):
     """Зберігає підписку клієнта (Endpoint + p256dh + auth keys) для доставки нативних сповіщень."""
-    ok = db_service.save_push_subscription(payload)
+    ok = db_service.save_push_subscription(payload, person=ADMIN if role == "admin" else request.state.person)
     if not ok:
         raise HTTPException(status_code=400, detail="Некоректний об'єкт підписки Web Push")
     return {"ok": True, "message": "Підписку збережено"}
@@ -1431,7 +1452,7 @@ async def register_push_subscription(payload: Dict[str, Any], _: str = Depends(v
 
 @router.post("/api/v5/push/test")
 async def trigger_test_push(_: str = Depends(verify_admin_access)):
-    """Відправляє тестове системне сповіщення всім підписаним клієнтам."""
+    """Тестове сповіщення: побачать людина цієї лампи й адмін."""
     count = await push_service.broadcast_push(
         title="✨ SmartLamp Sovereign",
         body="Тестове сповіщення: система Push працює ідеально!",
@@ -1498,20 +1519,19 @@ async def claim_device_endpoint(payload: Dict[str, str], _: str = Depends(verify
     chat_id = payload.get("chat_id", "").strip()
     if not secret or not chat_id:
         raise HTTPException(status_code=400, detail="Потрібно вказати secret та chat_id")
-    ok = setup_service.record_claim(secret, chat_id)
-    if not ok:
+    if not lamp_service.claim(secret, chat_id, is_admin=chat_id in state_service.admins()):
         raise HTTPException(status_code=409, detail="Пристрій не знайдено або вже прив'язано до іншого користувача")
     return {"ok": True, "claimed": True, "owner_chat_id": chat_id}
 
 
 @router.get("/api/v5/admin/viewer-alerts")
-async def get_viewer_alerts_status(_: str = Depends(verify_admin_access)):
+async def get_viewer_alerts_status(_: str = Depends(verify_system_admin_access)):
     """Отримання статусу надсилання технічних сповіщень глядачу."""
     return {"ok": True, "enabled": db_service.get_viewer_alerts_enabled()}
 
 
 @router.post("/api/v5/admin/viewer-alerts")
-async def set_viewer_alerts_status(payload: Dict[str, bool], _: str = Depends(verify_admin_access)):
+async def set_viewer_alerts_status(payload: Dict[str, bool], _: str = Depends(verify_system_admin_access)):
     """Увімкнення або вимкнення технічних сповіщень глядачу."""
     enabled = bool(payload.get("enabled", True))
     db_service.set_viewer_alerts_enabled(enabled)

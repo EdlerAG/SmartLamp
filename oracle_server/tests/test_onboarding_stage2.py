@@ -12,6 +12,7 @@ from app.services.state_service import state_service
 from app.core.config import settings
 from app.services.bot_service import bot_service
 from app.services.blackout_service import blackout_service
+from app.services.lamp_service import lamp_service
 from app.services.routine_service import routine_service
 from app.services.setup_service import setup_service
 
@@ -53,8 +54,8 @@ class TestOnboardingStage2(unittest.IsolatedAsyncioTestCase):
         await bot_service._handle_message(msg)
 
         # Перевіряємо прив'язку
-        self.assertEqual(db_service.get_owner_chat_id(), owner_chat)
-        self.assertTrue(db_service.is_device_claimed())
+        self.assertEqual(lamp_service.person(), owner_chat)
+        self.assertTrue(setup_service.get_full_status()["claimed"])
 
         # Перевіряємо відправку привітання та клавіатури вибору атмосфери
         self.assertTrue(len(self.sent_messages) > 0)
@@ -121,7 +122,7 @@ class TestOnboardingStage2(unittest.IsolatedAsyncioTestCase):
         db_service.purge_sandbox_test_data()
         self.assertFalse(setup_service.get_setup_bitmask() & setup_service.BIT_OWNER_PAIRED)
         girl = 1231231
-        state_service.save_auth_ids(girl_id=str(girl))
+        lamp_service.give("main", str(girl))
         await bot_service._handle_message({"chat": {"id": girl}, "from": {"first_name": "Owner"}, "text": "/start"})
         self.assertTrue(setup_service.get_setup_bitmask() & setup_service.BIT_OWNER_PAIRED)
         self.assertIn("Лампа тепер твоя", self.sent_messages[-1]["payload"]["text"])
@@ -153,7 +154,8 @@ class TestOnboardingStage2(unittest.IsolatedAsyncioTestCase):
 
         # 2. Спроба глядача створити подію з тексту блокується
         admin_chat = settings.TG_ADMIN_ID
-        state_service.save_auth_ids(admin_id=admin_chat)
+        state_service.save_admin_id(admin_chat)
+        lamp_service.give("main", settings.TG_GIRL_ID)
         msg = {
             "chat": {"id": int(admin_chat)},
             "from": {"first_name": "Viewer"},
@@ -166,7 +168,7 @@ class TestOnboardingStage2(unittest.IsolatedAsyncioTestCase):
     async def test_04_viewer_alerts_toggle_and_blackout(self):
         """Тест перемикання сповіщень глядача та придушення блекаут-тривог при вимкненні."""
         admin_chat = settings.TG_ADMIN_ID
-        state_service.save_auth_ids(admin_id=admin_chat)
+        state_service.save_admin_id(admin_chat)
 
         # Перевіряємо перемикання через callback
         cb_alert = {

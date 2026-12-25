@@ -8,8 +8,8 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from app.core.logger import logger
 from app.core.config import settings
-from app.core.lamp import MAIN_LAMP, for_lamp
-from app.core.security import sign_box_url
+from app.core.lamp import current_lamp, for_lamp, show_only, use_lamp
+from app.core.security import NO_LAMP_YET, sign_box_url
 from app.core.http_client import http_pool
 from app.core.memory_guard import memory_guard
 from app.services.database_service import db_service
@@ -25,7 +25,7 @@ from app.services.google_calendar_service import google_calendar_service
 from app.services.server_updater import server_updater
 from app.services.ota_service import ota_service
 from app.services.setup_service import setup_service
-from app.services.lamp_service import lamp_service
+from app.services.lamp_service import ADMIN, lamp_service
 
 
 def _build_admin_kb(web_btn: Dict[str, Any]) -> Dict[str, Any]:
@@ -183,10 +183,9 @@ class TelegramBotService:
 
     @staticmethod
     def _get_auth_sets() -> Tuple[set[str], set[str]]:
-        owner_id = db_service.get_owner_chat_id()
-        allowed_admins = {str(x) for x in (*settings.ALLOWED_ADMIN_IDS, state_service.admin_id) if x}
-        allowed_girls = {str(x) for x in (*settings.ALLOWED_USER_IDS, state_service.girl_id, owner_id) if x}
-        return allowed_admins, allowed_girls
+        """Адміни й люди, у яких є своя лампа."""
+        admins = state_service.admins()
+        return admins, lamp_service.guests() - admins
 
     def _hub_main_view(self, chat_id: str, is_admin: bool, is_girl: bool) -> Tuple[str, Dict[str, Any]]:
         """Головний пульт «кнопка в кнопці»: компактне багатошарове меню."""
@@ -208,7 +207,7 @@ class TelegramBotService:
                 self._web_button("📱 Web Studio"),
             ],
         ]
-        if len(lamp_service.ids()) > 1:
+        if len(lamp_service.visible()) > 1:
             buttons.insert(0, [{"text": f"Лампа: {lamp_service.name(self._chat_lamp(chat_id))}", "callback_data": f"lamp:{self._chat_lamp(chat_id)}"}])
         if is_admin:
             buttons.append([
@@ -432,7 +431,7 @@ class TelegramBotService:
             ("calendar", google_calendar_service.is_linked(), "✅ Календар підключено", "📅 Підключити Google Календар", "cal_act:refresh"),
         ):
             rows.append([{"text": on, "callback_data": menu} if linked
-                         else {"text": off, "url": sign_box_url(f"{base}/connect/{service}", ttl_sec=7 * 86400)}])
+                         else {"text": off, "url": sign_box_url(f"{base}/connect/{service}/{current_lamp()}", ttl_sec=7 * 86400)}])
         quiet = routine_service.get_quiet_hours()
         rows.append([{"text": f"🌙 Тиша вночі: {quiet['start']}–{quiet['end']}" if quiet["enabled"] else "🌙 Тиша вночі: вимкнено",
                       "callback_data": "setup_quiet"}])
@@ -707,19 +706,34 @@ class TelegramBotService:
 
     @staticmethod
     def _chat_lamp(chat_id: str) -> str:
-        chosen = str(db_service.get_setting(f"bot_lamp:{chat_id}", MAIN_LAMP) or MAIN_LAMP)
-        return chosen if lamp_service.exists(chosen) else MAIN_LAMP
+        is_admin = chat_id in state_service.admins()
+        chosen = str(db_service.get_setting(f"bot_lamp:{chat_id}", "") or "")
+        if chosen in (lamp_service.ids() if is_admin else lamp_service.lamps_of(chat_id)):
+            return chosen
+        return lamp_service.home(ADMIN if is_admin else chat_id)
 
     async def _for_chat(self, handler: Callable[[Dict[str, Any]], Awaitable[None]], update: Dict[str, Any]) -> None:
-        chat = (update.get("message") or update).get("chat") or {}
-        with for_lamp(self._chat_lamp(str(chat.get("id", "")))):
+        chat_id = str(((update.get("message") or update).get("chat") or {}).get("id", ""))
+        show_only(None if chat_id in state_service.admins() else lamp_service.lamps_of(chat_id))
+        with for_lamp(self._chat_lamp(chat_id)):
             await handler(update)
+
+    @staticmethod
+    def _someone_elses_lamp() -> bool:
+        """Адмін дивиться на лампу іншої людини: її календар він лише читає."""
+        return lamp_service.person() not in ("", ADMIN)
+
+    async def tell_lamp_people(self, text: str, admins_only: bool = False) -> None:
+        """Новина про цю лампу: для її людини й адмінів."""
+        person = "" if admins_only else lamp_service.person_chat()
+        for chat_id in (state_service.admins() | {person}) - {""}:
+            await self._api("sendMessage", {"chat_id": chat_id, "text": lamp_service.label(text), "parse_mode": "HTML"})
 
     def _lamps_view(self, chat_id: str) -> Tuple[str, Dict[str, Any]]:
         chosen = self._chat_lamp(chat_id)
         return "<b>Якою лампою керувати звідси?</b>", {"inline_keyboard": [
             [{"text": ("✅ " if lamp_id == chosen else "") + lamp_service.name(lamp_id), "callback_data": f"lamp:{lamp_id}"}]
-            for lamp_id in lamp_service.ids()
+            for lamp_id in lamp_service.visible()
         ]}
 
     async def _handle_callback(self, cb: Dict[str, Any]) -> None:
@@ -843,7 +857,7 @@ class TelegramBotService:
 
         elif data.startswith("cal_act:"):
             sub = data.split(":", 1)[1]
-            is_viewer = is_admin and not is_girl
+            is_viewer = is_admin and self._someone_elses_lamp()
             if sub == "refresh":
                 google_calendar_service.invalidate()
                 cal_t, cal_k = await self._calendar_view(settings.PUBLIC_SERVER_URL, is_viewer=is_viewer)
@@ -1430,7 +1444,7 @@ class TelegramBotService:
 
         elif data.startswith("lamp:"):
             lamp_id = data.split(":", 1)[1]
-            if lamp_service.exists(lamp_id):
+            if lamp_id in lamp_service.visible():
                 db_service.set_setting(f"bot_lamp:{chat_id}", lamp_id)
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": lamp_service.name(self._chat_lamp(chat_id))})
             text, keyboard = self._lamps_view(chat_id)
@@ -1603,8 +1617,7 @@ class TelegramBotService:
             google_calendar_service.disconnect()
             purged = db_service.purge_sandbox_test_data()
             target_user = str(settings.TG_GIRL_ID or "")
-            if target_user:
-                state_service.save_auth_ids(girl_id=target_user)
+            lamp_service.give(current_lamp(), target_user)
             db_service.log_event("admin", "sandbox", "reset_sandbox", {"purged": purged, "target_user": target_user})
             rep_msg = (
                 "🎁 <b>ПЕРЕДПОДАРУНКОВЕ СКИДАННЯ ВИКОНАНО!</b>\n"
@@ -1689,14 +1702,16 @@ class TelegramBotService:
             token = args[1].strip() if len(args) > 1 else ""
             if token.startswith("c_"):
                 claim_secret = token[2:].strip()
-                claimed_ok = setup_service.record_claim(claim_secret, chat_id)
-                if not claimed_ok:
+                lamp_id = lamp_service.claim(claim_secret, chat_id, is_admin=chat_id in allowed_admins)
+                if not lamp_id:
                     await self._api("sendMessage", {
                         "chat_id": chat_id,
-                        "text": "Цей код уже не діє. Наведи камеру на той, що зараз на екрані лампи.",
+                        "text": "Цей код не підійшов: він застарів або лампа вже має власника. Наведи камеру на код, що зараз на її екрані.",
                     })
                     return
-                state_service.save_auth_ids(girl_id=chat_id)
+                lamp_service.remember_name(chat_id, sender)
+                db_service.set_setting(f"bot_lamp:{chat_id}", lamp_id)
+                use_lamp(lamp_id)
                 db_service.log_event("user", "auth", "claim_device_deeplink", {"chat_id": chat_id, "prefix": claim_secret[:4]})
                 await self._ask_first_light(chat_id)
                 return
@@ -1704,7 +1719,7 @@ class TelegramBotService:
         # Авторизація адміністратора (лише якщо admin_id ще не задано в .env/БД або користувач вже в ALLOWED_ADMIN_IDS)
         if text.lower() == "/iam_admin":
             if not allowed_admins or chat_id in allowed_admins:
-                state_service.save_auth_ids(admin_id=chat_id)
+                state_service.save_admin_id(chat_id)
                 await self._api("sendMessage", {"chat_id": chat_id, "text": "👑 Акаунт адміністратора підтверджено.", "reply_markup": self._admin_kb()})
             else:
                 await self._api("sendMessage", {"chat_id": chat_id, "text": "⛔ Адміністратор вже зареєстрований."})
@@ -1718,13 +1733,12 @@ class TelegramBotService:
             if text.startswith("/set_girl"):
                 parts = text.split()
                 new_id = parts[1].strip() if len(parts) > 1 else (settings.TG_GIRL_ID or "")
-                if not new_id:
+                if not new_id or not lamp_service.give(current_lamp(), ADMIN if new_id in allowed_admins else new_id):
                     await self._api("sendMessage", {"chat_id": chat_id, "text": "Формат: <code>/set_girl &lt;TELEGRAM_ID&gt;</code>", "parse_mode": "HTML"})
                     return
-                state_service.save_auth_ids(girl_id=new_id)
                 await self._api("sendMessage", {
                     "chat_id": chat_id,
-                    "text": f"👑 TG ID власниці встановлено: <code>{new_id}</code>",
+                    "text": f"👑 «{lamp_service.name()}» тепер належить <code>{new_id}</code>",
                     "parse_mode": "HTML",
                     "reply_markup": self._admin_kb(),
                 })
@@ -1735,8 +1749,7 @@ class TelegramBotService:
                 google_calendar_service.disconnect()
                 purged = db_service.purge_sandbox_test_data()
                 target_user = str(settings.TG_GIRL_ID or "")
-                if target_user:
-                    state_service.save_auth_ids(girl_id=target_user)
+                lamp_service.give(current_lamp(), target_user)
                 db_service.log_event("admin", "sandbox", "reset_sandbox", {"purged": purged, "target_user": target_user})
                 rep_msg = (
                     "🎁 <b>ПЕРЕДПОДАРУНКОВЕ СКИДАННЯ ВИКОНАНО!</b>\n"
@@ -1846,8 +1859,10 @@ class TelegramBotService:
                     return
 
         if not is_admin and not is_girl:
-            await self._api("sendMessage", {"chat_id": chat_id, "text": "⛔ Доступ обмежено. Приватна система SmartLamp."})
+            known = chat_id in lamp_service.known_people()
+            await self._api("sendMessage", {"chat_id": chat_id, "text": NO_LAMP_YET if known else "⛔ Доступ обмежено. Приватна система SmartLamp."})
             return
+        lamp_service.remember_name(chat_id, sender)
 
         # Перехоплення відповіді користувача для зміни назви наліпки/гіфки
         if chat_id in self.rename_pending and text and not text.startswith("/"):
@@ -2188,11 +2203,6 @@ class TelegramBotService:
             return
 
         if text.startswith("/reset"):
-            owner_id = db_service.get_owner_chat_id()
-            if str(chat_id) != str(owner_id) and chat_id not in allowed_admins:
-                await self._api("sendMessage", {"chat_id": chat_id, "text": "⛔ Команда доступна лише для власниці або адміністратора."})
-                return
-
             buttons = [
                 [{"text": "🔄 Скинути лише акаунти (Spotify / Google)", "callback_data": "reset_act:accounts"}],
                 [{"text": "📦 Повне заводське скидання (до вручення)", "callback_data": "reset_act:factory"}]
@@ -2311,7 +2321,7 @@ class TelegramBotService:
             return
 
         if text.startswith("/calendar") or text.startswith("/schedule") or "Календар" in text or "Розклад" in text:
-            cal_t, cal_k = await self._calendar_view(settings.PUBLIC_SERVER_URL, is_viewer=is_admin and not is_girl)
+            cal_t, cal_k = await self._calendar_view(settings.PUBLIC_SERVER_URL, is_viewer=is_admin and self._someone_elses_lamp())
             await self._api("sendMessage", {
                 "chat_id": chat_id,
                 "text": cal_t,
@@ -2387,7 +2397,7 @@ class TelegramBotService:
         # 5. Швидке додавання подій календаря з тексту (наприклад: "14:30 Семінар" або "Завтра 10:00 Іспит")
         cal_match = re.match(r"^(?:завтра\s+)?(\d{1,2}:\d{2})\s+(.+)$", text.strip(), re.IGNORECASE)
         if cal_match:
-            if is_admin and not is_girl:
+            if is_admin and self._someone_elses_lamp():
                 await self._api("sendMessage", {
                     "chat_id": chat_id,
                     "text": "👀 <b>Режим перегляду:</b> Створювати та видаляти події в календарі може лише власниця шкатулки.",
@@ -2453,9 +2463,9 @@ class TelegramBotService:
             })
         else:
             state_service.enqueue_raw({"sender": sender[:28], "msg": text[:110]})
-            if state_service.girl_id:
+            if lamp_service.person_chat():
                 await self._api("sendMessage", {
-                    "chat_id": state_service.girl_id,
+                    "chat_id": lamp_service.person_chat(),
                     "text": f"💬 <b>Повідомлення від {sender}:</b>\n«{text}»",
                     "parse_mode": "HTML",
                     "reply_markup": self._girl_kb(),

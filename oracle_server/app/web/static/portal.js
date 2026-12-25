@@ -208,6 +208,20 @@ async function act(button, job) {
   }
 }
 
+/* Людина увійшла, але лампи в неї ще немає */
+function noLamp(on) {
+  if (S.noLamp === on) return;
+  S.noLamp = on;
+  document.body.classList.toggle('without-lamp', on);
+  $('noLamp').hidden = !on;
+  if (!on) return;
+  showLamps.key = '';                    // назву повернемо разом із лампою
+  $('lampName').hidden = false;
+  $('lampPick').hidden = true;
+  text('lampName', 'Студія лампи');
+  setLink('Чекаю на твою лампу', '');
+}
+
 const wsReady = () => ws && ws.readyState === WebSocket.OPEN;
 const wsSend = (msg) => ws.send(JSON.stringify(msg));
 
@@ -273,6 +287,7 @@ async function openSocket() {
     if (ticket) url += `?ticket=${encodeURIComponent(ticket)}&lamp=${encodeURIComponent(S.lamp)}`;
   } catch (err) {
     wsOpening = false;
+    if (err.status === 403) noLamp(true);
     if (signedIn) reconnect();
     return;
   }
@@ -331,7 +346,10 @@ async function refresh(full = false) {
     const data = await api(full ? `/api/v5/state?hours=${S.hours}` : '/api/v5/state?fast=true');
     applyState(data);
     return true;
-  } catch { return false; }
+  } catch (err) {
+    if (err.status === 403) noLamp(true);
+    return false;
+  }
 }
 
 /* ═════ Прийом стану ═════ */
@@ -340,7 +358,12 @@ function applyState(d) {
   if (!d) return;
   if (d.lamps) {
     // Відповідь про лампу, з якої вже перемкнулися, запізнилась: вона не потрібна
-    if (S.lamp && d.lamp !== S.lamp && d.lamps.some((l) => l.id === S.lamp)) return;
+    if (S.lamp && d.lamp !== S.lamp) {
+      if (d.lamps.some((l) => l.id === S.lamp)) return;
+      clearLamp();                       // цю лампу забрали: показуємо ту, що лишилась
+      setTimeout(refresh, 0, true);
+    }
+    noLamp(false);
     S.lamp = d.lamp;
     S.lamps = d.lamps;
     showLamps();
@@ -1458,7 +1481,8 @@ function showLamps() {
   $('lampList').replaceChildren(...S.lamps.map((l) => {
     const name = make('button', { type: 'button', className: 'btn', on: { click: () => renameLamp(l, name) } }, 'Назвати');
     const gone = many && l.id !== 'main' ? make('button', { type: 'button', className: 'round admin-only', 'aria-label': `Прибрати «${l.name}»`, title: 'Прибрати', on: { click: () => forgetLamp(l, gone) } }, svgIcon('trash')) : null;
-    return make('div', { className: 'row' }, make('div', {}, make('b', {}, l.name), make('span', { id: 'lamp-' + l.id }, '')), make('div', { className: 'stepper' }, name, gone));
+    const whose = make('label', { className: 'row-body admin-only', hidden: true }, 'Чия', make('select', { id: 'whose-' + l.id, 'aria-label': `Чия лампа «${l.name}»`, on: { change: (e) => giveLamp(l, e.target) } }));
+    return make('div', { className: 'row' }, make('div', {}, make('b', {}, l.name), make('span', { id: 'lamp-' + l.id }, '')), make('div', { className: 'stepper' }, name, gone), whose);
   }));
   loadLamps();
 }
@@ -1467,18 +1491,41 @@ async function loadLamps() {
   d?.lamps.forEach((l) => {
     const el = $('lamp-' + l.id);
     if (el) el.textContent = l.online ? 'На зв\'язку' : l.seen_ago == null ? 'Ще не з\'являлась' : `Немає зв'язку ${ago(l.seen_ago)}`;
+    const whose = $('whose-' + l.id);
+    if (!whose || !d.people) return;
+    const people = [{ id: 'admin', name: 'Моя' }, ...d.people, { id: '', name: 'Ще нічия' }];
+    whose.replaceChildren(...people.map((p) => make('option', { value: p.id, selected: p.id === l.person }, p.name)));
+    whose.dataset.was = l.person;
+    whose.parentElement.hidden = false;
   });
+}
+async function giveLamp(lamp, pick) {
+  const person = pick.value, who = pick.selectedOptions[0].textContent;
+  const d = await act(pick, () => api(`/api/v5/lamps/${lamp.id}/person`, { method: 'POST', body: { person } }));
+  if (!d) { pick.value = pick.dataset.was; return; }
+  pick.dataset.was = person;
+  toast(person === 'admin' ? `«${lamp.name}» твоя` : person ? `«${lamp.name}» тепер для: ${who}` : `«${lamp.name}» ще нічия`);
+  // Акаунти, підключені раніше, могли бути чужі: нова людина побачила б їхню музику й справи
+  if (!person || person === 'admin' || !d.linked.length) return;
+  if (await ask({ title: `Відключити ${d.linked.join(' і ')}?`, text: `«${lamp.name}» досі показує те, що підключили раніше. Якщо це не акаунт нової людини, краще відключити: свій вона підключить сама.`, yes: 'Відключити', no: 'Лишити' })) {
+    if (await act(pick, () => api(`/api/v5/lamps/${lamp.id}/unlink`, { method: 'POST' }))) refresh();
+  }
+}
+/* Щоб дані однієї лампи не лишалися на екрані іншої */
+function clearLamp() {
+  holds.clear();
+  Object.assign(S, { online: null, lastSeen: null, tele: {}, climate: [], timer: { active: false }, events: [], next: null, calLinked: false, media: [] });
+  applySpotify({ linked: false });
+  showEvents();
+  showCalendarLink();
+  setLink('Шукаю лампу…', '');
+  showTimer();
 }
 function pickLamp(id) {
   if (id === S.lamp) return;
   S.lamp = id;
   store.set('lampId', id);
-  holds.clear();
-  Object.assign(S, { online: null, lastSeen: null, tele: {}, climate: [], timer: { active: false }, events: [], next: null, calLinked: false });
-  showEvents();
-  showCalendarLink();
-  setLink('Шукаю лампу…', '');
-  showTimer();
+  clearLamp();
   const old = ws;
   ws = null;
   old?.close();
@@ -1830,7 +1877,7 @@ function bind() {
     }
   });
 
-  on('logoutBtn', 'click', () => act(null, async () => {
+  for (const id of ['logoutBtn', 'noLampOut']) on(id, 'click', () => act(null, async () => {
     await api('/api/v5/auth/logout', { method: 'POST' });
     try { Object.keys(localStorage).filter((k) => k.startsWith('lamp.')).forEach((k) => localStorage.removeItem(k)); } catch { /* немає доступу */ }
     location.reload();
@@ -1868,7 +1915,7 @@ function bind() {
 
 async function enter() {
   signedIn = true;
-  if (!await refresh(true)) { if (signedIn) { setLink('Немає зв\'язку із сервером', 'off'); setTimeout(enter, 5000); } return; }
+  if (!await refresh(true)) { if (signedIn) { if (!S.noLamp) setLink('Немає зв\'язку із сервером', 'off'); setTimeout(enter, 5000); } return; }
   openSocket();
   loadEvents();
   loadGuard();
@@ -1910,7 +1957,7 @@ async function boot() {
       app.ready(); app.expand();
       app.setHeaderColor?.('#1b1714'); app.setBackgroundColor?.('#1b1714'); app.setBottomBarColor?.('#1b1714');
       app.disableVerticalSwipes?.();
-      $('logoutBtn').hidden = true;
+      $('logoutBtn').hidden = $('noLampOut').hidden = true;
       try {
         await api('/api/v5/auth/tg-webapp', { method: 'POST', body: { init_data: app.initData } });
       } catch (err) { setLink(err.message, 'off'); return; }

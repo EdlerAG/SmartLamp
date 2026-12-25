@@ -10,6 +10,7 @@ from typing import List, Tuple
 from app.core.config import settings
 from app.core.logger import logger
 from app.core.security import sign_box_url
+from app.services.database_service import db_service
 from app.services.state_service import state_service
 
 _RATE = 22050
@@ -59,8 +60,8 @@ def chime_url(kind: str) -> str:
     host = state_service.resolve_public_url().rstrip("/")
     if not host:
         return ""
-    fname = f"{kind}.mp3"
-    if not os.path.isfile(os.path.join(settings.SOUNDS_DIR, fname)):
+    fname = f"{db_service.free_media_name(kind)}.mp3"           # свій звук кожної лампи лежить під її назвою
+    if not os.path.isfile(os.path.join(settings.SOUNDS_DIR, fname)) or fname != f"{kind}.mp3" and not db_service.get_media_by_name(fname[:-4]):
         fname = f"{kind}.wav"
         path = os.path.join(settings.SOUNDS_DIR, fname)
         if not os.path.isfile(path):

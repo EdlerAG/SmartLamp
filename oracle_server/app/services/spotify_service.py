@@ -12,6 +12,7 @@ from PIL import Image, ImageOps, ImageFilter, ImageEnhance
 from app.core.config import settings
 from app.core.logger import logger
 from app.core.http_client import http_pool
+from app.core.lamp import PerLamp, current_lamp, lamp_file
 from app.core.memory_guard import memory_guard
 from app.core.security import generate_oauth_state
 from app.core.tasks import spawn
@@ -77,7 +78,7 @@ def _get_vinyl_lut():
 
 class SpotifyService:
     """
-    Demand-Driven Zero-Idle Spotify Service (v4.0):
+    Spotify однієї лампи: у кожної людини свій акаунт, а ключі додатка спільні для сервера.
     - OAuth2 Authorization Code Flow (токен зберігається у SQLite WAL).
     - Zero-Idle Polling: 0.00% CPU та 0 HTTP-запитів доки на лампі не відкритий Хаб або AmbiLight.
     - Автоматична генерація 136x136 круглої вінілової платівки з обкладинкою та Bayer 4x4 Dithering.
@@ -137,18 +138,23 @@ class SpotifyService:
         db_service.log_event("system", "spotify", "save_credentials", {"client_id": client_id[:6]})
 
     @staticmethod
+    def vinyl_path() -> str:
+        return lamp_file(settings.SPOTIFY_VINYL_PATH)
+
+    @staticmethod
     def _persisted_vinyl_path() -> str:
-        return os.path.join(settings.STORAGE_DIR, "spotify_vinyl_last.rgb565")
+        return lamp_file(os.path.join(settings.STORAGE_DIR, "spotify_vinyl_last.rgb565"))
 
     @classmethod
     def _write_vinyl_atomic(cls, vinyl_bytes: bytes) -> None:
         import threading
-        os.makedirs(os.path.dirname(settings.SPOTIFY_VINYL_PATH), exist_ok=True)
+        path = cls.vinyl_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         suffix = f".{os.getpid()}.{threading.get_ident()}.tmp"
-        tmp_path = settings.SPOTIFY_VINYL_PATH + suffix
+        tmp_path = path + suffix
         with open(tmp_path, "wb") as f:
             f.write(vinyl_bytes)
-        os.replace(tmp_path, settings.SPOTIFY_VINYL_PATH)
+        os.replace(tmp_path, path)
         # Зберігаємо 39 КБ копію на постійний диск для миттєвої обкладинки після рестарту VPS
         try:
             disk_dst = cls._persisted_vinyl_path()
@@ -218,7 +224,7 @@ class SpotifyService:
             )
             # Відновлюємо останній вініл із диска в RAM-диск (/dev/shm), щоб обкладинка була готова з 0-ї секунди
             disk_vinyl = self._persisted_vinyl_path()
-            if not os.path.exists(settings.SPOTIFY_VINYL_PATH) and os.path.isfile(disk_vinyl):
+            if not os.path.exists(self.vinyl_path()) and os.path.isfile(disk_vinyl):
                 with open(disk_vinyl, "rb") as vf:
                     raw_v = vf.read()
                 if len(raw_v) in (36992, 39040):
@@ -353,7 +359,7 @@ class SpotifyService:
         file_matches = not track_id or self._vinyl_track_id in ("", track_id)
 
         if file_matches:
-            existing = await asyncio.to_thread(self._read_vinyl_file, settings.SPOTIFY_VINYL_PATH)
+            existing = await asyncio.to_thread(self._read_vinyl_file, self.vinyl_path())
             if existing:
                 return existing
 
@@ -363,10 +369,10 @@ class SpotifyService:
         async with self._vinyl_gen_lock:
             file_matches = not track_id or self._vinyl_track_id in ("", track_id)
             if file_matches:
-                for path in (settings.SPOTIFY_VINYL_PATH, self._persisted_vinyl_path()):
+                for path in (self.vinyl_path(), self._persisted_vinyl_path()):
                     stored = await asyncio.to_thread(self._read_vinyl_file, path)
                     if stored:
-                        if path != settings.SPOTIFY_VINYL_PATH:
+                        if path != self.vinyl_path():
                             await asyncio.to_thread(self._write_vinyl_atomic, stored)
                         return stored
 
@@ -414,7 +420,7 @@ class SpotifyService:
             "response_type": "code",
             "redirect_uri": self._get_redirect_uri(base_url),
             "scope": self.SCOPES,
-            "state": generate_oauth_state("spotify"),
+            "state": generate_oauth_state("spotify", current_lamp()),
             "show_dialog": "true",
         }
         return f"https://accounts.spotify.com/authorize?{urllib.parse.urlencode(params)}"
@@ -441,7 +447,7 @@ class SpotifyService:
         self._cached_state = self._empty_state()
         self._applied_seq = self._poll_seq + 1  # відповіді на вже надіслані запити більше не потрібні
         self._poll_seq = self._applied_seq
-        for path in (settings.SPOTIFY_VINYL_PATH, self._persisted_vinyl_path()):
+        for path in (self.vinyl_path(), self._persisted_vinyl_path()):
             try:
                 os.remove(path)
             except OSError:
@@ -485,11 +491,25 @@ class SpotifyService:
                 if refresh_tok:
                     db_service.set_setting("spotify_refresh_token", refresh_tok)
                 self._token_retry_at = 0.0
+                self._rate_limited_until = 0.0          # пауза стосувалась попереднього входу
                 await self.fetch_current_playback(force=True)
                 return True
         except Exception as e:
             logger.warning("Spotify callback exchange error: %s", e)
         return False
+
+    async def link_problem(self) -> str:
+        """Spotify впускає будь-кого, а потім відмовляє всім, кого немає у списку людей додатка. Порожньо: усе гаразд."""
+        try:
+            res = await self._api("GET", "https://api.spotify.com/v1/me/player")
+            if res is None or res.status_code != 403 or "scope" in res.text.lower():
+                return ""
+        except Exception as e:
+            logger.warning("Spotify check failed: %s", type(e).__name__)
+            return ""
+        logger.warning("Spotify account linked but refused: not in User Management")
+        self.disconnect()
+        return "Цей акаунт Spotify ще не в списку дозволених. Коли адміністратор додасть твою пошту, підключи ще раз."
 
     async def _ensure_access_token(self) -> Optional[str]:
         if self._access_token and time.time() < self._token_expires_at:
@@ -1081,7 +1101,7 @@ class SpotifyService:
 
             if resp.status_code == 429:
                 try:
-                    retry_after = min(3600, max(1, int(float(resp.headers.get("Retry-After", 60)))))
+                    retry_after = min(86400, max(1, int(float(resp.headers.get("Retry-After", 60)))))
                 except (TypeError, ValueError):
                     retry_after = 60
                 # Музика при цьому грає далі, тому стан не чіпаємо
@@ -1093,6 +1113,12 @@ class SpotifyService:
                 self._applied_seq = seq
                 if time.time() >= self._action_lock_until:
                     self._set_paused()
+                return self.get_cached_state()
+
+            if resp.status_code == 403:
+                # Акаунт прибрали зі списку додатка. Ліміт запитів спільний для всіх ламп, тож не витрачаємо його марно
+                self._rate_limited_until = time.time() + 600.0
+                logger.warning("Spotify refuses this account (HTTP 403), next try in 10 minutes")
                 return self.get_cached_state()
 
             if resp.status_code != 200:
@@ -1157,7 +1183,7 @@ class SpotifyService:
         if track_changed:
             self._art_retry_at = 0.0
             self._art_fail_count = 0
-        vinyl_missing = self._vinyl_track_id != track_id or not os.path.exists(settings.SPOTIFY_VINYL_PATH)
+        vinyl_missing = self._vinyl_track_id != track_id or not os.path.exists(self.vinyl_path())
         if vinyl_missing and cur["cover_url"] and time.time() >= self._art_retry_at:
             await self._refresh_vinyl(cur)
         elif track_changed and not cur["cover_url"]:
@@ -1255,7 +1281,7 @@ class SpotifyService:
         dash_active = False
         try:
             from app.core.events import realtime_hub
-            dash_active = len(realtime_hub._dashboard_clients) > 0
+            dash_active = realtime_hub.is_watched
         except Exception as check_err:
             logger.debug("Failed checking active dashboard count: %s", check_err)
 
@@ -1279,4 +1305,4 @@ class SpotifyService:
         return st
 
 
-spotify_service = SpotifyService()
+spotify_service: SpotifyService = PerLamp(SpotifyService)  # type: ignore[assignment]

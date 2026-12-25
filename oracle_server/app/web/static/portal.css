@@ -138,6 +138,13 @@ progress::-webkit-progress-value { background: var(--accent); border-radius: 4px
 progress::-moz-progress-bar { background: var(--accent); }
 
 /* ───── Каркас ───── */
+.no-lamp { display: grid; justify-items: center; gap: 14px; max-width: 420px; margin: 18vh auto 0; padding: 0 24px; text-align: center; }
+.no-lamp[hidden] { display: none; }
+.no-lamp svg { width: 44px; height: 44px; color: var(--accent); }
+.no-lamp p { color: var(--ink-2); text-wrap: pretty; }
+.no-lamp .btn { margin-top: 8px; }
+.without-lamp :is(.app, .tabs, .banner, #dndBtn) { display: none; }
+
 .app { max-width: 1180px; margin: 0 auto; padding: 0 20px calc(96px + env(safe-area-inset-bottom)); }
 main { min-width: 0; }
 .view { display: grid; gap: 36px; padding-top: 28px; }
@@ -279,6 +286,9 @@ input.line:focus-visible { outline-offset: -4px; border-radius: 22px; }
 .row-body { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; min-width: 0; }
 .row-body label { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2); }
 .row-body label input { color: var(--ink); }
+label.row-body { flex-wrap: nowrap; color: var(--ink-2); }
+label.row-body[hidden] { display: none; }
+label.row-body select { flex: 1; max-width: 320px; color: var(--ink); }
 .stepper { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 p.row-body { display: block; }
 pre { margin: 0; max-height: 20rem; overflow: auto; padding: 14px; border-radius: var(--r-s); background: var(--room); font: 0.875rem/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
