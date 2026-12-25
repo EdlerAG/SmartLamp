@@ -1138,6 +1138,7 @@ public:
         if (state.screen_mode == SCREEN_SMART_HUB) {
             min_interval_ms = 3000;
         }
+        if (state.isCalm(millis())) min_interval_ms = 10000;         // команди сервера приходять одразу й без цього
         if (state.spotify.isSwitchingOptimistic(millis()) || state.spotify.isPlayPauseOptimistic(millis()) || state.cmd_spotify_action != 0) {
             min_interval_ms = 200;
         }

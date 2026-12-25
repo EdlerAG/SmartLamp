@@ -203,6 +203,7 @@ SmartLamp/
 │   │   ├── PortalAuth.h            # Код з екрана для сторінки лампи в домашній мережі
 │   │   ├── PortalServer.h          # Сторінка лампи: Wi-Fi, світло, прошивка
 │   │   ├── WebPortalHtml.h         # Сама сторінка, працює без інтернету
+│   │   ├── RadioPower.h            # Поруч із роутером передавач тихіший
 │   │   └── WifiScanner.h           # Асинхронне сканування Wi-Fi мереж
 │   └── ui/
 │       ├── SongArt.h               # Платівка, обкладинка й кольори пісні одним пакетом (два буфери в PSRAM)
@@ -214,6 +215,7 @@ SmartLamp/
 │       ├── Gfx.h                   # Згладжені лінії, кільця, обертання платівки
 │       ├── HallmarkTheme.h         # Кольори
 │       ├── LampFonts.h             # Шрифт Onest (дані: LampFontData.h)
+│       ├── ScreenPace.h            # Як часто малювати кожне вікно: лише коли на ньому щось міняється
 │       └── ScreenRenderer.h        # Усі екрани
 ├── oracle_server/
 │   ├── main.py                     # FastAPI + uvloop + супервізор бота

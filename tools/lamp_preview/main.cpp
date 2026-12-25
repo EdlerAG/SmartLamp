@@ -2,19 +2,37 @@
 #include <SPI.h>
 uint32_t g_ms = 100000; SPIClass SPI;
 #include <LovyanGFX.hpp>
+// Годинник лампи йде разом із вигаданим часом: 26 грудня 2026
+static time_t lampTime(time_t*){ return (time_t)(1798314400+g_ms/1000); }
+#define time(p) lampTime(p)
 #include "ui/ScreenRenderer.h"
 #include "ui/SongArt.h"
 #include "ui/SongSwitch.h"
 #include <chrono>
+#include <functional>
 #include <vector>
 static LGFX_Sprite canvas, vinyl, qr; static char qrs[180]="";
 static std::string outdir; static SongArt art; static ScreenRenderer::CoverStage stage;
 static void save(const char*n){ std::string p=outdir+"/"+n+".ppm"; FILE*f=fopen(p.c_str(),"wb"); fprintf(f,"P6 240 240 255\n");
  const uint16_t*b=(const uint16_t*)canvas.getBuffer(); for(int i=0;i<57600;i++){uint16_t v=__builtin_bswap16(b[i]);uint8_t c[3]={(uint8_t)((v>>11)*255/31),(uint8_t)(((v>>5)&63)*255/63),(uint8_t)((v&31)*255/31)};fwrite(c,1,3,f);} fclose(f);}
 static void clr(){ScreenRenderer::Footer::forget(canvas.getBuffer());canvas.clearClipRect();canvas.setTextDatum(textdatum_t::middle_center);canvas.fillScreen(HallmarkTheme::BG_PRIMARY);}
+static void hud(AppState&s){if(s.isHudActive(g_ms))Gfx::dim(canvas,12);ScreenRenderer::drawHudToast(canvas,s,g_ms);}
 #include "scenes.h"
 // Порівняння швидкості малювання: на комп'ютері важливі не мілісекунди, а хто за кого швидший
 template <typename F> static void bench(const char*name,F f){ using C=std::chrono::steady_clock; double best=1e9; for(int k=0;k<7;k++){auto a=C::now();for(int i=0;i<200;i++)f(i);best=std::min(best,std::chrono::duration<double,std::micro>(C::now()-a).count()/200);} printf("%-34s %8.1f us\n",name,best);}
+// Скільки коштує кадр кожного вікна, крім музики
+static void windows(AppState&s){ using namespace ScreenRenderer; base(s); s.hud_until_ms=0; qr.createSprite(110,110); const Gfx::Ring ring(Gfx::CX,Gfx::CY,116.0f,4.0f);
+ bench("  тло (aura)",[&](int){Gfx::aura(canvas,{46,36,29},{6,5,4});}); bench("  риски годинника (bezel)",[&](int i){drawBezel(canvas,i%60);}); bench("  кільце на весь екран",[&](int){ring.fill(canvas,0xFFFF,180);});
+ bench("  час великими цифрами",[&](int){text(canvas,LampFonts::clock(),"22:48",120,90,0xFFFF);}); bench("  рядок тексту",[&](int){text(canvas,LampFonts::body(),"Утримуй ліву: вихід",120,190,0xFFFF);});
+ s.climate_bg_style=1; bench("вікно: жива аура",[&](int){g_ms+=100;drawClimate(canvas,s);}); s.climate_bg_style=0;
+ bench("вікно: годинник зі стрілками",[&](int){g_ms+=40;drawAnalogClock(canvas,s,g_ms);});
+ bench("вікно: гіфка з годинником",[&](int){g_ms+=80;drawLivingGif(canvas,s,g_ms,true);});
+ s.timerStart(25); bench("вікно: таймер",[&](int){g_ms+=100;drawTimer(canvas,s,g_ms);}); s.timerStop();
+ s.setTelegramData("Максим","Доброго ранку! Кава вже на столі, не забудь парасольку, після обіду обіцяють дощ. Увечері заїду по тебе о сьомій, а потім підемо гуляти на набережну"); bench("вікно: повідомлення",[&](int){g_ms+=66;drawTelegram(canvas,s,g_ms);});
+ bench("вікно: свято",[&](int){g_ms+=40;drawBirthdayCelebrate(canvas,s,g_ms);});
+ s.setNetworkInfo("Home_WiFi_5G","192.168.1.47"); bench("вікно: мережа з QR",[&](int){drawNetworkDiag(canvas,qr,qrs,sizeof(qrs),s);});
+ for(auto st:{OnboardingStep::WIZ_STEP_WELCOME_SOUND,OnboardingStep::WIZ_STEP_WIFI_AP,OnboardingStep::WIZ_STEP_CONNECTING,OnboardingStep::WIZ_STEP_DONE}){ s.onboarding_step=st; char n[48]; snprintf(n,sizeof(n),"вікно: перший запуск, крок %d",(int)st); bench(n,[&](int){g_ms+=33;drawOnboardingWizard(canvas,qr,qrs,sizeof(qrs),s);}); }
+ s.portal_code_until_ms=g_ms+90000; bench("вікно: код сторінки",[&](int){drawPortalCode(canvas,s,g_ms);}); bench("вікно: оновлення",[&](int){drawOta(canvas,s);}); s.showHudToast("Поворот екрана","180°"); bench("  підказка поверх вікна",[&](int){::hud(s);}); s.hud_until_ms=0; }
 static void benchmarks(AppState&s){ base(s); vinyl.setPivot(68,68); s.screen_mode=2; song(s,"sunset"); track(s,"Обійми","Океан Ельзи",224,146,99,122,31,88,184,108,102,true); strcpy(s.spotify.track_id,"sunset"); run(s,1500);
  bench("платівка: pushRotateZoom",[&](int i){vinyl.pushRotateZoom(&canvas,119.5f,82.0f,i*3.6f,1.0f,1.0f,(uint16_t)0);});
  bench("платівка: pushRotateZoomWithAA",[&](int i){vinyl.pushRotateZoomWithAA(&canvas,119.5f,82.0f,i*3.6f,1.0f,1.0f,(uint16_t)0);});
@@ -33,7 +51,7 @@ static void benchmarks(AppState&s){ base(s); vinyl.setPivot(68,68); s.screen_mod
  bench("  назва",[&](int){ScreenRenderer::smoothMarquee(canvas,s.spotify.title,120,172,196,0xFFFF,LampFonts::title(),g_ms+1000,0,30.0f).draw(canvas);});
  bench("  назва зі шрифту",[&](int){ScreenRenderer::text(canvas,LampFonts::title(),s.spotify.title,120,172,0xFFFF);});
  s.spotify_view=1; run(s,1500); bench("кадр: обкладинка",[&](int){g_ms+=33;ScreenRenderer::drawSmartHub(canvas,vinyl,s,a,g_ms,stage);}); s.spotify_view=0;
- bench("кадр: клімат",[&](int){g_ms+=33;clr();ScreenRenderer::drawClimate(canvas,s);}); }
+ bench("кадр: клімат",[&](int){g_ms+=33;clr();ScreenRenderer::drawClimate(canvas,s);}); windows(s); }
 // Коротке кіно для README: обкладинка розкривається, лягає на платівку, платівка крутиться
 static void film(AppState&s){ base(s); s.screen_mode=2; vinyl.setPivot(68,68); int n=0; char name[24];
  struct{const char*id,*title,*artist;int c[9];}list[]={{"sunset","Обійми","Океан Ельзи",{224,146,99,122,31,88,184,108,102}},{"paper","Плакала","KAZKA",{208,66,45,30,65,122,170,64,82}}};
@@ -49,8 +67,8 @@ static void turnTest(){ LGFX_Sprite want; want.setColorDepth(16); want.createSpr
 static int worstDiff(uint16_t a,uint16_t b){a=__builtin_bswap16(a);b=__builtin_bswap16(b);return std::max({abs((a>>11)-(b>>11)),abs(((a>>5)&63)-((b>>5)&63))/2,abs((a&31)-(b&31))});}
 static void keepTest(AppState&s){ base(s); s.screen_mode=2; s.hud_until_ms=0; vinyl.setPivot(68,68); static uint16_t page[2][57600],full[57600]; for(auto&p:page)for(auto&x:p)x=(uint16_t)rand(); canvas.setBuffer(page[0],240,240,16);
  float ang=0,copy; int n=0,frames=0,bad=0,arm=0; const char*long_title="Stefania (Kalush Orchestra) — Eurovision 2022 Winner";
- auto frame=[&](int ms){ g_ms+=ms; canvas.setBuffer(page[n],240,240,16); ScreenRenderer::drawSmartHub(canvas,vinyl,s,ang,g_ms,stage); ScreenRenderer::drawPageIndicator(canvas,s); ScreenRenderer::drawHudToast(canvas,s,g_ms);
-  for(auto&x:full)x=(uint16_t)rand(); canvas.setBuffer(full,240,240,16); copy=ang; ScreenRenderer::drawSmartHub(canvas,vinyl,s,copy,g_ms,stage); ScreenRenderer::drawPageIndicator(canvas,s); ScreenRenderer::drawHudToast(canvas,s,g_ms); ScreenRenderer::Footer::forget(full);
+ auto frame=[&](int ms){ g_ms+=ms; canvas.setBuffer(page[n],240,240,16); ScreenRenderer::drawSmartHub(canvas,vinyl,s,ang,g_ms,stage); ScreenRenderer::drawPageIndicator(canvas,s); hud(s);
+  for(auto&x:full)x=(uint16_t)rand(); canvas.setBuffer(full,240,240,16); copy=ang; ScreenRenderer::drawSmartHub(canvas,vinyl,s,copy,g_ms,stage); ScreenRenderer::drawPageIndicator(canvas,s); hud(s); ScreenRenderer::Footer::forget(full);
   for(int y=0;y<240;y++){int a,b;Gfx::seenChord(y,a,b);for(int x=a;x<b;x++){const int d=worstDiff(page[n][y*240+x],full[y*240+x]); if(x>=118&&x<226&&y>=14&&y<142){arm=std::max(arm,d);if(d>12)bad++;} else if(d){ if(!bad)printf("кадр %d: піксель %d,%d відрізняється на %d\n",frames,x,y,d); bad++; } } } n^=1; frames++; };
  auto run=[&](int k,int ms){for(int i=0;i<k;i++)frame(ms);};
  song(s,"sunset"); track(s,"Обійми","Океан Ельзи",224,146,99,122,31,88,184,108,102,true); strcpy(s.spotify.track_id,"sunset"); s.last_screen_switch_ms=g_ms; run(200,16);
@@ -71,5 +89,26 @@ static void restTest(AppState&s){ base(s); s.screen_mode=2; s.hud_until_ms=0; vi
   s.spotify_view=view^1; frame(400); if(s.deck_still)fail("обкладинка не поїхала",view,lng); frame(16); if(!stage.moving())fail("обкладинка стрибнула",view,lng); settle(view,lng); stays(view,lng);
   s.spotify.ambi_g^=64; frame(16); if(s.deck_still)fail("нові кольори не проступають",view,lng); settle(view,lng); stays(view,lng); }
  printf("пауза: завмирає щонайдовше за %.1f с, далі кадри однакові\n",longest/1000.0); }
+// Лампа малює рідше, але на склі завжди те, що має бути: порівнюємо показане з намальованим повністю щойно
+static void paceTest(AppState&s){ using namespace ScreenRenderer; base(s); s.onboarded=true; s.media_expire_ms=0; static uint16_t shown[57600],full[57600],store[57600]; float ang=0;
+ auto window=[&](){ canvas.fillScreen(0); switch(s.screen_mode){case SCREEN_CLIMATE:drawClimate(canvas,s);break;case SCREEN_TIMER:drawTimer(canvas,s,g_ms);break;case SCREEN_LIVING_GIF:drawAnalogClock(canvas,s,g_ms);break;default:drawSmartHub(canvas,vinyl,s,ang,g_ms,stage);} drawPageIndicator(canvas,s); };
+ // still: картинка має збігатися весь час, а не лише в мить малювання; до якого радіуса порівнюємо
+ auto live=[&](const char*name,int seconds,bool still,int radius,int most,std::function<void(int)> event){ ScreenPace pace; bool kept=false; uint8_t was=0; int frames=0,late=0,worst=0; s.ui_force_dirty=true; const uint32_t from=g_ms;
+  auto same=[&](){ for(int y=0;y<240;y++){int a,e;Gfx::seenChord(y,a,e);const float d=y-119.5f;if(fabsf(d)>=radius)continue;const int h=(int)sqrtf(radius*radius-d*d);a=std::max(a,120-h);e=std::min(e,120+h);if(a<e&&memcmp(shown+y*240+a,full+y*240+a,(e-a)*2))return false;}return true; };
+  auto truth=[&](){ canvas.setBuffer(full,240,240,16); window(); hud(s); canvas.setBuffer(shown,240,240,16); };
+  canvas.setBuffer(shown,240,240,16);
+  while(g_ms-from<(uint32_t)seconds*1000){ g_ms+=5; event((int)(g_ms-from)); s.updateTimer(g_ms); const uint8_t busy=(s.isHudActive(g_ms)?1:0)|(AppState::ago(g_ms,s.last_screen_switch_ms)<=2500?4:0); if(was&~busy)s.ui_force_dirty=true; was=busy;
+   if(pace.due(s,g_ms,ScreenPace::normal(s,g_ms,false),ScreenPace::tick(s))){ kept=withHud(canvas,s,g_ms,store,kept&&!pace.wasForced(),window); frames++; truth(); if(!same()){printf("%s: кадр на %u мс не такий, як треба\n",name,g_ms-from);exit(7);} }
+   else if(still&&g_ms%20==0){ truth(); late=same()?0:late+20; worst=std::max(worst,late); if(late>60&&!(s.isHudActive(g_ms)&&s.hud_until_ms-g_ms<=ScreenPace::HUD_OUT_MS)){printf("%s: на %u мс екран відстав\n",name,g_ms-from);exit(7);} } }
+  const int rate=frames*60/seconds; printf("%-38s %5d кадрів за хвилину%s\n",name,rate,still?", на склі завжди правильно":""); if(rate>most){printf("забагато\n");exit(7);} };
+ auto nothing=[](int){}; auto quiet=[&](){ s.hud_until_ms=0; s.last_user_activity_ms=g_ms-ScreenPace::PULSE_MS-1000; s.last_screen_switch_ms=g_ms-9000; };
+ quiet(); s.screen_mode=SCREEN_CLIMATE; live("годинник",60,true,120,62,nothing);
+ live("годинник і подія",40,true,120,64,[&](int t){if(t==7005)s.setCalendarEvent("Зустріч","18:30",false);if(t==30005)s.clearCalendarEvent();});
+ live("годинник і підказки",20,true,120,260,[&](int t){if(t==3105)s.showHudToast("Яскравість","40%");if(t==3705)s.showHudToast("Яскравість","60%");if(t==9995)s.showHudToast("Звук","Тихо");}); quiet();
+ s.screen_mode=SCREEN_TIMER; live("таймер до запуску",30,true,120,34,nothing); s.timerStart(25); quiet(); live("таймер на 25 хв",60,true,98,64,nothing);
+ s.timerStart(150); quiet(); live("таймер на 150 хв",60,true,98,64,nothing); s.timerStart(1); quiet(); live("таймер на 1 хв",40,true,98,760,nothing);
+ s.timerStart(25); s.timerStartPause(); live("таймер на паузі, перша хвилина",55,false,120,920,nothing); g_ms+=6000; live("таймер на паузі далі",60,true,120,34,nothing); s.timerStop(); quiet();
+ s.screen_mode=SCREEN_SMART_HUB; s.setTelegramData("Максим","Доброго ранку! Кава вже на столі, не забудь парасольку, після обіду обіцяють дощ. Увечері заїду по тебе о сьомій, а потім підемо гуляти на набережну"); s.tg_unread=true; s.registerActivity();
+ live("повідомлення, перша хвилина",55,false,120,1210,nothing); g_ms+=6000; live("повідомлення далі",60,false,120,124,nothing); s.tg_unread=false; s.screen_mode=SCREEN_LIVING_GIF; live("годинник зі стрілками",20,false,120,1210,nothing); }
 int main(int c,char**v){ outdir=c>1?v[1]:"out"; canvas.setColorDepth(16);canvas.createSprite(240,240);vinyl.setColorDepth(16);vinyl.createSprite(136,136);qr.setColorDepth(16);
- AppState*sp=new AppState(); if(c>2&&!strcmp(v[2],"bench")) benchmarks(*sp); else if(c>2&&!strcmp(v[2],"film")) film(*sp); else scenes(*sp); turnTest(); keepTest(*new AppState()); restTest(*new AppState()); printf("ok\n"); }
+ AppState*sp=new AppState(); if(c>2&&!strcmp(v[2],"bench")) benchmarks(*sp); else if(c>2&&!strcmp(v[2],"film")) film(*sp); else scenes(*sp); turnTest(); keepTest(*new AppState()); restTest(*new AppState()); paceTest(*new AppState()); printf("ok\n"); }

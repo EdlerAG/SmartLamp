@@ -7,6 +7,7 @@
 #include "core/StorageService.h"
 #include "network/WifiScanner.h"
 #include "network/PortalServer.h"
+#include "network/RadioPower.h"
 #include <WiFi.h>
 #include <DNSServer.h>
 #include <ESPmDNS.h>
@@ -37,6 +38,7 @@ private:
     uint32_t last_rtc_tick   = 0;
     uint32_t drop_start_ms   = 0;
     bool     modem_sleep_now = false;
+    int8_t   tx_power        = RadioPower::FULL;
     uint32_t hotspot_off_at  = 0;                    // після вдалого підключення сторінка ще має показати «Готово»
     std::atomic<uint8_t> refused{0}, missing{0};     // скільки разів роутер відхилив пароль або мережа не знайшлася
     std::atomic<bool>    ask_again{false};
@@ -72,6 +74,11 @@ private:
         }
     }
 
+    void setTxPower(int8_t level) {
+        tx_power = level;
+        WiFi.setTxPower((wifi_power_t)level);
+    }
+
     void startStaConnection() {
         WiFi.persistent(false);
         WiFi.mode(WIFI_STA);
@@ -79,7 +86,7 @@ private:
         WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
         WiFi.setSleep(false);
         modem_sleep_now = false;
-        WiFi.setTxPower(WIFI_POWER_19_5dBm);
+        setTxPower(RadioPower::FULL);
         refused = missing = 0;
         WiFi.begin(saved_ssid.c_str(), saved_pass.c_str());
 
@@ -105,7 +112,7 @@ private:
 
         WiFi.mode(WIFI_AP_STA);
         WiFi.setSleep(false);
-        WiFi.setTxPower(WIFI_POWER_19_5dBm);
+        setTxPower(RadioPower::FULL);
         // Пароль видно лише на екрані лампи: домашній Wi-Fi не вводять через відкриту мережу
         // і до перезапуску не змінюється, щоб телефон під'єднувався знову сам
         if (state.ap_password[0] == '\0') {
@@ -262,6 +269,8 @@ private:
 
         if (state.wifi_connected) {
             state.wifi_rssi = WiFi.RSSI();
+            const int8_t want = net_mode == NetMode::CONNECTED && !state.ap_mode_active ? RadioPower::pick(state.wifi_rssi, tx_power) : RadioPower::FULL;
+            if (want != tx_power) setTxPower(want);
         }
 
         struct tm timeinfo;
@@ -355,8 +364,8 @@ public:
             case NetMode::CONNECTED:
                 if (WiFi.status() == WL_CONNECTED) {
                     scanner.checkAsyncScan();
-                    // Адаптивний Modem Sleep: у тихі години або DND економимо струм радіомодуля (зниження нагріву корпусу)
-                    bool quiet = (state.quiet_hours_active || state.dnd_mode) && !state.audio_playing && !state.ota_in_progress && !state.tls_in_flight &&
+                    // Адаптивний Modem Sleep: коли лампа давно спокійна, у тихі години або DND радіо дрімає між маяками роутера
+                    bool quiet = (state.quiet_hours_active || state.dnd_mode || state.isCalm(millis())) && !state.audio_playing && !state.ota_in_progress && !state.tls_in_flight &&
                                  !state.isMusicOn(millis());
                     if (quiet != modem_sleep_now) {
                         modem_sleep_now = quiet;
@@ -370,6 +379,7 @@ public:
                     }
                     if (drop_start_ms == 0) {
                         drop_start_ms = millis();
+                        setTxPower(RadioPower::FULL);
                         WiFi.reconnect();
                     } else if (millis() - drop_start_ms >= 60000) {
                         state.had_blackout_drop = true;

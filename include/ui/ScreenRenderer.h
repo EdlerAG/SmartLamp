@@ -6,6 +6,7 @@
 #include "ui/Gfx.h"
 #include "ui/HallmarkTheme.h"
 #include "ui/LampFonts.h"
+#include "ui/ScreenPace.h"
 
 /**
  * Екрани лампи (круглий GC9A01, 240×240).
@@ -802,8 +803,7 @@ namespace ScreenRenderer {
         state.getTelegramData(sender, sizeof(sender), msg, sizeof(msg), at, sizeof(at));
 
         Gfx::aura(canvas, {50, 34, 27}, {5, 4, 3});
-        const float pulse = (sinf((float)now * 0.004f) + 1.0f) * 0.5f;
-        s_ring.fill(canvas, T::ACCENT_WARM, (uint8_t)(70.0f + pulse * 185.0f));
+        s_ring.fill(canvas, T::ACCENT_WARM, (uint8_t)(70.0f + ScreenPace::pulse(state, now) * 185.0f));
 
         // Конверт
         Gfx::roundRect(canvas, 106, 24, 28, 20, 4.0f, T::ACCENT_WARM);
@@ -816,14 +816,14 @@ namespace ScreenRenderer {
 
         constexpr uint8_t PER_PAGE = 4;
         constexpr int STEP = 23;
-        char lines[12][64];
-        const uint8_t n = wrapText(canvas, LampFonts::body(), msg, 184, lines);
-        const uint8_t pages = n ? (n + PER_PAGE - 1) / PER_PAGE : 1;
-        // Нове повідомлення завжди починається з першої сторінки
+        // Нове повідомлення завжди починається з першої сторінки. На рядки ділимо його один раз: це найдовша робота в кадрі
+        static char lines[12][64];
+        static uint8_t n = 0;
         static uint32_t s_hash = 0, s_start = 0;
         uint32_t h = 5381;
         for (const char* p = msg; *p; ++p) h = ((h << 5) + h) + (uint8_t)*p;
-        if (h != s_hash) { s_hash = h; s_start = now; }
+        if (h != s_hash) { s_hash = h; s_start = now; n = wrapText(canvas, LampFonts::body(), msg, 184, lines); }
+        const uint8_t pages = n ? (n + PER_PAGE - 1) / PER_PAGE : 1;
         const uint8_t page = ((now - s_start) / 4000UL) % pages;
         const uint8_t first = page * PER_PAGE, count = min((int)PER_PAGE, (int)n - (int)first);
         const int top = 123 - ((int)count - 1) * STEP / 2;
@@ -1446,9 +1446,9 @@ namespace ScreenRenderer {
     inline void drawTimer(LGFX_Sprite& canvas, AppState& state, uint32_t now) {
         static const Gfx::Ring s_ring(Gfx::CX, Gfx::CY, 110.0f, 7.0f);
         const uint16_t accent = T::ACCENT_WARM;
-        const float pulse = (sinf((float)now * 0.004f) + 1.0f) * 0.5f;
 
         if (state.timer_done) {
+            const float pulse = (sinf((float)now * 0.004f) + 1.0f) * 0.5f;
             Gfx::aura(canvas, {(uint8_t)(52 + 40 * pulse), (uint8_t)(34 + 22 * pulse), (uint8_t)(25 + 14 * pulse)}, {6, 5, 4});
             s_ring.fill(canvas, accent, (uint8_t)(130 + 125 * pulse));
             char buf[24];
@@ -1460,13 +1460,14 @@ namespace ScreenRenderer {
         }
 
         const bool active = state.timer_active, paused = active && state.timer_paused;
-        const uint32_t total = (active ? state.timer_total_ms / 1000UL : state.timer_min * 60UL);
-        const uint32_t left = active ? state.timerLeftSeconds() : total;   // до запуску видно обрану тривалість
+        const uint32_t left = active ? state.timerLeftSeconds() : state.timer_min * 60UL;   // до запуску видно обрану тривалість
+
+        const float part = active ? (float)state.timerLeftMs() / (float)state.timer_total_ms : 1.0f;
 
         Gfx::aura(canvas, {46, 30, 23}, {5, 4, 3});
         s_ring.fill(canvas, T::BORDER_HAIRLINE, 150);
-        const uint8_t blink = paused ? (uint8_t)(120 + 100 * pulse) : 255;
-        s_ring.progress(canvas, total ? (float)left / (float)total : 0.0f, Gfx::mix(T::BORDER_HAIRLINE, accent, blink));
+        const uint8_t blink = paused ? (uint8_t)(120 + 100 * ScreenPace::pulse(state, now)) : 255;
+        s_ring.progress(canvas, part, Gfx::mix(T::BORDER_HAIRLINE, accent, blink));
         text(canvas, LampFonts::body(), paused ? "Пауза" : (left >= 6000 ? "Таймер, год:хв" : "Таймер"), 120, 56, active ? accent : T::TEXT_SECONDARY);
 
         char buf[12];
@@ -1531,11 +1532,12 @@ namespace ScreenRenderer {
         }
     }
 
+    // Лише плашка: вікно під нею притлумлює withHud
     inline void drawHudToast(LGFX_Sprite& canvas, AppState& state, uint32_t now) {
         if (!state.isHudActive(now)) return;
         Footer::forget(canvas.getBuffer());
         const int32_t rem = (int32_t)(state.hud_until_ms - now);
-        const int y = 93 + (rem < 200 ? (200 - rem) / 6 : 0);
+        const int out = (int)ScreenPace::HUD_OUT_MS, y = 93 + (rem < out ? (out - rem) / 6 : 0);
 
         char title[sizeof(state.hud_title)], sub[sizeof(state.hud_subtitle)];
         portENTER_CRITICAL(&state.mux);
@@ -1543,7 +1545,6 @@ namespace ScreenRenderer {
         memcpy(sub, state.hud_subtitle, sizeof(sub));
         portEXIT_CRITICAL(&state.mux);
 
-        Gfx::dim(canvas, 12);
         Gfx::roundRect(canvas, 25, y - 1, 190, 56, 19.0f, T::BORDER_HAIRLINE);
         Gfx::roundRect(canvas, 26, y, 188, 54, 18.0f, T::BG_SURFACE);
         if (sub[0]) {
@@ -1552,5 +1553,21 @@ namespace ScreenRenderer {
         } else {
             textFit(canvas, LampFonts::body(), title, 120, y + 26, 168, T::TEXT_PRIMARY);
         }
+    }
+
+    // Вікно разом із підказкою. Де в кадрі сам текст, притлумлене вікно лишаємо у store й далі рухаємо лише плашку.
+    // stored: у store вже лежить те, що треба. Повертає, чи можна взяти його і для наступного кадру
+    template <typename F>
+    inline bool withHud(LGFX_Sprite& canvas, AppState& state, uint32_t now, uint16_t* store, bool stored, F window) {
+        const bool hud = state.isHudActive(now), keep = hud && store && ScreenPace::wordy(state);
+        if (keep && stored) {
+            memcpy(canvas.getBuffer(), store, Config::FRAME_BYTES_RGB565);
+        } else {
+            window();
+            if (hud) Gfx::dim(canvas, 12);
+            if (keep) memcpy(store, canvas.getBuffer(), Config::FRAME_BYTES_RGB565);
+        }
+        drawHudToast(canvas, state, now);
+        return keep;
     }
 }

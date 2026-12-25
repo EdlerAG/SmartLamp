@@ -27,8 +27,7 @@ private:
     uint16_t* slide_to    = nullptr;
     uint32_t  slide_seen_ms = 0;                  // який саме перехід зараз триває; 0: жодного
 
-    uint32_t last_frame_ms      = 0;
-    uint32_t frame_interval     = 33;
+    ScreenPace pace;
     uint32_t last_anim_tick_ms  = 0;
     uint32_t last_saver_tick_ms = 0;
     uint8_t  cur_anim_frame     = 0;
@@ -39,7 +38,9 @@ private:
     uint16_t sent_light         = 0;              // з чим пішов останній кадр
     int16_t  sent_angle         = 0;
     bool     rested             = false;          // після нього були кадри, яких не передавали
-    bool     was_busy           = false, was_deck = false;
+    uint8_t  was_busy           = 0;              // біти: підказка, зміна яскравості, крапки перемикання
+    bool     was_deck           = false;
+    bool     backdrop           = false;          // у slide_to лежить притлумлене вікно, поверх якого стоїть підказка
     char     cached_qr_str[160] = "";
     float    vinyl_angle        = 0.0f;
 
@@ -216,8 +217,7 @@ public:
 
     // Віддає намальований кадр на екран і дає для наступного інший буфер.
     // deck: це екран музики, він сам пам'ятає, що в якому буфері лежить; due_ms: коли показати, 0: одразу
-    // calm: на екрані мало що рухається, тож такий самий кадр удруге можна не передавати
-    void pushCanvas(bool deck = false, uint32_t due_ms = 0, bool calm = false) {
+    void pushCanvas(bool deck = false, uint32_t due_ms = 0) {
         if (!canvas.getBuffer()) return;
         if (!deck) ScreenRenderer::Footer::forget(canvas.getBuffer());
         page_deck[page] = deck;
@@ -228,7 +228,8 @@ public:
         const uint32_t now = millis();
         f.light  = light.at(now);
         f.due_ms = due_ms;
-        const bool same = calm && pusher.async() && f.light == sent_light && f.angle == sent_angle && samePicture();
+        // Коли на екрані мало що рухається, такий самий кадр удруге не передаємо
+        const bool same = pace.every() >= 66 && pusher.async() && f.light == sent_light && f.angle == sent_angle && samePicture();
         if (same && still.canSkip(now)) { rested = true; return; }
         f.rested = rested;
         if (!pusher.push(f)) return;
@@ -282,26 +283,30 @@ public:
         }
     }
 
+    // Повна частота потрібна, коли екран справді рухається або лампи щойно торкнулися. Поки він спить, грати може що завгодно
     bool isHighFpsNeeded() const {
-        uint32_t now = millis();
-        return state.slide_active ||
-               state.sys_ui_state != SystemUiState::SYS_NORMAL ||
-               state.ota_in_progress ||
-               state.isCustomFrameActive(now) ||
-               state.isHudActive(now) ||
-               (state.screen_mode == SCREEN_TIMER && (state.timer_done || (state.timer_active && !state.timer_paused))) ||
-               (state.screen_mode == SCREEN_LIVING_GIF && (state.saver_loaded || state.anim_frames_count > 0)) ||
-               (state.screen_mode == SCREEN_SMART_HUB && (state.spotify.playing || state.tg_unread || (applied_lcd_brt && !state.deck_still))) ||
-               light.fading(now) ||
-               (now - state.last_screen_switch_ms < 350) ||
-               (now - state.last_user_activity_ms < 3000) ||
-               state.btn_l_pressed || state.btn_t_pressed || state.btn_r_pressed;
+        if (state.btn_l_pressed || state.btn_t_pressed || state.btn_r_pressed || state.ota_in_progress) return true;
+        return applied_lcd_brt != 0 && (pace.moving() || state.slide_active || state.isActiveWithin(millis(), 3000));
     }
 
-    // Скільки можна відпочити до наступного кадру: 1..4 мс, щоб кнопки й світло не чекали
+    // Скільки можна відпочити до наступного кадру. Кнопки не чекають довше за 15 мс
     uint32_t restMs() const {
-        const int32_t left = (int32_t)(last_frame_ms + frame_interval - millis());
-        return left < 1 ? 1 : left > 4 ? 4 : (uint32_t)left;
+        if (applied_lcd_brt == 0) return 15;
+        const int32_t left = pace.left(millis()), most = isHighFpsNeeded() ? 4 : 15;
+        return left < 1 ? 1 : (uint32_t)min(left, most);
+    }
+
+    // Крок вікна; поки яскравість міняється, кадри йдуть частіше, щоб вона текла, а не стрибала
+    bool due(uint32_t now, uint32_t every, uint32_t tick = 0) {
+        return pace.due(state, now, light.fading(now) ? min<uint32_t>(every, 33) : every, tick);
+    }
+
+    // Вікно разом із підказкою. Текст під нею перемальовуємо, лише коли він змінився: плашка тоді їде вниз плавно
+    void renderWithHud(uint32_t now) {
+        backdrop = ScreenRenderer::withHud(canvas, state, now, slide_to, backdrop && !pace.wasForced(), [&] {
+            renderCurrentScreen(now);
+            ScreenRenderer::drawPageIndicator(canvas, state);
+        });
     }
 
     void renderCurrentScreen(uint32_t now) {
@@ -341,41 +346,8 @@ public:
     }
 
     void renderNormalScreens(uint32_t now) {
-        // Динамічний розрахунок FPS для 4 основних вікон
-        uint32_t target_fps = 10;
-        if (state.slide_active) {
-            target_fps = 60; // 60 FPS для ідеально плавного переходу Slide
-        } else if (state.isHudActive(now) || (now - state.last_screen_switch_ms < 250)) {
-            target_fps = 30; // 30 FPS для плавного відображення преміального HUD-тосту
-        } else if (state.screen_mode == SCREEN_TIMER) {
-            target_fps = state.timer_done ? 20 : 10;
-        } else if (state.screen_mode == SCREEN_LIVING_GIF) {
-            uint8_t fps = 25;
-            if (state.saver_loaded && state.saver_fps > 0) fps = state.saver_fps;
-            else if (state.anim_frames_count > 0 && state.anim_fps > 0) fps = state.anim_fps;
-            target_fps = fps;
-        } else if (state.screen_mode == SCREEN_SMART_HUB) {
-            if (state.tg_unread) target_fps = 15;
-            else if (cover_stage.moving()) target_fps = 60;
-            else if (state.spotify.playing || state.spotify.isSwitchingOptimistic(now) || !state.deck_still || state.isActiveWithin(now, 1500)) target_fps = state.music_fps;
-            else target_fps = 1;                                    // пауза, усе завмерло: лише стежимо, чи нічого не змінилося
-        }
-        if (light.fading(now)) target_fps = max(target_fps, (uint32_t)30);
-
-        // Щойно зникла підказка, крапки перемикання чи повідомлення: екран має змінитися зараз, а не з наступним рідким кадром
-        const bool busy = state.isHudActive(now) || light.fading(now) || AppState::ago(now, state.last_screen_switch_ms) <= 2500UL;
-        const bool deck = deckOnScreen();
-        if ((was_busy && !busy) || (deck && !was_deck)) state.ui_force_dirty = true;
-        was_busy = busy;
-        was_deck = deck;
-
-        frame_interval = 1000 / target_fps;
-        const uint32_t waited = now - last_frame_ms;
-        // Коли кадри й так ідуть часто, позачерговий лише збив би крок
-        if ((waited < frame_interval) && (!state.ui_force_dirty || frame_interval <= 34)) return;
-        // Кадр, що почався трохи пізніше, не зсуває наступні: крок лишається рівним
-        last_frame_ms = (waited >= frame_interval && waited < 2 * frame_interval) ? last_frame_ms + frame_interval : now;
-        state.ui_force_dirty = false;
+        const uint32_t every = ScreenPace::normal(state, now, cover_stage.moving());
+        if (!due(now, every, ScreenPace::tick(state))) return;
 
         // Плавний перехід між екранами
         if (state.slide_active) {
@@ -387,6 +359,7 @@ public:
             if (slide_from && slide_to && elapsed < AppState::SLIDE_DURATION_MS) {
                 drawSlide(elapsed);
                 pushCanvas();
+                backdrop = false;
                 return;
             }
             state.slide_active = false;
@@ -394,15 +367,13 @@ public:
         }
 
         // Платівка крутиться рівно, якщо рівний крок між кадрами: показуємо за розкладом, а не коли встигли намалювати
-        const bool spinning = deck && state.spotify.playing && !cover_stage.moving();
-        state.frame_ms = spinning ? last_frame_ms : 0;
+        const bool deck = deckOnScreen(), spinning = deck && state.spotify.playing && !cover_stage.moving();
+        state.frame_ms = spinning ? pace.lastMs() : 0;
 
         const uint32_t started = micros();
-        renderCurrentScreen(now);
-        ScreenRenderer::drawPageIndicator(canvas, state);
-        ScreenRenderer::drawHudToast(canvas, state, now);
+        renderWithHud(now);
         smooth(state.frame_render_us10, micros() - started);
-        pushCanvas(deck, spinning ? last_frame_ms + min<uint32_t>(frame_interval, 24) : 0, target_fps <= 10);
+        pushCanvas(deck, spinning ? pace.lastMs() + min<uint32_t>(pace.every(), 24) : 0);
         countFrames(now);
     }
 
@@ -434,7 +405,11 @@ public:
                 lcd.setBrightness(0);
                 lcd.sleep();
             } else {
-                if (was_off) lcd.wakeup();
+                if (was_off) {
+                    lcd.wakeup();
+                    still = StillPicture();                         // після сну картинку передаємо наново, хоч би й ту саму
+                    state.ui_force_dirty = true;
+                }
                 lcd.setBrightness(applied_lcd_brt);
                 if (was_off) light.jump(LightFade::forLevel(applied_lcd_brt));
                 else light.aim(LightFade::forLevel(applied_lcd_brt), now);
@@ -446,14 +421,20 @@ public:
             return;
         }
 
+        // Щойно зникла підказка, крапки перемикання чи повідомлення: екран має змінитися зараз, а не з наступним рідким кадром
+        const uint8_t busy = (state.isHudActive(now) ? 1 : 0) | (light.fading(now) ? 2 : 0) | (AppState::ago(now, state.last_screen_switch_ms) <= 2500UL ? 4 : 0);
+        const bool deck = deckOnScreen();
+        if ((was_busy & ~busy) || (deck && !was_deck)) state.ui_force_dirty = true;
+        was_busy = busy;
+        was_deck = deck;
+
         // ====================================================================
         // РІВЕНЬ А: СИСТЕМНІ СТАНИ ЗАПУСКУ ТА ДІАГНОСТИКИ
         // ====================================================================
         if (state.sys_ui_state == SystemUiState::SYS_BOOT_SPLASH) {
             uint32_t elapsed = now - state.boot_splash_start_ms;
             if (elapsed < Config::BOOT_SPLASH_MS) {
-                if (now - last_frame_ms >= 16) {
-                    last_frame_ms = now;
+                if (due(now, 16)) {
                     ScreenRenderer::drawBootSplash(canvas, elapsed, Config::BOOT_SPLASH_MS);
                     pushCanvas();
                 }
@@ -506,9 +487,7 @@ public:
                 }
             }
 
-            if (now - last_frame_ms >= 100 || state.ui_force_dirty) {
-                last_frame_ms = now;
-                state.ui_force_dirty = false;
+            if (due(now, ScreenPace::wizard(state, now))) {
                 ScreenRenderer::drawOnboardingWizard(canvas, qr_cache, cached_qr_str, sizeof(cached_qr_str), state);
                 pushCanvas();
             }
@@ -516,9 +495,7 @@ public:
         }
 
         if (state.sys_ui_state == SystemUiState::SYS_NETWORK_DIAG) {
-            if (now - last_frame_ms >= 250 || state.ui_force_dirty) {
-                last_frame_ms = now;
-                state.ui_force_dirty = false;
+            if (due(now, 500)) {
                 ScreenRenderer::drawNetworkDiag(canvas, qr_cache, cached_qr_str, sizeof(cached_qr_str), state);
                 pushCanvas();
             }
@@ -530,9 +507,7 @@ public:
                 state.sys_ui_state = SystemUiState::SYS_NORMAL;
                 state.ui_force_dirty = true;
             } else {
-                if (now - last_frame_ms >= 40 || state.ui_force_dirty) {
-                    last_frame_ms = now;
-                    state.ui_force_dirty = false;
+                if (due(now, 33)) {
                     canvas.fillScreen(HallmarkTheme::BG_PRIMARY);
                     ScreenRenderer::drawBirthdayCelebrate(canvas, state, now);
                     pushCanvas();
@@ -545,12 +520,9 @@ public:
         // РІВЕНЬ Б: ОСНОВНІ 4 ВІКНА-ЗАСТАВКИ
         // ====================================================================
 
-        // 1. Пріоритет: OTA оновлення (оновлюємо лише при зміні відсотка або >=500мс, щоб не забивати шину SPI)
+        // 1. Пріоритет: OTA оновлення
         if (state.ota_in_progress) {
-            static uint8_t s_last_rendered_ota_pct = 255;
-            if (s_last_rendered_ota_pct != state.ota_progress || (now - last_frame_ms >= 500)) {
-                s_last_rendered_ota_pct = state.ota_progress;
-                last_frame_ms = now;
+            if (due(now, 500, state.ota_progress + 1U)) {
                 ScreenRenderer::drawOta(canvas, state);
                 pushCanvas();
             }
@@ -563,9 +535,7 @@ public:
                 state.portal_code_until_ms = 0;
                 state.ui_force_dirty = true;
             } else {
-                if (now - last_frame_ms >= 250 || state.ui_force_dirty) {
-                    last_frame_ms = now;
-                    state.ui_force_dirty = false;
+                if (due(now, 100)) {
                     ScreenRenderer::drawPortalCode(canvas, state, now);
                     pushCanvas();
                 }
@@ -576,11 +546,8 @@ public:
         // 2. Пріоритет: Тимчасове спливаюче медіа з Telegram
         // (ТІЛЬКИ коли діє активний таймер показу media_expire_ms > 0 і ми НЕ на екрані заставки SCREEN_LIVING_GIF)
         if (state.isCustomFrameActive(now) && state.media_expire_ms > 0 && state.screen_mode != SCREEN_LIVING_GIF) {
-            uint8_t fps = state.anim_fps > 0 ? state.anim_fps : 1;
-            bool need_draw = state.ui_force_dirty || ((state.anim_frames_count > 1) && ((int32_t)(now - last_anim_tick_ms) + 4 >= (int32_t)(1000 / fps)));
-            if (need_draw) {
-                state.ui_force_dirty = false;
-                advanceAndCopyMbxFrame(state.psram_anim_buf, state.anim_frames_count, fps,
+            if (due(now, ScreenPace::media(state, now))) {
+                advanceAndCopyMbxFrame(state.psram_anim_buf, state.anim_frames_count, state.anim_fps,
                                        state.shared_canvas_buf, now, last_anim_tick_ms, cur_anim_frame);
 
                 static const Gfx::Ring s_media_ring(Gfx::CX, Gfx::CY, 118.0f, 3.0f);
@@ -588,6 +555,8 @@ public:
 
                 const uint16_t rem_med = state.getMediaRemainingMin();
                 if (rem_med > 0) ScreenRenderer::drawMediaTimer(canvas, 196, rem_med);
+                if (state.isHudActive(now)) Gfx::dim(canvas, 12);
+                ScreenRenderer::drawHudToast(canvas, state, now);
 
                 pushCanvas();
             }

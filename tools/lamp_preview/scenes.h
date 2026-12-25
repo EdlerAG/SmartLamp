@@ -45,8 +45,8 @@ static void scenes(AppState&s){ using namespace ScreenRenderer; base(s); qr.crea
  s.cal_active=false;s.setCalendarEvent("Зустріч з Оленою в кав'ярні","18:30",true);clr();s.screen_mode=0;drawClimate(canvas,s);save("climate_event");s.clearCalendarEvent();
  s.setQuietHours(true);s.light_mode=12;s.outdoor_temp=999;clr();drawClimate(canvas,s);save("climate_dnd");s.setQuietHours(false);s.outdoor_temp=7;strcpy(s.outdoor_desc,"Сонячно");s.light_mode=0;clr();drawClimate(canvas,s);save("climate_sun");base(s);
  s.screen_mode=1;clr();drawLivingGif(canvas,s,g_ms,false);drawPageIndicator(canvas,s);save("saver");
- s.screen_mode=0;clr();drawClimate(canvas,s);s.showHudToast("Поворот екрана","180°");drawHudToast(canvas,s,g_ms);save("hud1");
- s.hud_until_ms=0;clr();drawClimate(canvas,s);CommandRouter::setLightMode(s,2);drawHudToast(canvas,s,g_ms);save("hud2");s.hud_until_ms=0;
+ s.screen_mode=0;clr();drawClimate(canvas,s);s.showHudToast("Поворот екрана","180°");hud(s);save("hud1");
+ s.hud_until_ms=0;clr();drawClimate(canvas,s);CommandRouter::setLightMode(s,2);hud(s);save("hud2");s.hud_until_ms=0;
  strcpy(s.claim_secret,"aB3dE5gH7jK9");
  const OnboardingStep st[]={OnboardingStep::WIZ_STEP_WELCOME_SOUND,OnboardingStep::WIZ_STEP_WIFI_AP,OnboardingStep::WIZ_STEP_TG_BOT,OnboardingStep::WIZ_STEP_CONNECTING,OnboardingStep::WIZ_STEP_WAITING_CHECKLIST,OnboardingStep::WIZ_STEP_DONE};
  const char*nm[]={"wiz1_sound","wiz2_wifi","wiz3_bot","wiz4_conn","wiz5_check","wiz6_done"};

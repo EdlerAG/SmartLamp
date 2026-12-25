@@ -48,7 +48,7 @@ void backgroundCore0Task(void* pvParameters) {
         esp_task_wdt_reset();
         core0LocalServices.tickAll();
 
-        bool fast_net = appState.ota_in_progress || appState.ap_mode_active || audioService.isPlaying();
+        bool fast_net = appState.ota_in_progress || (appState.ap_mode_active && appState.ap_clients > 0) || audioService.isPlaying();
         vTaskDelay(pdMS_TO_TICKS(fast_net ? 1 : 12));
     }
 }
@@ -529,17 +529,13 @@ void loop() {
     uint32_t loop_now = millis();
 
     bool high_freq_needed = appState.ota_in_progress || 
-                            appState.ap_mode_active ||
+                            (appState.ap_mode_active && appState.ap_clients > 0) ||
                             appState.tls_in_flight || 
                             appState.song_art_wanted[0] != '\0' ||
-                            (appState.screen_mode == SCREEN_SMART_HUB && appState.current_lcd_brt > 0) ||
-                            (appState.screen_mode == SCREEN_LIVING_GIF && appState.current_lcd_brt > 0) ||
-                            appState.spotify.playing ||
                             audioService.isPlaying() || 
-                            ledService.isAnimating() ||
-                            displayService.isHighFpsNeeded() ||
-                            (loop_now - appState.last_user_activity_ms < 15000UL) ||
-                            (loop_now - appState.last_net_activity_ms < 3000UL);
+                            displayService.isHighFpsNeeded() ||     // стрічці вистачає й 160 МГц
+                            appState.isActiveWithin(loop_now, 15000UL) ||
+                            AppState::ago(loop_now, appState.last_net_activity_ms) < 3000UL;
 
     if (high_freq_needed) {
         high_demand_last_seen_ms = loop_now;
@@ -590,6 +586,6 @@ void loop() {
         }
     }
 
-    bool active = ledService.isAnimating() || displayService.isHighFpsNeeded();
-    vTaskDelay(pdMS_TO_TICKS(active ? displayService.restMs() : 15));
+    // Стрічка має власну задачу, тож цей цикл поспішає лише заради екрана
+    vTaskDelay(pdMS_TO_TICKS(displayService.restMs()));
 }

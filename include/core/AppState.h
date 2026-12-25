@@ -211,6 +211,12 @@ struct AppState {
         return last_music_ms != 0 && ago(now, last_music_ms) < 25000UL;
     }
 
+    // Давно не грає музика й ніхто не торкався лампи: радіо може дрімати, а звіти йти рідше
+    static constexpr uint32_t CALM_AFTER_MS = 180000UL;
+    bool isCalm(uint32_t now) {
+        return !isMusicOn(now) && !isActiveWithin(now, CALM_AFTER_MS) && (last_music_ms == 0 || ago(now, last_music_ms) > CALM_AFTER_MS);
+    }
+
     bool isNightHours() const {
         return isNightModeActive();
     }
@@ -782,11 +788,12 @@ struct AppState {
         registerActivity();
     }
 
-    uint16_t timerLeftSeconds() const {
+    uint32_t timerLeftMs() const {
         if (!timer_active) return 0;
         const int32_t left = timer_paused ? (int32_t)timer_left_ms : (int32_t)(timer_end_ms - millis());
-        return left > 0 ? (uint16_t)((left + 999) / 1000) : 0;
+        return left > 0 ? (uint32_t)left : 0;
     }
+    uint16_t timerLeftSeconds() const { return (uint16_t)((timerLeftMs() + 999) / 1000); }
 
     void updateTimer(uint32_t now) {
         if (timer_active && timer_paused && now - timer_paused_at_ms >= 3600000UL) timerStop();      // забута пауза
