@@ -737,9 +737,11 @@ async def connect_service(service: str, request: Request):
 
 
 @router.get("/api/v5/spotify/callback", response_class=HTMLResponse)
-async def spotify_oauth_callback(code: str, request: Request, state: Optional[str] = Query(None)):
+async def spotify_oauth_callback(request: Request, code: str = Query(""), state: Optional[str] = Query(None)):
     if not verify_oauth_state("spotify", state):
         return notice_page("Посилання застаріло", "Почни підключення Spotify ще раз зі Студії або з бота.", ok=False)
+    if not code:
+        return notice_page("Spotify не підключено", "Доступ не надано. Щоб підключити, почни ще раз зі Студії.", ok=False)
     ok = await spotify_service.handle_callback(code, str(request.base_url))
     if ok:
         try:
@@ -926,10 +928,15 @@ async def save_google_credentials(request: Request, _: str = Depends(verify_admi
 
 
 @router.get("/api/v5/google/callback", response_class=HTMLResponse)
-async def google_oauth_callback(code: str, request: Request, state: Optional[str] = Query(None)):
+async def google_oauth_callback(request: Request, code: str = Query(""), state: Optional[str] = Query(None)):
     if not verify_oauth_state("google", state):
         return notice_page("Посилання застаріло", "Почни підключення Google Календаря ще раз зі Студії або з бота.", ok=False)
+    if not code:                                                     # на сторінці Google натиснули «Повернутися» чи «Скасувати»
+        return notice_page("Календар не підключено", "Доступ не надано. Щоб підключити, почни ще раз зі Студії.", ok=False)
     ok = await google_calendar_service.handle_callback(code, str(request.base_url))
+    problem = await google_calendar_service.link_problem() if ok else ""
+    if problem:
+        return notice_page("Google не віддає події", problem, ok=False)
     if ok:
         try:
             from app.services.bot_service import bot_service

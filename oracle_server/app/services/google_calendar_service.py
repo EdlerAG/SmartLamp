@@ -237,6 +237,27 @@ class GoogleCalendarService:
             logger.error("Google callback exception: %s", e)
             return False
 
+    async def link_problem(self) -> str:
+        """Чому щойно підключений календар не віддає подій. Порожньо: усе гаразд або Google просто не відповів."""
+        try:
+            res = await http_pool.get().get(
+                self.CALENDAR_API, params={"maxResults": "1"},
+                headers={"Authorization": f"Bearer {self._access_token}"}, timeout=8.0,
+            )
+            if res.status_code != 403:
+                return ""
+            reasons = {e.get("reason", "") for e in (res.json().get("error") or {}).get("errors", [])}
+        except Exception as e:
+            logger.warning("Google Calendar check failed: %s", type(e).__name__)
+            return ""
+        logger.warning("Google Calendar linked but refused: %s", ", ".join(sorted(reasons)) or "403")
+        if "insufficientPermissions" in reasons:
+            self.disconnect()
+            return "Доступ до подій календаря не дозволено. Підключи ще раз і залиш позначку біля календаря."
+        if "accessNotConfigured" in reasons:
+            return "У Google Cloud для цього додатка вимкнено Google Calendar API. Увімкни його там, і події з'являться самі."
+        return ""
+
     def disconnect(self) -> None:
         db_service.set_setting("google_calendar_tokens", {})
         db_service.set_setting("google_calendar_ical_url", "")

@@ -2,6 +2,7 @@
 import dataclasses
 import io
 import time
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -132,3 +133,46 @@ def test_crash_dump_is_kept_private_and_limited(client):
     assert len(names) == 5 and all("/" not in n and n.endswith("v8.4.1.bin") for n in names)
     with open(os.path.join(folder, names[-1]), "rb") as f:
         assert f.read() == bytes([6]) * 500                          # лишилися найновіші
+
+
+def test_google_sign_in_cancel_and_refusals_are_explained(client, monkeypatch):
+    from app.core.security import generate_oauth_state
+    from app.services import google_calendar_service as module
+    service = module.google_calendar_service
+
+    class Answer:
+        def __init__(self, status, body):
+            self.status_code, self._body, self.text = status, body, ""
+
+        def json(self):
+            return self._body
+
+    class Google:
+        reason = ""
+
+        async def post(self, *_, **__):
+            return Answer(200, {"access_token": "a", "refresh_token": "r", "expires_in": 3600})
+
+        async def get(self, *_, **__):
+            return Answer(403, {"error": {"errors": [{"reason": self.reason}]}}) if self.reason else Answer(200, {"items": []})
+
+    google = Google()
+    monkeypatch.setattr(module, "http_pool", SimpleNamespace(get=lambda: google))
+    monkeypatch.setattr(type(service), "client_id", property(lambda _: "id"))
+    monkeypatch.setattr(type(service), "client_secret", property(lambda _: "secret"))
+
+    def back(name="google", **params):
+        return client.get(f"/api/v5/{name}/callback", params={"state": generate_oauth_state(name), **params})
+
+    try:
+        for name in ("google", "spotify"):                           # «Повернутися» на сторінці входу
+            page = back(name, error="access_denied")
+            assert page.status_code == 400 and "Доступ не надано" in page.text
+        google.reason = "insufficientPermissions"
+        assert "залиш позначку" in back(code="x").text and not service.is_linked()
+        google.reason = "accessNotConfigured"
+        assert "Google Calendar API" in back(code="x").text and service.is_linked()
+        google.reason = ""
+        assert back(code="x").status_code == 200 and service.is_linked()
+    finally:
+        service.disconnect()
