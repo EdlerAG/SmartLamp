@@ -58,6 +58,7 @@ const S = {
   lamp: store.get('lampId', ''),
   lamps: [],
   dnd: false,
+  nightDim: false,
   muted: false,
   beep: true,
   climate: [],
@@ -419,6 +420,7 @@ function applyTelemetry(t) {
   if (t.muted !== undefined && !held('muted')) S.muted = t.muted;
   if (t.t_beep !== undefined && !held('beep')) S.beep = t.t_beep;
   if (t.dnd !== undefined && !held('dnd')) S.dnd = t.dnd;
+  if (t.n_dim !== undefined && !held('nightDim')) { S.nightDim = t.n_dim; showNightDim(); }
   if (t.scr_ang != null && !held('angle')) { setRange('angle', t.scr_ang); text('angleOut', t.scr_ang + '°'); }
   if (t.ota !== undefined) showOta(Boolean(t.ota), t.ota_pct);
   if (!held('led')) {
@@ -1397,6 +1399,7 @@ function showQuiet() {
   if (!busy($('quietStart'))) $('quietStart').value = S.quiet.start;
   if (!busy($('quietEnd'))) $('quietEnd').value = S.quiet.end;
 }
+function showNightDim() { check($('nightDimSwitch'), S.nightDim); }
 function saveAlarm(said) {
   hold('alarm', 3000);
   showAlarm();
@@ -1692,7 +1695,7 @@ function bind() {
   on('dndBtn', 'click', async () => {
     S.dnd = !S.dnd; hold('dnd'); showDnd();
     const d = await act(null, () => api('/api/v5/dnd/toggle', { method: 'POST', body: { enabled: S.dnd } }));
-    if (d) toast(S.dnd ? 'Не турбувати: лампа мовчить і світить слабше' : 'Лампа знову зі звуком');
+    if (d) toast(S.dnd ? 'Не турбувати: лампа мовчить' : 'Лампа знову зі звуком');
     else { S.dnd = !S.dnd; showDnd(); }
   });
 
@@ -1781,6 +1784,10 @@ function bind() {
   } } }, name)));
   on('alarmSwitch', 'click', () => { S.alarm.enabled = !S.alarm.enabled; saveAlarm(true); });
   on('alarmTime', 'change', (e) => { if (e.target.value) { S.alarm.time = e.target.value; saveAlarm(S.alarm.enabled); } });
+  on('nightDimSwitch', 'click', () => {
+    S.nightDim = !S.nightDim; hold('nightDim'); showNightDim();
+    cmd({ night_dim: S.nightDim }, S.nightDim ? 'Уночі екран тьмянітиме' : 'Екран світитиме на повну');
+  });
   on('quietSwitch', 'click', () => { S.quiet.enabled = !S.quiet.enabled; saveQuiet(true); });
   on('quietStart', 'change', (e) => { if (e.target.value) { S.quiet.start = e.target.value; saveQuiet(S.quiet.enabled); } });
   on('quietEnd', 'change', (e) => { if (e.target.value) { S.quiet.end = e.target.value; saveQuiet(S.quiet.enabled); } });

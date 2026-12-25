@@ -357,14 +357,10 @@ public:
             if (state.isMusicOn(now)) {
                 // лишаємо обрану яскравість, навіть коли світло вимкнене
             } else if (state.light_mode == MODE_LIGHT_OFF) {
-                if (state.quiet_hours_active && idle_ms > 120000) {
+                if (state.night_dim && state.quiet_hours_active && idle_ms > 120000) {
                     target_lcd = 0;
                 } else if (idle_ms > 20000) {
                     target_lcd = 18;
-                }
-            } else {
-                if (idle_ms > 120000) {
-                    target_lcd = min(target_lcd, (uint8_t)60);
                 }
             }
 

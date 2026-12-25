@@ -53,7 +53,7 @@ _COALESCE_STATE_KEYS = frozenset({
     "custom_r", "custom_g", "custom_b", "custom_w",
     "set_mode", "set_screen", "screen_angle", "scr_angle", "music_fps",
     "volume", "muted", "touch_beep", "touch_profile", "dnd", "sleep",
-    "clear_saver", "cl_bg", "sp_view",
+    "clear_saver", "cl_bg", "sp_view", "night_dim",
     "set_led_topology", "bottom_count", "back_count", "front_offset", "reversed", "max_ma",
     "led_count", "led_offset", "led_reverse", "led_max_ma",
     "t_off", "h_off", "p_off", "temp_offset", "hum_offset", "pres_offset",

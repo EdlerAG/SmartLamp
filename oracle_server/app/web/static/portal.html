@@ -307,12 +307,16 @@
             </div>
           </div>
           <div class="row">
-            <div><b>Тихі години</b><span id="quietNote">Без музики екран світить тьмяно, а нагадування чекають до ранку.</span></div>
+            <div><b>Тихі години</b><span id="quietNote">Нагадування чекають до ранку.</span></div>
             <button type="button" class="switch" role="switch" id="quietSwitch" aria-checked="false" aria-label="Тихі години"></button>
             <div class="row-body">
               <label>з <input type="time" id="quietStart" value="23:00"></label>
               <label>до <input type="time" id="quietEnd" value="08:00"></label>
             </div>
+          </div>
+          <div class="row">
+            <div><b>Нічний режим</b><span>З 23:00 до 7:00, у тихі години й з «Не турбувати» екран тьмяніє, якщо лампи не торкатися.</span></div>
+            <button type="button" class="switch" role="switch" id="nightDimSwitch" aria-checked="false" aria-label="Нічний режим"></button>
           </div>
           <div class="row">
             <div><b>Порада на день</b><span>Погода, плани й кілька теплих слів. Прийде також у Telegram.</span></div>

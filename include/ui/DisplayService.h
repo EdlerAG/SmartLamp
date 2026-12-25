@@ -429,9 +429,9 @@ public:
 
         uint8_t effective_lcd_brt = state.current_lcd_brt;
         // Нічний комфорт для очей (Night Eye Comfort без фоторезистора):
-        // Якщо настала ніч (23:00..07:00), увімкнено тихі години або DND,
+        // Якщо ввімкнено нічний режим і настала ніч (23:00..07:00), тихі години або DND,
         // і користувач не взаємодіє з лампою понад 25 с — делікатно приглушуємо дисплей до 45 одиниць (~18%).
-        bool is_night = state.isNightHours() || state.quiet_hours_active || state.dnd_mode;
+        bool is_night = state.night_dim && (state.isNightHours() || state.dnd_mode);
         bool user_idle = !state.isActiveWithin(now, 25000UL) && !state.isHudActive(now) && !state.isMusicOn(now);
         if (is_night && user_idle && effective_lcd_brt > 45) {
             effective_lcd_brt = 45;

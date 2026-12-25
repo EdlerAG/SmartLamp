@@ -583,6 +583,11 @@ private:
             }
         }
 
+        if (doc["night_dim"].is<bool>() && doc["night_dim"].as<bool>() != state.night_dim) {
+            state.night_dim = doc["night_dim"].as<bool>();
+            state.markSettingsDirty();
+        }
+
         if (doc["cl_bg"].is<int>()) {
             uint8_t cl_s = (uint8_t)constrain(doc["cl_bg"].as<int>(), 0, 1);
             if (cl_s != state.climate_bg_style) {

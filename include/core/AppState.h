@@ -188,18 +188,14 @@ struct AppState {
     }
 
     // --- НІЧНИЙ РЕЖИМ (Night Mode з теплим бурштиновим годинником) ---
-    volatile bool night_mode_enabled = true; // Авто-режим за замовчуванням
-    volatile bool night_mode_manual  = false; // Ручне примусове вмикання
+    // Нічний режим: уночі, у тихі години й з «Не турбувати» екран тьмяніє, коли лампи не торкаються. Лише за бажанням
+    volatile bool night_dim = false;
 
-    bool isNightModeActive() const {
-        if (!night_mode_enabled) return false;
-        if (night_mode_manual) return true;
+    bool isNightHours() const {
         if (quiet_hours_active) return true;
-        if (time_synced && time_str[0] >= '0' && time_str[0] <= '9') {
-            int hr = (time_str[0] - '0') * 10 + (time_str[1] - '0');
-            if (hr >= 23 || hr < 7) return true;
-        }
-        return false;
+        if (!time_synced || time_str[0] < '0' || time_str[0] > '9') return false;
+        const int hr = (time_str[0] - '0') * 10 + (time_str[1] - '0');
+        return hr >= 23 || hr < 7;
     }
 
     // Скільки минуло. Інше ядро могло щойно записати мить, пізнішу за наш now: це нуль, а не 49 діб
@@ -215,10 +211,6 @@ struct AppState {
     static constexpr uint32_t CALM_AFTER_MS = 180000UL;
     bool isCalm(uint32_t now) {
         return !isMusicOn(now) && !isActiveWithin(now, CALM_AFTER_MS) && (last_music_ms == 0 || ago(now, last_music_ms) > CALM_AFTER_MS);
-    }
-
-    bool isNightHours() const {
-        return isNightModeActive();
     }
 
     volatile uint8_t light_mode  = MODE_WARM_COZY;

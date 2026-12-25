@@ -250,8 +250,8 @@ void processEvents() {
                     appState.triggerScreenSlide(SCREEN_CLIMATE, -1);
                     appState.markSettingsDirty();
                 } else if (appState.screen_mode == SCREEN_CLIMATE) {
-                    appState.night_mode_enabled = !appState.night_mode_enabled;
-                    appState.showHudToast("Нічний режим", appState.night_mode_enabled ? "З 23:00 до 07:00" : "Вимкнено");
+                    appState.night_dim = !appState.night_dim;
+                    appState.showHudToast("Нічний режим", appState.night_dim ? "З 23:00 до 07:00" : "Вимкнено");
                     appState.markSettingsDirty();
                 } else {
                     appState.triggerScreenSlide(SCREEN_TIMER, 1);

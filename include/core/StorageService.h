@@ -367,6 +367,7 @@ public:
             if (p.isKey("sp_lnk"))  state.sp_linked      = p.getBool("sp_lnk", false);
             if (p.isKey("sp_view")) state.spotify_view = p.getUChar("sp_view", 0) % 2;
             if (p.isKey("cl_bg"))   state.climate_bg_style = p.getUChar("cl_bg", 0) % 2;
+            if (p.isKey("n_dim"))   state.night_dim      = p.getBool("n_dim", false);
             if (p.isKey("an_spd"))  state.anim_speed     = constrain(p.getUChar("an_spd", 50), (uint8_t)1, (uint8_t)100);
             if (p.isKey("c_r"))     state.custom_r       = p.getUChar("c_r", 255);
             if (p.isKey("c_g"))     state.custom_g       = p.getUChar("c_g", 180);
@@ -508,6 +509,7 @@ public:
                 p.putBool("sp_lnk", state.sp_linked);
                 p.putUChar("sp_view", state.spotify_view);
                 p.putUChar("cl_bg", state.climate_bg_style);
+                p.putBool("n_dim", state.night_dim);
                 p.putUChar("an_spd", state.anim_speed);
                 p.putUChar("c_r", state.custom_r);
                 p.putUChar("c_g", state.custom_g);

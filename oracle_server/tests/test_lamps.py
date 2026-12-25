@@ -166,6 +166,18 @@ def test_history_and_own_settings_are_separate(client):
     db_service.set_setting("active_saver_name", "")
 
 
+def test_night_mode_is_switched_for_one_lamp_only(client, admin):
+    first, second = join_two(client)
+    r = client.post("/api/v5/command", json={"night_dim": True}, headers={"X-Lamp": CHIP_B}, cookies=admin)
+    assert r.status_code == 200, r.text
+    assert "night_dim" not in sync(client, device(first, CHIP_A))
+    assert sync(client, device(second, CHIP_B), n_dim=False)["night_dim"] is True
+    sync(client, device(second, CHIP_B), n_dim=True)
+    with for_lamp(CHIP_B):
+        assert state_service.latest_telemetry["n_dim"] is True
+    assert state_service.latest_telemetry["n_dim"] is False
+
+
 def test_alarm_of_one_lamp_does_not_wake_the_other(client):
     join_two(client)
     now = routine_service.get_kyiv_now()

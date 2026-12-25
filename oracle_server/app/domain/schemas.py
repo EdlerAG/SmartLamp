@@ -18,6 +18,7 @@ class BoxTelemetryPayload(BaseModel):
     vol: int = 12
     muted: bool = False
     t_beep: bool = True
+    n_dim: bool = False             # нічний режим: уночі екран тьмяніє
     t_prof: Optional[int] = 0
     dnd: bool = False
     tmr: bool = False    # таймер запущено
@@ -96,6 +97,7 @@ class CommandPayload(BaseModel):
     volume: Optional[int] = Field(None, ge=0, le=21)
     muted: Optional[bool] = None
     touch_beep: Optional[bool] = None
+    night_dim: Optional[bool] = None
     touch_profile: Optional[int] = Field(None, ge=0, le=2)
     stop_media: Optional[bool] = None
     clear_saver: Optional[bool] = None

@@ -204,7 +204,7 @@ public:
                  "{\"fw\":\"%s\",\"t\":%.1f,\"h\":%.0f,\"p\":%.1f,\"p_diff\":%.1f,\"l\":%d,"
                  "\"m\":%d,\"m_name\":\"%s\","
                  "\"auto_b\":%s,\"b_idx\":%d,\"b_pct\":%d,"
-                 "\"vol\":%u,\"muted\":%s,\"t_beep\":%s,\"t_prof\":%u,\"dnd\":%s,"
+                 "\"vol\":%u,\"muted\":%s,\"t_beep\":%s,\"t_prof\":%u,\"dnd\":%s,\"n_dim\":%s,"
                  "\"tmr\":%s,\"tmr_s\":%u,\"tmr_p\":%s,\"tmr_m\":%u,"
                  "\"sleep_m\":%u,\"media_m\":%u,\"scr\":%d,\"rssi\":%d,\"time\":\"%s\","
                  "\"unread\":%s,\"inbox_cnt\":%u,\"oracle\":%s,"
@@ -223,7 +223,7 @@ public:
                  state.light_mode, getModeNameUa(state.light_mode),
                  state.auto_brt ? "true" : "false", state.manual_brt_idx, state.getLedBrightnessPercent(),
                  state.audio_volume, state.audio_muted ? "true" : "false", state.touch_beep_enabled ? "true" : "false", (unsigned int)state.touch_click_profile,
-                 state.dnd_mode ? "true" : "false",
+                 state.dnd_mode ? "true" : "false", state.night_dim ? "true" : "false",
                  state.timer_active ? "true" : "false", (unsigned)state.timerLeftSeconds(),
                  state.timer_paused ? "true" : "false", (unsigned)state.timer_min,
                  state.getSleepTimerRemainingMin(), state.getMediaRemainingMin(), state.screen_mode, (int)state.wifi_rssi, t_str,
