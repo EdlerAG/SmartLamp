@@ -41,6 +41,7 @@ private:
     String           ws_url = "";
     String           ws_headers = "";
     std::atomic<bool> ws_connected{false};
+    std::atomic<uint32_t> ws_closed_ms{0};      // коли сервер сам закрив з'єднання (0 = не закривав)
     std::atomic<bool> rx_binary_in_progress{false};
     uint32_t         last_ws_send_ms = 0;
 
@@ -75,6 +76,7 @@ private:
         } else if (event_id == WEBSOCKET_EVENT_DISCONNECTED || event_id == WEBSOCKET_EVENT_CLOSED) {
             self->ws_connected.store(false);
             self->rx_binary_in_progress.store(false);
+            if (event_id == WEBSOCKET_EVENT_CLOSED) self->ws_closed_ms.store(millis() | 1);
         } else if (event_id == WEBSOCKET_EVENT_ERROR) {
             // Залишаємо реконект нативний esp_websocket_client
         } else if (event_id == WEBSOCKET_EVENT_DATA) {
@@ -1190,7 +1192,14 @@ public:
 
         // Перепідключення WebSocket лише при зміні конфігу або першому старті
         if (state.cmd_reload_cloud_ws.exchange(false) || (!ws_client && base_server_url.length() > 8)) {
+            ws_closed_ms.store(0);
             initWebSocketClient();
+        }
+        // Після обриву клієнт під'єднується сам, а після чемного закриття (сервер перезапускається) зупиняється назовсім
+        const uint32_t closed_ms = ws_closed_ms.load();
+        if (ws_client && closed_ms != 0 && millis() - closed_ms >= 5000UL) {
+            ws_closed_ms.store(0);
+            esp_websocket_client_start(ws_client);
         }
 
         if (ws_client && esp_websocket_client_is_connected(ws_client)) {
