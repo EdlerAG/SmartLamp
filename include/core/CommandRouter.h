@@ -209,7 +209,7 @@ public:
                  "\"sleep_m\":%u,\"media_m\":%u,\"scr\":%d,\"rssi\":%d,\"time\":\"%s\","
                  "\"unread\":%s,\"inbox_cnt\":%u,\"oracle\":%s,"
                  "\"sp_act\":%d,\"sp_playing\":%s,"
-                 "\"heap\":%lu,\"psram_free\":%lu,"
+                 "\"heap\":%lu,\"heap_blk\":%lu,\"art_w\":%u,\"psram_free\":%lu,"
                  "\"rst\":\"%s\","
                  "\"claim\":\"%s\","
                  "\"alarm_off\":%s,"
@@ -230,7 +230,7 @@ public:
                  state.tg_unread ? "true" : "false", state.inbox_count,
                  state.oracle_online ? "true" : "false",
                  (int)sp_act, state.spotify.playing ? "true" : "false",
-                 (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getFreePsram(),
+                 (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getMaxAllocHeap(), state.song_art_wanted[0] ? 1u : 0u, (unsigned long)ESP.getFreePsram(),
                  state.reset_reason,
                  for_cloud ? state.claim_secret : "",      // секрет прив'язки знає лише сервер
                  alarm_off_flag ? "true" : "false",

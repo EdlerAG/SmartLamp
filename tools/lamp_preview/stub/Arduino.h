@@ -63,7 +63,7 @@ class Stream:public Print{public: size_t readBytes(uint8_t*,size_t){return 0;} i
 static inline bool psramFound(){return true;}
 static inline uint32_t getCpuFrequencyMhz(){return 240;}
 struct HWSerial{ template<class...A> void printf(const char*,A...){} template<class T> void println(T){} void println(){} template<class T> void print(T){} }; static HWSerial Serial;
-struct EspClass{ uint32_t getFreePsram(){return 6000000;} uint32_t getFreeHeap(){return 200000;} void restart(){} }; static EspClass ESP;
+struct EspClass{ uint32_t getFreePsram(){return 6000000;} uint32_t getFreeHeap(){return 200000;} uint32_t getMaxAllocHeap(){return 200000;} void restart(){} }; static EspClass ESP;
 
 #endif
 #ifndef LAMP_FIXED_CLOCK

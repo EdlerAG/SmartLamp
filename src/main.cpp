@@ -14,6 +14,7 @@
 #include "cloud/OracleCloudService.h"
 #include "cloud/StandaloneOta.h"
 #include "core/BootSafetyGuard.h"
+#include "core/TlsMemory.h"
 #include "ui/DisplayService.h"
 
 // 🛡️ Zero-Brick 2027: забороняємо Arduino-ESP32 initArduino() авто-підтверджувати OTA до перевірки BootSafetyGuard!
@@ -358,6 +359,7 @@ static void ledCore1Task(void* pvParameters) {
 
 void setup() {
     Serial.begin(115200);
+    TlsMemory::begin();                                              // до першого захищеного з'єднання
 
     // Ініціалізація Task Watchdog Timer (TWDT) на 20 секунд ДО BootSafetyGuard (щоб esp_task_wdt_reset працював коректно)
     esp_task_wdt_init(20, true);

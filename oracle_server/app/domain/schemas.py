@@ -31,6 +31,8 @@ class BoxTelemetryPayload(BaseModel):
     time: str = "--:--"
     unread: bool = False
     heap: int = 0
+    heap_blk: Optional[int] = None   # найбільший суцільний шматок внутрішньої пам'яті
+    art_w: Optional[int] = None      # 1: лампа чекає на обкладинку пісні
     psram_free: int = 0
     ack: bool = False
     sp_act: int = 0 # 1: next, 2: prev, 3: play_pause від кнопок лампи
