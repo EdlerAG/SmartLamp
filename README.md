@@ -1,89 +1,76 @@
-# 🪄 SmartLamp — MagicBox (ESP32-S3 Sovereign Edition)
-
-*Автономний медіахаб, прецизійний мікроклімат, I2S-аудіо та розумне RGBW-освітлення на базі ESP32-S3 і FastAPI.*
+<p align="center"><img src="docs/img/hero.png" alt="MagicBox: лампа з круглим екраном" width="100%"></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/PlatformIO-ESP32--S3-orange.svg?style=flat-square&logo=platformio" alt="PlatformIO" />
-  <img src="https://img.shields.io/badge/RTOS-FreeRTOS%20Dual--Core-blue.svg?style=flat-square" alt="FreeRTOS" />
-  <img src="https://img.shields.io/badge/Display-GC9A01%20240x240%20IPS-purple.svg?style=flat-square" alt="Display" />
-  <img src="https://img.shields.io/badge/Audio-MAX98357A%20I2S%20DMA-yellow.svg?style=flat-square" alt="Audio" />
-  <img src="https://img.shields.io/badge/LED-SK6812%20RGBW%2060px-E07A5F.svg?style=flat-square" alt="LED" />
-  <img src="https://img.shields.io/badge/Spotify-Vinyl%20%26%20AmbiLight-1DB954.svg?style=flat-square&logo=spotify" alt="Spotify" />
-  <img src="https://img.shields.io/badge/Backend-FastAPI%20%2F%20uvloop-red.svg?style=flat-square&logo=fastapi" alt="Backend" />
-  <img src="https://img.shields.io/badge/License-MIT-green.svg?style=flat-square" alt="License" />
+  <img src="https://img.shields.io/badge/ESP32--S3-PlatformIO-eec48f?style=flat-square&labelColor=1b1714&logo=espressif&logoColor=eec48f" alt="ESP32-S3, PlatformIO">
+  <img src="https://img.shields.io/badge/сервер-FastAPI-eec48f?style=flat-square&labelColor=1b1714&logo=fastapi&logoColor=eec48f" alt="Сервер на FastAPI">
+  <img src="https://img.shields.io/badge/музика-Spotify-eec48f?style=flat-square&labelColor=1b1714&logo=spotify&logoColor=eec48f" alt="Музика зі Spotify">
+  <img src="https://img.shields.io/badge/бот-Telegram-eec48f?style=flat-square&labelColor=1b1714&logo=telegram&logoColor=eec48f" alt="Telegram-бот">
 </p>
 
----
+<p align="center">
+  <a href="#що-вона-вміє">Можливості</a> ·
+  <a href="#перший-запуск">Перший запуск</a> ·
+  <a href="#студія">Студія</a> ·
+  <a href="#залізо">Залізо</a> ·
+  <a href="#зібрати-свою">Зібрати свою</a> ·
+  <a href="#безпека">Безпека</a>
+</p>
 
-**SmartLamp (MagicBox)** — це апаратно-програмна екосистема розумної настільної шкатулки на мікроконтролері **ESP32-S3** (16 MB Flash, 8 MB OPI PSRAM) із круглим IPS-екраном **GC9A01 (240×240)** в естетиці **Hallmark Horology**, студійним тактильним звуком через **MAX98357A I2S**, адресною стрічкою **SK6812 RGBW** (двозонна топологія: дно + задня стінка) та хмарним сервером **Oracle Cloud Gateway** на FastAPI.
+**MagicBox** це саморобна лампа-шкатулка на ESP32-S3. На круглому екрані вона показує годинник, погоду в кімнаті, музику зі Spotify, повідомлення з Telegram і найближчу справу з календаря. Керувати нею можна дотиком, з телефона або через бота.
 
----
+## Що вона вміє
 
-## ⚡ Архітектура системи
+<p align="center"><img src="docs/img/screens.png" alt="Екрани лампи: годинник, обкладинка, платівка, повідомлення, таймер" width="100%"></p>
 
-```text
-    [ ESP32-S3 Dual-Core ]                [ Oracle Cloud VPS ]               [ Client Layer ]
-    • Core 1: Input, Display (80MHz SPI), • FastAPI + uvloop + SQLite WAL    • Web Studio (SPA / PWA)
-      LED RMT (60 FPS), NVS Storage       • MemoryGuard + /dev/shm RAM Cache • Telegram Mini App
-    • Core 0: Wi-Fi, WebSocket, HTTP/OTA, • Spotify OAuth2 + Vinyl Dithering • Telegram Bot
-      Sensors (SHT31+BMP280), I2S Audio   • Google Calendar + Edge-TTS + AI
-            │                                     │                                   │
-            │◄────── ws://.../ws/box ────────────►│◄──── wss://.../ws/dashboard ─────►│
-            │   (Telemetry, Commands, Vinyl)      │   (RealtimeHub, Event-Driven)     │
-```
+<table>
+<tr>
+<td width="334"><img src="docs/img/music.gif" alt="Обкладинка пісні розкривається й лягає на платівку" width="300"></td>
+<td>
 
-### Ключові інженерні рішення
-1. **Двоядерна ізоляція FreeRTOS (`src/main.cpp`):**
-   - **Core 1:** опитування сенсорів дотику (`InputService`), 60 FPS LED RMT-рушій (`ledCore1Task`), рендеринг дисплея GC9A01 (`DisplayService`), відкладений запис NVS (`StorageService::checkDelayedSave`) і динамічний регулятор частоти CPU (`80 / 160 / 240 MHz` із термозахистом кремнію).
-   - **Core 0:** кліматичні датчики (`SensorService`), Wi-Fi / Captive Portal (`NetworkService`), двосторонній WebSocket / HTTP Long-Poll + OTA (`OracleCloudService`) та аудіоконвеєр I2S (`AudioService`).
-2. **Pre-Armed Zero-Latency I2S Audio Engine (`AudioService.h`):**
-   - Три вбудовані студійні PCM-профілі кліків (`Apple Tock`, `Wood Tap`, `Soft Pop` у `ClickAudioSamples.h`) з **168 Hz High-Pass фільтром**, перцептивною таблицею гучності (`CLICK_VOL_LUT[22]`) та soft-knee лімітером.
-   - Фонова ресинхронізація черги DMA на Core 0 після завершення звуку забезпечує миттєвий старт кліка (`< 1 мс` акустичної затримки) без блокування `loop()`.
-   - Програмна синхронізація струму: 30-мс плавний вхід (`attack`) світлової хвилі `Touch Ripple` розносить піки струму I2S та LED на шині `5V`.
-3. **Автономність, OTA та «Чорна скринька» блекаутів:**
-   - `BootSafetyGuard`: захист від crash-loop (`streak >= 3`), 75-секундне випробувальне вікно OTA з авто-відкатом (`esp_ota_mark_app_invalid_rollback_and_reboot`) та апаратний вхід у Emergency AP (утримання лівої кнопки `1.5 с` при ввімкненні).
-   - `offline_buf[144]`: запис кліматичних зрізів при відсутності хмари з пакетним вивантаженням через WebSocket `/ws/box` після відновлення зв'язку.
-   - `Command TTL`: сповіщення та звуки мають TTL `180 с`, щоб застарілі команди не спрацьовували після довгого блекауту.
+**Музика.** Обкладинка нової пісні розкривається на весь екран, а потім лягає на платівку, що крутиться. Кольори екрана й світла беруться з самої обкладинки. Кришка ставить паузу, права кнопка вмикає наступну пісню.
 
----
+**Свої гіфки.** Завантаж гіфку або фото зі студії чи просто надішли боту, і вони оживуть на екрані.
 
-## 🔢 Єдине джерело версії (Single Source of Truth)
+**Повідомлення.** Текст і голосові з Telegram приходять просто на лампу.
 
-Версії прошивки та сервера не дублюються по файлах вручну:
+**Щоденне.** Температура, вологість і тиск у кімнаті, погода надворі, будильник, тихі години, таймер до трьох годин.
 
-| Компонент | Де задається версія | Куди підтягується автоматично |
-|---|---|---|
-| **Прошивка ESP32-S3** | `SMARTLAMP_FW_VERSION` у [`include/Config.h`](include/Config.h) (або build-прапор `-DSMARTLAMP_FW_VERSION=\"...\"` у [`platformio.ini`](platformio.ini)) | JSON-телеметрія `"fw"` (`CommandRouter.h`) $\rightarrow$ екран запуску `drawBootSplash` $\rightarrow$ екран діагностики `drawNetworkDiag` $\rightarrow$ сервер, Telegram-бот і бейдж `fwBadge` у Web Studio |
-| **Сервер + Web Studio** | `Settings.VERSION` у [`oracle_server/app/core/config.py`](oracle_server/app/core/config.py) | `portal.html` (`{{APP_VERSION}}`), `/api/v5/state` (`server_version`), `/api/v5/metrics`, `/api/v5/admin/health-report` та бейдж `verBadge` у Web Studio |
+</td>
+</tr>
+</table>
 
----
+## Перший запуск
 
-## 🖥️ Екрани дисплея GC9A01 (240×240 IPS)
+<p align="center"><img src="docs/img/first-run.png" alt="Кроки першого запуску" width="100%"></p>
 
-* **Системні стани (`SystemUiState`):**
-  * `SYS_ONBOARDING_WIZARD` — 6-кроковий майстер першого налаштування (вибір звуку, QR Telegram-бота з `claim_secret`, Wi-Fi AP `192.168.4.1`, статус підключення).
-  * `SYS_NETWORK_DIAG` — сервісне вікно (QR вебінтерфейсу, SSID, IP, RSSI, PSRAM, версія прошивки `FW_VERSION`).
-  * `SYS_BIRTHDAY_CELEBRATE` — святковий екран привітання.
-* **Основні екрани (`ScreenMode`):**
-  * `0 · SCREEN_CLIMATE` — хорологічний циферблат, температура/вологість/тиск, погода за вікном, статус сну/DND.
-  * `1 · SCREEN_LIVING_GIF` — жива `.mbx` анімація з PSRAM/LittleFS (до 18/10 кадрів з CRC32) або годинник поверх заставки.
-  * `2 · SCREEN_SMART_HUB` — вхідні картки Telegram (`INBOX_CAPACITY = 5`), вінілова вертушка Spotify (136×136 RGB565) та найближча подія Google Календаря.
-  * `3 · SCREEN_POMODORO` — фокус-таймер Pomodoro (налаштування `5..90 хв`, робочий/перервний цикл).
+1. **Звук.** Лампа одразу питає, чи вмикати звуки.
+2. **Wi-Fi.** Наведи камеру на QR-код: телефон під'єднається до лампи й сам відкриє сторінку вибору мережі. Якщо пароль не підійшов, це одразу видно і на телефоні, і на лампі. Зберігається лише той пароль, що спрацював.
+3. **Telegram.** Другий QR-код відкриває бота.
+4. **За бажанням:** Spotify, Google Календар, тиша вночі. Повернутися до цього списку можна командою `/setup`.
 
----
+**Інший Wi-Fi:** утримуй обидві бічні кнопки 10 секунд. Старої мережі лампа не забуде, доки не під'єднається до нової.
 
-## 🔘 Сенсорне керування (TTP223)
+**Друга лампа:** прошивка та сама. Щойно лампа під'єднається до Wi-Fi, вона з'явиться в студії, а в боті її можна вибрати командою `/lamp`. Спершу онови до v8.2 ту лампу, що вже працює: старіші прошивки не називають себе, і сервер може переплутати її з новою.
 
-| Сенсор | Короткий клік (`>= 40 мс`) | Довге утримання (`>= 850 мс`) |
-|---|---|---|
-| **Лівий (`GPIO 4`)** | Наступний основний екран (`0 → 1 → 2 → 0`); у Pomodoro під час бігу: `-1 хв` | На `Climate`: Нічний режим (`Auto 23-07`); на `Smart Hub`: `Warm Cozy ⇄ Spotify Ambi`; на `Pomodoro`: вихід у `Climate`; на інших: перехід у `Pomodoro` |
-| **Кришка (`GPIO 6`)** | Наступний режим світла (`0..11`); на `Smart Hub`: прочитати Telegram або `Play/Pause` Spotify; у `Pomodoro`: `Старт/Пауза` | На `Pomodoro`: Стоп/Скидання; при увімкненому світлі: Вимкнути/Увімкнути світло; при вимкненому: `DND` («Не турбувати») |
-| **Правий (`GPIO 7`)** | Наступна яскравість (`15 / 35 / 65 / 100%`); на `Living GIF`: годинник поверх заставки; на `Smart Hub`: наступний трек Spotify або лист; у `Pomodoro`: `+5/+1 хв` | На `Climate`: перемикання профілю звуку кліка (**`Apple Tock` → `Wood Tap` → `Soft Pop`**); на `Smart Hub`: попередній трек Spotify; у `Pomodoro`: Стоп |
-| **Лівий + Правий (`10 с`)** | — | Аварійний запуск Wi-Fi AP порталу (`SYS_NETWORK_DIAG` + `MagicBox-AP`) |
+## Студія
 
----
+<p align="center"><img src="docs/img/studio.png" alt="Студія на комп'ютері й телефоні" width="100%"></p>
 
-## 💡 Світловий рушій (12 режимів SK6812 RGBW)
+Студія відкривається кнопкою в боті або в браузері й працює на телефоні та комп'ютері. Там світло, музика, гіфки, календар, будильник, назви ламп і перевірка захисту.
+
+## Кнопки
+
+| Екран | Ліва | Кришка | Права |
+|---|---|---|---|
+| **Годинник** | наступний екран<br>*довго:* нічний режим | наступне світло<br>*довго:* вимкнути світло | яскравість<br>*довго:* звук дотику |
+| **Гіфка** | наступний екран<br>*довго:* таймер | наступне світло<br>*довго:* вимкнути світло | годинник поверх гіфки |
+| **Музика й повідомлення** | наступний екран<br>*довго:* світло в кольорах музики | пауза або «прочитано»<br>*довго:* вимкнути світло | наступна пісня<br>*довго:* попередня |
+| **Таймер** | −5 хв, на ходу −1 хв<br>*довго:* вихід | старт і пауза<br>*довго:* зупинити | +5 хв, на ходу +1 хв<br>*довго:* зупинити |
+
+Обидві бічні 10 секунд: точка доступу лампи, щоб змінити Wi-Fi. Якщо світло вже вимкнене, довгий дотик до кришки вмикає «Не турбувати».
+
+<details>
+<summary><b>Режими світла</b></summary>
 
 | ID | Константа (`Types.h`) | Назва |
 |---|---|---|
@@ -98,11 +85,24 @@
 | `8` | `MODE_CYBER_RUNNER` | Кібер-комета |
 | `9` | `MODE_RAINBOW_FLOW` | Веселка |
 | `10` | `MODE_LIGHT_OFF` | Вимкнено |
-| `11` | `MODE_SPOTIFY_AMBI` | Spotify AmbiLight |
+| `11` | `MODE_SPOTIFY_AMBI` | Кольори музики |
+| `12` | `MODE_CUSTOM` | Свій колір |
 
----
+</details>
 
-## 🛠️ Апаратне підключення (Pinout ESP32-S3)
+## Залізо
+
+| Що | Модель |
+|---|---|
+| Мікроконтролер | ESP32-S3-DevKitC-1, 16 MB Flash, 8 MB PSRAM |
+| Екран | GC9A01, круглий, 240×240 |
+| Звук | MAX98357A (I2S) і динамік |
+| Світло | SK6812 RGBW, 60 світлодіодів: 36 знизу, 24 ззаду |
+| Датчики | SHT31 (температура, вологість), BMP280 (тиск) |
+| Кнопки | три сенсорні TTP223: ліва, кришка, права |
+
+<details>
+<summary><b>Схема підключення</b></summary>
 
 ```text
   ┌──────────────────────────────────────────────────────────────┐
@@ -132,9 +132,35 @@
   └──────────────────────┴─────────────┴─────────────────────────┘
 ```
 
----
+</details>
 
-## 📂 Структура репозиторію
+## Як це влаштовано
+
+```mermaid
+flowchart LR
+  subgraph lamp["Лампа, ESP32-S3"]
+    ui["Ядро 1<br>екран, світло, кнопки"]
+    net["Ядро 0<br>Wi-Fi, звук, датчики"]
+    ui <--> net
+  end
+  subgraph server["Сервер, FastAPI"]
+    api["Стан ламп, черга команд"]
+    db[("SQLite")]
+    api <--> db
+  end
+  net <-->|WebSocket| api
+  api <--> studio["Студія"]
+  api <--> bot["Telegram-бот"]
+  api <--> spotify["Spotify"]
+  api <--> cal["Google Календар"]
+```
+
+* **Без зв'язку лампа не зупиняється:** годинник, світло й датчики працюють, а покази вивантажуються на сервер, коли зв'язок повернеться.
+* **Невдале оновлення не страшне:** нова прошивка проходить випробування. Якщо вона падає або не бачить сервера, лампа сама повертається на попередню.
+* **Версії живуть в одному місці:** `SMARTLAMP_FW_VERSION` у [`include/Config.h`](include/Config.h) і `Settings.VERSION` у [`oracle_server/app/core/config.py`](oracle_server/app/core/config.py).
+
+<details>
+<summary><b>Структура репозиторію</b></summary>
 
 ```text
 SmartLamp/
@@ -143,13 +169,15 @@ SmartLamp/
 │   ├── Secrets.example.h           # Шаблон локальних секретів (скопіювати у Secrets.h)
 │   ├── cloud/
 │   │   ├── OracleCloudService.h    # WebSocket /ws/box, HTTP fallback, OTA, MBX/Vinyl
-│   │   ├── CloudOtaService.h       # OTA з перевіркою SHA-256
-│   │   ├── StandaloneOta.h         # Низькорівневий HTTP/Rollback OTA-флешер
+│   │   ├── CloudOtaService.h       # Оновлення по Wi-Fi: SHA-256 і підпис
+│   │   ├── SignedImage.h           # Приймає прошивку й перевіряє її підпис
+│   │   ├── StandaloneOta.h         # Відкат на попередню прошивку
 │   │   └── TgJsonUtils.h           # UTF-8 декодер та URL-енкодер без heap-фрагментації
 │   ├── core/
 │   │   ├── AppState.h              # Потокобезпечний стан системи (portMUX_TYPE)
 │   │   ├── BootSafetyGuard.h       # Anti-brick захист і авто-відкат прошивки
 │   │   ├── CommandRouter.h         # Маршрутизатор команд і JSON-телеметрія
+│   │   ├── DeviceId.h              # Чим одна лампа відрізняється від іншої
 │   │   ├── StorageService.h        # NVS Preferences + LittleFS (/default_saver.mbx)
 │   │   └── Types.h                 # Екрани, режими світла, події, MbxHeader
 │   ├── hardware/
@@ -159,20 +187,22 @@ SmartLamp/
 │   │   ├── InputService.h          # Антибрязкіт TTP223 + Wi-Fi Reset combo
 │   │   └── SensorService.h         # Драйвери SHT31 + BMP280 + відновлення шини I2C
 │   ├── led/
-│   │   ├── LedEffects.h            # 12 процедурних RGBW-шейдерів + Touch Ripple
+│   │   ├── LedEffects.h            # Процедурні RGBW-ефекти + Touch Ripple
 │   │   └── LedService.h            # RMT контролер із slew-rate захистом і лімітом струму
 │   ├── network/
 │   │   ├── NetworkService.h        # Wi-Fi менеджер, NTP, Blackout Eco-режим
-│   │   ├── PortalServer.h          # Локальний Captive Portal на 192.168.4.1
-│   │   ├── WebPortalHtml.h         # Вбудована вебсторінка налаштування Wi-Fi
+│   │   ├── PortalAuth.h            # Код з екрана для сторінки лампи в домашній мережі
+│   │   ├── PortalServer.h          # Сторінка лампи: Wi-Fi, світло, прошивка
+│   │   ├── WebPortalHtml.h         # Сама сторінка, працює без інтернету
 │   │   └── WifiScanner.h           # Асинхронне сканування Wi-Fi мереж
 │   └── ui/
+│       ├── CoverArt.h              # Обкладинка пісні на весь екран (два буфери в PSRAM)
 │       ├── DisplayDriver.h         # LovyanGFX SPI 80 MHz DMA для GC9A01
-│       ├── DisplayService.h        # Стейт-машина дисплея та Slide-анімації
-│       ├── HallmarkTheme.h         # RGB565 дизайн-токени палітри
-│       ├── ReactionRenderer.h      # Рендеринг анімованих реакцій
-│       ├── ScreenRenderer.h        # Усі циферблати, годинник, Smart Hub, Pomodoro
-│       └── UkrainianFont*.h        # Вбудовані українські растрові шрифти
+│       ├── DisplayService.h        # Стани екрана, переходи, вимір часу кадру
+│       ├── Gfx.h                   # Згладжені лінії, кільця, обертання платівки
+│       ├── HallmarkTheme.h         # Кольори
+│       ├── LampFonts.h             # Шрифт Onest (дані: LampFontData.h)
+│       └── ScreenRenderer.h        # Усі екрани
 ├── oracle_server/
 │   ├── main.py                     # FastAPI + uvloop + супервізор бота
 │   ├── deploy_native.sh            # Скрипт налаштування systemd сервісу
@@ -182,38 +212,70 @@ SmartLamp/
 │       ├── domain/                 # schemas.py (Pydantic-контракти)
 │       ├── services/               # bot, spotify, media, ota, routine, calendar, db, ai
 │       └── web/                    # portal_html.py + static/ (portal.html, portal.js, css)
+├── docs/img/                       # Картинки для README
+├── tools/
+│   ├── ota_signing.py              # Ключ і підпис прошивки
+│   ├── lamp_preview/               # Екрани лампи на комп'ютері, без плати
+│   ├── firmware_tests/             # Перевірка підпису прошивки на комп'ютері
+│   └── gen_lamp_fonts.py           # Генератор шрифтів
 ├── src/
 │   └── main.cpp                    # Точка входу, FreeRTOS таски, CPU Governor
 └── platformio.ini                  # Конфігурація PlatformIO ESP32-S3
 ```
 
----
+Докладніше, що де шукати: [CONTEXT_MAP.md](CONTEXT_MAP.md).
 
-## 🚀 Швидкий старт
+</details>
 
-### 1. Збірка та прошивка ESP32-S3
+## Зібрати свою
+
+### 1. Сервер (Linux)
+
 ```bash
 git clone https://github.com/EdlerAG/SmartLamp.git
-cd SmartLamp
+cd SmartLamp/oracle_server
+cp .env.example .env        # впиши свої ключі та паролі
+bash deploy_native.sh       # встановить залежності й запустить службу
+```
 
-cp include/Secrets.example.h include/Secrets.h
-# Заповніть ORACLE_SERVER_URL та ORACLE_API_KEY у include/Secrets.h
+З прикладними паролями сервер у режимі `production` не запуститься. Для входу в Spotify і Google потрібна адреса з HTTPS.
 
-pio run
+### 2. Ключ для підпису прошивки
+
+У репозиторії лежить відкритий ключ цієї лампи. Для своєї створи власний:
+
+```bash
+python tools/ota_signing.py init
+```
+
+### 3. Прошивка
+
+```bash
+cp include/Secrets.example.h include/Secrets.h   # адреса сервера й ключ лампи
 pio run -t upload
 ```
 
-> Щоб змінити версію прошивки перед релізом, достатньо оновити `SMARTLAMP_FW_VERSION` у [`include/Config.h`](include/Config.h) (або передати `-DSMARTLAMP_FW_VERSION=\"vX.Y\"` у [`platformio.ini`](platformio.ini)).
+Перший раз потрібен кабель. Далі `pio run`, а готовий файл `.pio/build/esp32-s3-devkitc-1/firmware.bin` можна надіслати на лампу зі студії.
 
-### 2. Запуск бекенда (Linux VPS)
+## Безпека
+
+* **По Wi-Fi приймаються лише підписані прошивки** (ECDSA P-256). Приватний ключ лежить поза проєктом, у `~/.smartlamp/ota_signing_key.pem`. Збережи його копію: без нього оновити лампу можна тільки кабелем або через її власну точку доступу.
+* **У кожної лампи свій ключ.** Загальний `MAGICBOX_KEY` потрібен лише для знайомства.
+* **Сторінка лампи в домашній мережі** просить код з екрана, а точка доступу має випадковий пароль.
+* **Токени Spotify і Google** зберігаються на сервері зашифрованими.
+* **Студія → «Ще» → «Захист»** показує слабкі місця: простий пароль, з'єднання без HTTPS, стару прошивку.
+
+Порядок оновлення: спершу сервер, потім лампа.
+
+## Перевірка без лампи
+
 ```bash
-cd oracle_server
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-
-cp .env.example .env
-uvicorn main:app --host 0.0.0.0 --port 8000 --loop uvloop --http httptools
+pip install ziglang pillow pytest cryptography
+python tools/lamp_preview/preview.py          # усі екрани в .pio/lamp_preview/sheet.png
+python tools/lamp_preview/preview.py bench    # скільки часу малюється кадр
+python tools/lamp_preview/readme_images.py    # картинки для цієї сторінки
+python -m pytest tools/firmware_tests         # підпис прошивки
+cd oracle_server && python -m pytest tests    # сервер
 ```
 
-Для системного автозапуску через `systemd` використовуйте [`oracle_server/deploy_native.sh`](oracle_server/deploy_native.sh).
+Екрани на картинках намальовано тим самим кодом, що працює на лампі. Обкладинки пісень на них вигадані. Шрифт [Onest](tools/fonts/Onest-OFL.txt), ліцензія OFL.
