@@ -13,7 +13,7 @@ from app.core.config import settings
 from app.core.events import realtime_hub
 from app.core.lamp import current_lamp, use_lamp
 from app.core.logger import logger
-from app.core.security import has_valid_session, is_https_request, verify_access, verify_box_download
+from app.core.security import has_valid_session, is_https_request, lamp_link, verify_access, verify_box_download
 from app.core.tasks import spawn
 from app.domain.schemas import BoxTelemetryPayload
 from app.services.blackout_service import blackout_service
@@ -144,7 +144,7 @@ async def build_box_sync_response(
             resp["set_mode"] = 0  # Теплий затишок 100%
             resp["set_brt"] = "3"
             resp["msg"] = "Доброго ранку!"
-            resp["play_url"] = await asyncio.to_thread(chime_url, "alarm")
+            resp["play_url"] = lamp_link(await asyncio.to_thread(chime_url, "alarm"))
             alarm_key = alarm_st["key"]
 
     # 6. Перевірка тихих годин

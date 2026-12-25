@@ -1,10 +1,14 @@
 import os
 import sys
 import unittest
+from dataclasses import replace
+from unittest.mock import patch
 
 # Ensure oracle_server directory is in Python path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from app.core.config import settings
+from app.core.security import lamp_link, sign_box_url
 from app.domain.schemas import CommandPayload, BoxTelemetryPayload
 from app.services.state_service import state_service
 from app.services.routine_service import routine_service
@@ -105,6 +109,20 @@ class TestRoutineAndSync(unittest.TestCase):
         self.assertEqual(parsed.rst, "POWERON")
         self.assertEqual(parsed.tmr_m, 25)
         self.assertEqual(parsed.sp_act, 1)
+
+    def test_lamp_downloads_from_the_address_it_already_uses(self):
+        """Публічна адреса для людей лампі може бути недоступна, тож свої посилання йдуть до неї без адреси."""
+        signed = sign_box_url("https://tunnel.example/api/v1/ota/firmware.bin?sha=abc", ttl_sec=60)
+        state_service.enqueue_raw({"ota_url": signed, "ota_sha256": "a" * 64})
+        sent = state_service.pop_next_sync_response()["ota_url"]
+        self.assertTrue(sent.startswith("/api/v1/ota/firmware.bin?sha=abc&exp="))
+        self.assertTrue(signed.endswith(sent))
+
+        # Радіо та інші чужі адреси лишаються цілими, як і окрема адреса для файлів, якщо її задано
+        radio = "https://radio.example/api/live.mp3"
+        self.assertEqual(lamp_link(radio), radio)
+        with patch("app.core.security.settings", replace(settings, OTA_BASE_URL="https://files.example")):
+            self.assertEqual(lamp_link(signed), signed)
 
 
 if __name__ == "__main__":

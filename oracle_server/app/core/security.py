@@ -106,6 +106,19 @@ def sign_box_url(url: str, ttl_sec: int = 86400) -> str:
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, new_query, parsed.fragment))
 
 
+def lamp_link(url: str) -> str:
+    """
+    Скорочує підписане посилання на власний сервер до шляху: лампа сама додає адресу, якою ходить до сервера.
+    Публічна адреса для людей (тунель) може бути іншою і для лампи недосяжною. Чужі посилання та OTA_BASE_URL не чіпає.
+    """
+    parsed = urllib.parse.urlsplit(url or "")
+    if settings.OTA_BASE_URL or not parsed.netloc or not parsed.path.startswith("/api/"):
+        return url
+    if "sig" not in urllib.parse.parse_qs(parsed.query):
+        return url
+    return urllib.parse.urlunsplit(("", "", parsed.path, parsed.query, ""))
+
+
 def verify_signed_box_request(request: Request) -> bool:
     """Перевіряє HMAC-підпис URL-параметрів exp та sig відносно шляху запиту."""
     exp_raw = request.query_params.get("exp", "")

@@ -6,6 +6,7 @@ from app.core.config import settings
 from app.core.events import realtime_hub
 from app.core.lamp import current_lamp
 from app.core.logger import logger
+from app.core.security import lamp_link
 from app.domain.schemas import BoxTelemetryPayload, CommandPayload
 from app.services.database_service import db_service
 
@@ -395,6 +396,9 @@ class StateService:
 
             qid = front.get("_qid")
             cmd = {k: v for k, v in front.items() if k not in ("created_at", "ttl_sec", "_qid")}
+            for key in ("ota_url", "media_url", "img_url", "play_url"):
+                if cmd.get(key):
+                    cmd[key] = lamp_link(cmd[key])
             cmd["bot_managed"] = bot_active
             cmd["has_cmd"] = True
             cmd["has_more"] = len(self.command_queue) > 1
