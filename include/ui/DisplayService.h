@@ -40,6 +40,8 @@ private:
     bool     rested             = false;          // після нього були кадри, яких не передавали
     uint8_t  was_busy           = 0;              // біти: підказка, зміна яскравості, крапки перемикання
     bool     was_deck           = false;
+    uint8_t* glow_map           = nullptr;        // де у вікні годинника видно світіння, а де текст
+    bool     glow_ready         = false;          // на екрані саме воно, тож текст можна взяти готовим
     bool     backdrop           = false;          // у slide_to лежить притлумлене вікно, поверх якого стоїть підказка
     char     cached_qr_str[160] = "";
     float    vinyl_angle        = 0.0f;
@@ -193,6 +195,7 @@ public:
         pages[1]   = newPage();
         slide_from = newPage();
         slide_to   = newPage();
+        glow_map   = (uint8_t*)ps_malloc(Gfx::W * Gfx::W);
         if (pages[1]) pusher.begin();
 
         vinylSprite.setPsram(true);
@@ -217,8 +220,10 @@ public:
 
     // Віддає намальований кадр на екран і дає для наступного інший буфер.
     // deck: це екран музики, він сам пам'ятає, що в якому буфері лежить; due_ms: коли показати, 0: одразу
-    void pushCanvas(bool deck = false, uint32_t due_ms = 0) {
-        if (!canvas.getBuffer()) return;
+    // Повертає, чи на екрані тепер саме цей кадр
+    bool pushCanvas(bool deck = false, uint32_t due_ms = 0) {
+        glow_ready = false;
+        if (!canvas.getBuffer()) return false;
         if (!deck) ScreenRenderer::Footer::forget(canvas.getBuffer());
         page_deck[page] = deck;
 
@@ -230,18 +235,21 @@ public:
         f.due_ms = due_ms;
         // Коли на екрані мало що рухається, такий самий кадр удруге не передаємо
         const bool same = pace.every() >= 66 && pusher.async() && f.light == sent_light && f.angle == sent_angle && samePicture();
-        if (same && still.canSkip(now)) { rested = true; return; }
+        if (same && still.canSkip(now)) { rested = true; return true; }
         f.rested = rested;
-        if (!pusher.push(f)) return;
+        if (!pusher.push(f)) return false;
         still.sent(same, now);
         rested = false;
         sent_light = f.light;
         sent_angle = f.angle;
-        if (!pusher.async()) return;
+        if (!pusher.async()) return true;
         page ^= 1;
         canvas.setBuffer(pages[page], 240, 240, 16);                // цей буфер уже показано: push() дочекався
         state.shared_canvas_buf = (uint8_t*)pages[page];
+        return true;
     }
+
+    uint16_t* lastPage() const { return pages[pusher.async() ? page ^ 1 : page]; }
 
     // Чи намальовано те саме, що вже на екрані. Кути поза круглим склом не рахуються: екран музики їх не чистить
     bool samePicture() const {
@@ -256,9 +264,8 @@ public:
 
     // Готує перехід: що на екрані зараз і який екран приїде. Далі кожен кадр лише складає їх поруч
     void beginSlide(uint32_t now) {
-        const uint8_t last = pusher.async() ? page ^ 1 : page;
-        memcpy(slide_from, pages[last], Config::FRAME_BYTES_RGB565);
-        if (page_deck[last]) Gfx::clearCorners(slide_from);
+        memcpy(slide_from, lastPage(), Config::FRAME_BYTES_RGB565);
+        if (page_deck[pusher.async() ? page ^ 1 : page]) Gfx::clearCorners(slide_from);
         renderCurrentScreen(now);
         ScreenRenderer::drawPageIndicator(canvas, state);
         ScreenRenderer::Footer::forget(canvas.getBuffer());
@@ -313,7 +320,7 @@ public:
         // Кожен екран сам замальовує весь кадр
         switch (state.screen_mode) {
             case SCREEN_CLIMATE:
-                ScreenRenderer::drawClimate(canvas, state);
+                ScreenRenderer::drawClimate(canvas, state, now);
                 break;
 
             case SCREEN_TIMER:
@@ -340,7 +347,7 @@ public:
                 break;
 
             default:
-                ScreenRenderer::drawClimate(canvas, state);
+                ScreenRenderer::drawClimate(canvas, state, now);
                 break;
         }
     }
@@ -371,9 +378,18 @@ public:
         state.frame_ms = spinning ? pace.lastMs() : 0;
 
         const uint32_t started = micros();
-        renderWithHud(now);
+        // «Жива аура» дихає під нерухомим текстом: повністю малюємо раз на секунду, а між цим міняємо лише світіння
+        const bool breathes = glow_map && state.screen_mode == SCREEN_CLIMATE && state.climate_bg_style == 1 && !state.isHudActive(now);
+        const ScreenRenderer::ClimateGlow glow = ScreenRenderer::climateGlow(state, now);
+        if (breathes && glow_ready && !pace.wasForced()) {
+            Gfx::auraUnder((uint16_t*)canvas.getBuffer(), lastPage(), glow_map, glow.center, glow.edge);
+        } else {
+            renderWithHud(now);
+            if (breathes) Gfx::auraVisible((const uint16_t*)canvas.getBuffer(), glow.center, glow.edge, glow_map);
+        }
         smooth(state.frame_render_us10, micros() - started);
-        pushCanvas(deck, spinning ? pace.lastMs() + min<uint32_t>(pace.every(), 24) : 0);
+        const bool shown = pushCanvas(deck, spinning ? pace.lastMs() + min<uint32_t>(pace.every(), 24) : 0);
+        glow_ready = breathes && shown;
         countFrames(now);
     }
 

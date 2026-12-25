@@ -642,21 +642,22 @@ namespace ScreenRenderer {
         }
     }
 
-    inline void drawClimate(LGFX_Sprite& canvas, AppState& state) {
-        const uint32_t now = millis();
-        uint16_t accent = T::ACCENT_AMBER;
+    // «Жива аура»: світіння дихає в тон музики або поточного медіа
+    struct ClimateGlow { Gfx::Rgb center, edge; uint16_t accent; };
+    inline ClimateGlow climateGlow(const AppState& state, uint32_t now) {
+        if (state.climate_bg_style != 1) return {{38, 32, 27}, {5, 4, 4}, T::ACCENT_AMBER};
+        float r = state.ambi_r, g = state.ambi_g, b = state.ambi_b;
+        if (r + g + b < 12.0f) { r = 54; g = 48; b = 44; }
+        const float f = 0.40f + 0.07f * sinf((float)now * 0.0015f);
+        return {{(uint8_t)(r * f), (uint8_t)(g * f), (uint8_t)(b * f)},
+                {(uint8_t)(r * 0.07f), (uint8_t)(g * 0.07f), (uint8_t)(b * 0.07f)},
+                Gfx::pack((uint8_t)min(255.0f, r * 0.7f + 90.0f), (uint8_t)min(255.0f, g * 0.7f + 90.0f), (uint8_t)min(255.0f, b * 0.7f + 90.0f))};
+    }
 
-        if (state.climate_bg_style == 1) {
-            // «Жива аура»: світіння дихає в тон музики або поточного медіа
-            float r = state.ambi_r, g = state.ambi_g, b = state.ambi_b;
-            if (r + g + b < 12.0f) { r = 54; g = 48; b = 44; }
-            const float f = 0.40f + 0.07f * sinf((float)now * 0.0015f);
-            Gfx::aura(canvas, {(uint8_t)(r * f), (uint8_t)(g * f), (uint8_t)(b * f)},
-                              {(uint8_t)(r * 0.07f), (uint8_t)(g * 0.07f), (uint8_t)(b * 0.07f)});
-            accent = Gfx::pack((uint8_t)min(255.0f, r * 0.7f + 90.0f), (uint8_t)min(255.0f, g * 0.7f + 90.0f), (uint8_t)min(255.0f, b * 0.7f + 90.0f));
-        } else {
-            Gfx::aura(canvas, {38, 32, 27}, {5, 4, 4});
-        }
+    inline void drawClimate(LGFX_Sprite& canvas, AppState& state, uint32_t now) {
+        const ClimateGlow glow = climateGlow(state, now);
+        const uint16_t accent = glow.accent;
+        Gfx::aura(canvas, glow.center, glow.edge);
         drawBezel(canvas, currentSecond(state), accent);
 
         // Дата

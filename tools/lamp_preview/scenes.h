@@ -32,9 +32,9 @@ static void change(AppState&s){ song(s,"sunset"); track(s,"Обійми","Оке
  for(int i=1;i<=24;i++){run(s,33);if(waits&&stage.discFree()){ScreenRenderer::putDisc(vinyl,art.disc());waits=false;} if(i%3==1){snprintf(n,sizeof(n),"change_%02d",i);save(n);}}
  run(s,3500); for(int i=0;i<5;i++){run(s,198);snprintf(n,sizeof(n),"change_%02dback",50+i);save(n);} }
 static void scenes(AppState&s){ using namespace ScreenRenderer; base(s); qr.createSprite(110,110);
- clr();drawClimate(canvas,s);drawPageIndicator(canvas,s);save("climate");
- s.temperature=-0.5f;s.light_mode=1;s.outdoor_temp=999;clr();drawClimate(canvas,s);drawPageIndicator(canvas,s);save("climate_neg");
- s.sensors_valid=false;s.sht_connected=false;s.outdoor_temp=-0.3f;s.climate_bg_style=1;s.ambi_r=200;s.ambi_g=90;s.ambi_b=120;clr();drawClimate(canvas,s);save("climate_aura"); base(s);s.climate_bg_style=0;
+ clr();drawClimate(canvas,s,g_ms);drawPageIndicator(canvas,s);save("climate");
+ s.temperature=-0.5f;s.light_mode=1;s.outdoor_temp=999;clr();drawClimate(canvas,s,g_ms);drawPageIndicator(canvas,s);save("climate_neg");
+ s.sensors_valid=false;s.sht_connected=false;s.outdoor_temp=-0.3f;s.climate_bg_style=1;s.ambi_r=200;s.ambi_g=90;s.ambi_b=120;clr();drawClimate(canvas,s,g_ms);save("climate_aura"); base(s);s.climate_bg_style=0;
  clr();drawTimer(canvas,s,g_ms);save("timer_setup");s.timerStart(25);g_ms+=457000;clr();drawTimer(canvas,s,g_ms);save("timer_run");s.timerStartPause();clr();drawTimer(canvas,s,g_ms);save("timer_pause");s.timerStart(150);clr();drawTimer(canvas,s,g_ms);save("timer_long");
  s.timerStart(25);g_ms+=1500000;s.updateTimer(g_ms);clr();drawTimer(canvas,s,g_ms);save("timer_done");s.timerStop();
  s.screen_mode=2; vinyl.setPivot(68,68);covers(s);change(s);song(s,"sunset");track(s,"Обійми","Океан Ельзи",196,84,60,60,70,120,230,180,90,true);hub(s,"spotify_play");
@@ -42,11 +42,11 @@ static void scenes(AppState&s){ using namespace ScreenRenderer; base(s); qr.crea
  {strcpy(s.spotify.title,"");strcpy(s.spotify.artist,"");s.spotify.track_id[0]=0;s.spotify.playing=false;s.spotify.duration_ms=0;s.spotify.progress_ms=0;s.spotify.last_server_progress_ms=0;s.spotify.ambi_r=s.spotify.ambi_g=s.spotify.ambi_b=0;s.spotify.ambi2_r=s.spotify.ambi2_g=s.spotify.ambi2_b=0;s.spotify.ambi3_r=s.spotify.ambi3_g=s.spotify.ambi3_b=0;putDisc(vinyl,nullptr);stage=CoverStage();hub(s,"spotify_empty");}
  s.tg_unread=true;s.setTelegramData("Максим","Привіт! Як минув день? Я вже їду додому, купити щось смачне до чаю?");clr();{float a=0;drawSmartHub(canvas,vinyl,s,a,g_ms,stage);}save("telegram");
  s.setTelegramData("Максим","Доброго ранку ❤️❤️ «Кава» вже на столі — не забудь парасольку, після обіду обіцяють дощ. Увечері заїду по тебе о сьомій, а потім підемо гуляти на набережну 😊");clr();{float a=0;drawSmartHub(canvas,vinyl,s,a,g_ms-g_ms%12000,stage);}save("telegram_long");s.tg_unread=false;
- s.cal_active=false;s.setCalendarEvent("Зустріч з Оленою в кав'ярні","18:30",true);clr();s.screen_mode=0;drawClimate(canvas,s);save("climate_event");s.clearCalendarEvent();
- s.setQuietHours(true);s.light_mode=12;s.outdoor_temp=999;clr();drawClimate(canvas,s);save("climate_dnd");s.setQuietHours(false);s.outdoor_temp=7;strcpy(s.outdoor_desc,"Сонячно");s.light_mode=0;clr();drawClimate(canvas,s);save("climate_sun");base(s);
+ s.cal_active=false;s.setCalendarEvent("Зустріч з Оленою в кав'ярні","18:30",true);clr();s.screen_mode=0;drawClimate(canvas,s,g_ms);save("climate_event");s.clearCalendarEvent();
+ s.setQuietHours(true);s.light_mode=12;s.outdoor_temp=999;clr();drawClimate(canvas,s,g_ms);save("climate_dnd");s.setQuietHours(false);s.outdoor_temp=7;strcpy(s.outdoor_desc,"Сонячно");s.light_mode=0;clr();drawClimate(canvas,s,g_ms);save("climate_sun");base(s);
  s.screen_mode=1;clr();drawLivingGif(canvas,s,g_ms,false);drawPageIndicator(canvas,s);save("saver");
- s.screen_mode=0;clr();drawClimate(canvas,s);s.showHudToast("Поворот екрана","180°");hud(s);save("hud1");
- s.hud_until_ms=0;clr();drawClimate(canvas,s);CommandRouter::setLightMode(s,2);hud(s);save("hud2");s.hud_until_ms=0;
+ s.screen_mode=0;clr();drawClimate(canvas,s,g_ms);s.showHudToast("Поворот екрана","180°");hud(s);save("hud1");
+ s.hud_until_ms=0;clr();drawClimate(canvas,s,g_ms);CommandRouter::setLightMode(s,2);hud(s);save("hud2");s.hud_until_ms=0;
  strcpy(s.claim_secret,"aB3dE5gH7jK9");
  const OnboardingStep st[]={OnboardingStep::WIZ_STEP_WELCOME_SOUND,OnboardingStep::WIZ_STEP_WIFI_AP,OnboardingStep::WIZ_STEP_TG_BOT,OnboardingStep::WIZ_STEP_CONNECTING,OnboardingStep::WIZ_STEP_WAITING_CHECKLIST,OnboardingStep::WIZ_STEP_DONE};
  const char*nm[]={"wiz1_sound","wiz2_wifi","wiz3_bot","wiz4_conn","wiz5_check","wiz6_done"};

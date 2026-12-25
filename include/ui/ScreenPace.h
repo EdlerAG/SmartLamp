@@ -82,7 +82,7 @@ public:
     }
 
     static uint32_t tick(const AppState& s) {
-        if (s.screen_mode == SCREEN_CLIMATE) return s.climate_bg_style == 1 ? 0 : (uint32_t)time(nullptr);
+        if (s.screen_mode == SCREEN_CLIMATE) return (uint32_t)time(nullptr);
         if (s.screen_mode == SCREEN_TIMER)   return s.timer_active ? s.timerLeftSeconds() + 1U : 0;
         return 0;
     }

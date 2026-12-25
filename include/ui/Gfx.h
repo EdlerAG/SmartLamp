@@ -526,9 +526,9 @@ namespace Gfx {
     }
 
     // Оксамитове радіальне світіння на весь екран: таблиця відстаней + 4 палітри з упорядкованим дизерингом
-    inline void aura(LGFX_Sprite& canvas, Rgb center, Rgb edge) {
+    // Відстань до центру екрана для кожного пікселя; 255: уже поза склом
+    inline const uint8_t* auraMap() {
         static uint8_t* s_dist = nullptr;
-        uint16_t* buf = (uint16_t*)canvas.getBuffer();
         if (!s_dist) {
             s_dist = (uint8_t*)ps_malloc(W * W);
             if (s_dist) for (int i = 0; i < W * W; ++i) {
@@ -536,8 +536,12 @@ namespace Gfx {
                 s_dist[i] = (uint8_t)min(255.0f, sqrtf(dx * dx + dy * dy) * 2.125f);
             }
         }
-        if (!buf || !s_dist) { canvas.fillScreen(pack(edge.r, edge.g, edge.b)); return; }
-        static uint16_t pal[4][256];
+        return s_dist;
+    }
+
+    typedef uint16_t AuraPalette[4][256];
+    inline AuraPalette& auraPalette(Rgb center, Rgb edge) {
+        static AuraPalette pal;
         static const int8_t D[4] = { -3, 1, 3, -1 };
         for (int i = 0; i < 256; ++i) {
             const float t = (float)i / 255.0f, k = t * t * (3.0f - 2.0f * t);
@@ -548,13 +552,36 @@ namespace Gfx {
                                                    (uint8_t)constrain(b + D[d], 0.0f, 255.0f)));
             }
         }
+        return pal;
+    }
+
+    inline void aura(LGFX_Sprite& canvas, Rgb center, Rgb edge) {
+        uint16_t* buf = (uint16_t*)canvas.getBuffer();
+        const uint8_t* dist = auraMap();
+        if (!buf || !dist) { canvas.fillScreen(pack(edge.r, edge.g, edge.b)); return; }
+        const AuraPalette& pal = auraPalette(center, edge);
         for (int y = 0, i = 0; y < W; ++y) {
             const uint16_t* a = pal[(y & 1) * 2];
             const uint16_t* b = pal[(y & 1) * 2 + 1];
             for (int x = 0; x < W; x += 2, i += 2) {
-                buf[i]     = a[s_dist[i]];
-                buf[i + 1] = b[s_dist[i + 1]];
+                buf[i]     = a[dist[i]];
+                buf[i + 1] = b[dist[i + 1]];
             }
         }
+    }
+
+    // Запам'ятовує, де у вікні видно саме світіння, а де (255) поверх нього вже щось намальовано
+    inline void auraVisible(const uint16_t* px, Rgb center, Rgb edge, uint8_t* visible) {
+        const uint8_t* dist = auraMap();
+        const AuraPalette& pal = auraPalette(center, edge);
+        for (int y = 0, i = 0; y < W; ++y)
+            for (int x = 0; x < W; ++x, ++i) visible[i] = px[i] == pal[(y & 1) * 2 + (x & 1)][dist[i]] ? dist[i] : 255;
+    }
+
+    // Те саме вікно з іншим світінням: усе, що поверх, береться з попереднього кадру готовим
+    inline void auraUnder(uint16_t* out, const uint16_t* shown, const uint8_t* visible, Rgb center, Rgb edge) {
+        const AuraPalette& pal = auraPalette(center, edge);
+        for (int y = 0, i = 0; y < W; ++y)
+            for (int x = 0; x < W; ++x, ++i) out[i] = visible[i] == 255 ? shown[i] : pal[(y & 1) * 2 + (x & 1)][visible[i]];
     }
 }
