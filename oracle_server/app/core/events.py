@@ -210,7 +210,7 @@ class RealtimeHub:
                     break
 
     def _push_to_all(self, send: Callable[[], Coroutine[Any, Any, Any]]) -> None:
-        """Те, що спільне для дому (музика, календар), отримують усі лампи на зв'язку."""
+        """Те, що спільне для дому (музика), отримують усі лампи на зв'язку."""
         try:
             asyncio.get_running_loop()
         except RuntimeError:
@@ -226,8 +226,14 @@ class RealtimeHub:
         self._push_to_all(lambda: self.push_to_box(payload))
 
     def emit_calendar_to_box(self, cal_event: Optional[Dict[str, Any]]) -> None:
+        """Календар у кожної лампи свій, тож подію отримує лише та, про яку йдеться."""
         payload = {"bot_managed": True, "has_cmd": False, "has_more": False, "cal_event": cal_event}
-        self._push_to_all(lambda: self.push_to_box(payload))
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self.is_box_ws_connected:
+            spawn(self.push_to_box(payload))
 
     def emit_to_dashboards(self, data: Dict[str, Any]) -> None:
         try:

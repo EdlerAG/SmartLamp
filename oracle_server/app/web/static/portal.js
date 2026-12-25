@@ -1292,7 +1292,8 @@ function showTable() {
 
 /* ═════ День: події ═════ */
 
-const loadEvents = () => api('/api/v5/calendar/events').then((d) => {
+const loadEvents = (lamp = S.lamp) => api('/api/v5/calendar/events').then((d) => {
+  if (lamp && lamp !== S.lamp) return;                                      // поки чекали, вибрали іншу лампу: у неї свій календар
   S.events = d.events || [];
   S.calLinked = Boolean(d.is_linked);
   if (d.next_event !== undefined) S.next = d.next_event;
@@ -1473,13 +1474,16 @@ function pickLamp(id) {
   S.lamp = id;
   store.set('lampId', id);
   holds.clear();
-  Object.assign(S, { online: null, lastSeen: null, tele: {}, climate: [], timer: { active: false } });
+  Object.assign(S, { online: null, lastSeen: null, tele: {}, climate: [], timer: { active: false }, events: [], next: null, calLinked: false });
+  showEvents();
+  showCalendarLink();
   setLink('Шукаю лампу…', '');
   showTimer();
   const old = ws;
   ws = null;
   old?.close();
   refresh(true).then(openSocket);
+  loadEvents();
 }
 async function renameLamp(lamp, btn) {
   const name = await ask({ title: 'Як її назвати?', text: 'Назва допомагає розрізняти лампи в студії та сповіщеннях.', yes: 'Зберегти', input: 'Наприклад, Спальня', type: 'text', value: lamp.name, max: 32 });

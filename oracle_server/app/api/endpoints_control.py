@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Stre
 import orjson
 
 from app.core.config import settings, weak_secrets
-from app.core.lamp import current_lamp, for_lamp, use_lamp
+from app.core.lamp import MAIN_LAMP, current_lamp, for_lamp, use_lamp
 from app.core.logger import logger
 from app.core.events import realtime_hub
 from app.core.security import (
@@ -17,6 +17,7 @@ from app.core.security import (
     verify_access,
     verify_admin_access,
     verify_system_admin_access,
+    oauth_state_lamp,
     verify_oauth_state,
     verify_signed_box_request,
     validate_telegram_init_data,
@@ -345,6 +346,7 @@ async def forget_lamp(lamp_id: str, _: str = Depends(verify_system_admin_access)
         raise HTTPException(status_code=400, detail="Першу лампу прибрати не можна")
     state_service.forget_lamp(lamp_id)
     blackout_service.forget_lamp(lamp_id)
+    google_calendar_service.forget_lamp(lamp_id)
     await realtime_hub.disconnect_lamp(lamp_id)
     return {"ok": True}
 
@@ -929,8 +931,10 @@ async def save_google_credentials(request: Request, _: str = Depends(verify_admi
 
 @router.get("/api/v5/google/callback", response_class=HTMLResponse)
 async def google_oauth_callback(request: Request, code: str = Query(""), state: Optional[str] = Query(None)):
-    if not verify_oauth_state("google", state):
+    lamp_id = (oauth_state_lamp(state) or MAIN_LAMP) if state and verify_oauth_state("google", state) else ""
+    if not lamp_service.exists(lamp_id):
         return notice_page("Посилання застаріло", "Почни підключення Google Календаря ще раз зі Студії або з бота.", ok=False)
+    use_lamp(lamp_id)                                                # Google повертає браузер, а не лампу: чия вона, каже підпис
     if not code:                                                     # на сторінці Google натиснули «Повернутися» чи «Скасувати»
         return notice_page("Календар не підключено", "Доступ не надано. Щоб підключити, почни ще раз зі Студії.", ok=False)
     ok = await google_calendar_service.handle_callback(code, str(request.base_url))
@@ -944,7 +948,7 @@ async def google_oauth_callback(request: Request, code: str = Query(""), state: 
             for tid in target_notify_ids:
                 await bot_service._api("sendMessage", {
                     "chat_id": tid,
-                    "text": "<b>Google Календар підключено.</b>\nНайближча справа з'явиться на лампі.",
+                    "text": lamp_service.label("<b>Google Календар підключено.</b>\nНайближча справа з'явиться на лампі."),
                     "parse_mode": "HTML",
                 })
             await bot_service.refresh_setup()

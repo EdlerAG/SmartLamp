@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from app.core.config import settings
 from app.core.http_client import http_pool
 from app.core.ical import parse_events
+from app.core.lamp import current_lamp
 from app.core.logger import logger
 from app.core.security import generate_oauth_state
 from app.services.database_service import db_service
@@ -54,8 +55,29 @@ def _get_kyiv_tz() -> datetime.tzinfo:
 KYIV_TZ: datetime.tzinfo = _get_kyiv_tz()
 
 
+class _LampCalendar:
+    """Доступ і останні події календаря однієї лампи."""
+
+    __slots__ = ("access_token", "token_expires_at", "cached_event", "last_poll_time", "external", "external_ts", "external_key")
+
+    def __init__(self) -> None:
+        self.access_token: Optional[str] = None
+        self.token_expires_at: float = 0.0
+        self.cached_event: Optional[Dict[str, Any]] = None
+        self.last_poll_time: float = 0.0
+        self.external: List[Dict[str, Any]] = []   # останній вдалий список із Google або iCal
+        self.external_ts: float = 0.0
+        self.external_key: str = ""
+
+
+def _of_lamp(name: str) -> property:
+    """Поле сервісу, що насправді живе в календарі поточної лампи."""
+    return property(lambda self: getattr(self._mine, name), lambda self, value: setattr(self._mine, name, value))
+
+
 class GoogleCalendarService:
     """
+    Ключі додатка Google спільні для сервера, а підключений акаунт і події у кожної лампи свої.
     Уніфікований сервіс календаря (v5.5):
     - Підтримка Google Calendar iCal 1-клік синхронізації (без потреби в Google Cloud Console).
     - Підтримка Google Calendar OAuth2 (читання + запис подій).
@@ -63,15 +85,15 @@ class GoogleCalendarService:
     - Автоматичне злиття та дедуплікація подій: найближча подія миттєво з'являється на лампі (Smart Hub).
     """
 
-    __slots__ = (
-        "_access_token",
-        "_token_expires_at",
-        "_cached_event",
-        "_last_poll_time",
-        "_external",
-        "_external_ts",
-        "_external_key",
-    )
+    __slots__ = ("_lamps",)
+
+    _access_token = _of_lamp("access_token")
+    _token_expires_at = _of_lamp("token_expires_at")
+    _cached_event = _of_lamp("cached_event")
+    _last_poll_time = _of_lamp("last_poll_time")
+    _external = _of_lamp("external")
+    _external_ts = _of_lamp("external_ts")
+    _external_key = _of_lamp("external_key")
 
     NEXT_EVENT_TTL_SEC = 60.0
     EXTERNAL_TTL_SEC = 300.0
@@ -150,13 +172,14 @@ class GoogleCalendarService:
         db_service.log_event("system", "google", "save_ical_url", {"host": urllib.parse.urlparse(clean).hostname or ""})
 
     def __init__(self) -> None:
-        self._access_token: Optional[str] = None
-        self._token_expires_at: float = 0.0
-        self._cached_event: Optional[Dict[str, Any]] = None
-        self._last_poll_time: float = 0.0
-        self._external: List[Dict[str, Any]] = []   # останній вдалий список із Google або iCal
-        self._external_ts: float = 0.0
-        self._external_key: str = ""
+        self._lamps: Dict[str, _LampCalendar] = {}
+
+    @property
+    def _mine(self) -> _LampCalendar:
+        return self._lamps.setdefault(current_lamp(), _LampCalendar())
+
+    def forget_lamp(self, lamp_id: str) -> None:
+        self._lamps.pop(lamp_id, None)
 
     def invalidate(self) -> None:
         """Скидає кеш подій: наступний запит піде по свіжі дані."""
@@ -183,7 +206,7 @@ class GoogleCalendarService:
             "redirect_uri": self._get_redirect_uri(base_url),
             "response_type": "code",
             "scope": self.SCOPES,
-            "state": generate_oauth_state("google"),
+            "state": generate_oauth_state("google", current_lamp()),
             "access_type": "offline",
             "prompt": "consent",
         }

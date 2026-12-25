@@ -206,6 +206,7 @@ def test_database_of_single_lamp_is_migrated_without_losses():
         CREATE TABLE telemetry_rollups (date_str VARCHAR(10) PRIMARY KEY, temp_min FLOAT, temp_max FLOAT, temp_avg FLOAT, hum_avg FLOAT, pres_avg FLOAT, outage_count INTEGER DEFAULT 0, outage_sec FLOAT DEFAULT 0, pomo_sessions INTEGER DEFAULT 0, reboots_count INTEGER DEFAULT 0, created_at FLOAT NOT NULL);
         CREATE TABLE power_outages (id INTEGER PRIMARY KEY AUTOINCREMENT, disconnected_at FLOAT NOT NULL, restored_at FLOAT NOT NULL, duration_sec FLOAT NOT NULL);
         CREATE TABLE pending_commands (id INTEGER PRIMARY KEY AUTOINCREMENT, cmd_json TEXT NOT NULL, created_at FLOAT NOT NULL);
+        CREATE TABLE calendar_events (id VARCHAR(64) PRIMARY KEY, summary TEXT NOT NULL, start_ts FLOAT NOT NULL, end_ts FLOAT DEFAULT 0, time_str VARCHAR(16) NOT NULL, date_str VARCHAR(16) NOT NULL, source VARCHAR(16) DEFAULT 'manual', created_at FLOAT NOT NULL);
     """)
     now = int(time.time())
     old.executemany("INSERT INTO climate_history VALUES (?, 21, 40, 745, 3)", [(now - i * 300,) for i in range(200)])
@@ -213,6 +214,7 @@ def test_database_of_single_lamp_is_migrated_without_losses():
     old.execute("INSERT INTO telemetry_rollups (date_str, temp_avg, created_at) VALUES ('2026-01-01', 20, 1)")
     old.execute("INSERT INTO power_outages (disconnected_at, restored_at, duration_sec) VALUES (1, 2, 1)")
     old.execute("INSERT INTO pending_commands (cmd_json, created_at) VALUES ('{\"set_mode\": 4}', 1)")
+    old.execute("INSERT INTO calendar_events VALUES ('ev_old', 'Стара справа', ?, 0, '12:00', '', 'manual', 1)", (now + 3600,))
     old.commit()
     old.close()
     for _ in range(2):                              # другий запуск не має нічого переробляти
@@ -222,6 +224,9 @@ def test_database_of_single_lamp_is_migrated_without_losses():
         assert db.get_daily_rollups()[0]["temp_avg"] == 20
         assert len(db.get_recent_outages()) == 1
         assert db.load_pending_commands() == [{"set_mode": 4}]
+        assert [e["summary"] for e in db.list_upcoming_calendar_events()] == ["Стара справа"]
+        with for_lamp(CHIP_B):
+            assert db.list_upcoming_calendar_events() == [] and db.get_next_calendar_event() is None
         db.close()
 
 
@@ -256,3 +261,85 @@ def test_bot_talks_to_the_lamp_chosen_in_that_chat(client):
         state_service.forget_lamp(CHIP_B)
         asyncio.run(press("setup_mood:sakura"))
         assert waiting(MAIN_LAMP) == [5]
+
+
+class _Google:
+    """Google з двома людьми: код входу стає ключем, а ключ показує події саме цієї людини."""
+
+    class _Answer:
+        text = ""
+
+        def __init__(self, body, status=200):
+            self.status_code, self._body = status, body
+
+        def json(self):
+            return self._body
+
+    async def post(self, _url, data, **_):
+        who = data.get("code") or data["refresh_token"]
+        return self._Answer({"access_token": who, "refresh_token": who, "expires_in": 3600})
+
+    async def get(self, _url, headers, **_):
+        who = headers["Authorization"].split()[1]
+        start = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
+        return self._Answer({"items": [{"id": f"id-{who}", "summary": f"Справа {who}", "start": {"dateTime": start}}]})
+
+
+def test_each_lamp_has_its_own_calendar_and_admin_sees_both(client, admin, monkeypatch):
+    import urllib.parse
+    from types import SimpleNamespace
+
+    from app.services import google_calendar_service as module
+    from app.services.database_service import _ENC_PREFIX
+
+    service = module.google_calendar_service
+    monkeypatch.setattr(module, "http_pool", SimpleNamespace(get=lambda: _Google()))
+    monkeypatch.setattr(type(service), "client_id", property(lambda _: "id"))
+    monkeypatch.setattr(type(service), "client_secret", property(lambda _: "secret"))
+    first, second = join_two(client)
+
+    def state_for(lamp_id):
+        url = client.get("/api/v5/calendar/login", cookies=admin, headers={"X-Lamp": lamp_id}).json()["auth_url"]
+        return urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["state"][0]
+
+    def seen_by_admin(lamp_id):
+        d = client.get("/api/v5/calendar/events", cookies=admin, headers={"X-Lamp": lamp_id}).json()
+        return d["is_linked"], [e["summary"] for e in d["events"]]
+
+    try:
+        # Подарована лампа підключає свій календар: перша про нього не знає
+        gift = state_for(CHIP_B)
+        assert client.get("/api/v5/google/callback", params={"code": "mine", "state": gift.rsplit(".", 1)[0]}).status_code == 400
+        assert client.get("/api/v5/google/callback", params={"code": "mine", "state": gift.replace(CHIP_B, "main")}).status_code == 400
+        assert client.get("/api/v5/google/callback", params={"code": "gift", "state": gift}).status_code == 200
+        assert seen_by_admin(CHIP_B) == (True, ["Справа gift"])
+        assert seen_by_admin(MAIN_LAMP) == (False, [])
+        assert client.get("/api/v5/google/callback", params={"code": "mine", "state": state_for(MAIN_LAMP)}).status_code == 200
+
+        # Кожна лампа отримує лише свою подію, а адмін у Студії бачить обидві
+        assert sync(client, device(first, CHIP_A))["cal_event"]["summary"] == "Справа mine"
+        assert sync(client, device(second, CHIP_B))["cal_event"]["summary"] == "Справа gift"
+        assert seen_by_admin(MAIN_LAMP) == (True, ["Справа mine"])
+        assert seen_by_admin(CHIP_B) == (True, ["Справа gift"])
+
+        # Ключ доступу другої лампи в базі зашифровано так само, як першої
+        for key in ("google_calendar_tokens", f"{CHIP_B}/google_calendar_tokens"):
+            raw = db_service._get_conn().execute("SELECT value FROM kv_settings WHERE key = ?", (key,)).fetchone()["value"]
+            assert raw.startswith(_ENC_PREFIX) and "gift" not in raw and "mine" not in raw
+
+        # Події, додані в Студії, теж не змішуються
+        with for_lamp(CHIP_B):
+            db_service.save_calendar_event("ev_test_gift", "Лише для подарунка", time.time() + 3600)
+        assert "Лише для подарунка" in seen_by_admin(CHIP_B)[1] and "Лише для подарунка" not in seen_by_admin(MAIN_LAMP)[1]
+
+        # Відключили один календар: другий працює. Прибрали лампу: від її календаря нічого не лишилось
+        assert client.post("/api/v5/calendar/disconnect", cookies=admin).status_code == 200
+        assert seen_by_admin(MAIN_LAMP) == (False, []) and seen_by_admin(CHIP_B)[0]
+        assert client.delete(f"/api/v5/lamps/{CHIP_B}", cookies=admin).status_code == 200
+        left = db_service._get_conn().execute("SELECT COUNT(*) FROM kv_settings WHERE key LIKE ?", (f"{CHIP_B}/%",)).fetchone()[0]
+        left += db_service._get_conn().execute("SELECT COUNT(*) FROM calendar_events WHERE lamp = ?", (CHIP_B,)).fetchone()[0]
+        assert left == 0 and CHIP_B not in service._lamps
+    finally:
+        for lamp_id in (MAIN_LAMP, CHIP_B):
+            with for_lamp(lamp_id):
+                service.disconnect()

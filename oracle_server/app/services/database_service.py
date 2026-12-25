@@ -37,6 +37,7 @@ _SENSITIVE_KV_KEYS = frozenset({
 _PER_LAMP_SETTINGS = frozenset({
     "active_saver_name", "climate_bg_style", "spotify_view", "pre_dnd_brt_pct", "alarm_last_fired",
     "climate_t_off", "climate_h_off", "climate_p_off",
+    "google_calendar_tokens", "google_calendar_ical_url",       # у кожної лампи календар своєї людини
 })
 
 # Таблиці, де запис визначають лампа й час
@@ -309,7 +310,7 @@ class DatabaseService:
     def _split_history_by_lamp(self) -> None:
         """Міграція бази з часів однієї лампи: уся наявна історія належить лампі main."""
         conn = self._get_conn()
-        for table in ("power_outages", "pending_commands", "event_log"):
+        for table in ("power_outages", "pending_commands", "event_log", "calendar_events"):
             if not self._has_column(table, "lamp"):
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN lamp VARCHAR(16) NOT NULL DEFAULT '{MAIN_LAMP}';")
         conn.commit()
@@ -345,7 +346,7 @@ class DatabaseService:
 
     def delete_lamp(self, lamp_id: str) -> None:
         conn = self._get_conn()
-        for table in (*_PER_LAMP_TABLES, "power_outages", "pending_commands", "event_log"):
+        for table in (*_PER_LAMP_TABLES, "power_outages", "pending_commands", "event_log", "calendar_events"):
             conn.execute(f"DELETE FROM {table} WHERE lamp = ?", (lamp_id,))
         conn.execute("DELETE FROM kv_settings WHERE key LIKE ?", (f"{lamp_id}/%",))
         conn.execute("DELETE FROM lamps WHERE id = ?", (lamp_id,))
@@ -413,6 +414,10 @@ class DatabaseService:
         lamp = current_lamp()
         return f"{lamp}/{key}" if key in _PER_LAMP_SETTINGS and lamp != MAIN_LAMP else key
 
+    @staticmethod
+    def _is_secret(key: str) -> bool:
+        return key.rsplit("/", 1)[-1] in _SENSITIVE_KV_KEYS         # «лампа/ключ» шифруємо так само, як «ключ»
+
     def get_setting(self, key: str, default: Any = None) -> Any:
         key = self._own_key(key)
         if key in self._kv_cache:
@@ -423,7 +428,7 @@ class DatabaseService:
             if not row:
                 return default
             raw_val = row["value"]
-            if key in _SENSITIVE_KV_KEYS and isinstance(raw_val, str) and raw_val.startswith(_ENC_PREFIX):
+            if self._is_secret(key) and isinstance(raw_val, str) and raw_val.startswith(_ENC_PREFIX):
                 raw_val = _decrypt_kv_json(raw_val)
                 if not raw_val:
                     return default
@@ -439,7 +444,7 @@ class DatabaseService:
         self._kv_cache[key] = copy.deepcopy(value) if isinstance(value, (dict, list)) else value
         try:
             raw = orjson.dumps(value).decode("utf-8")
-            stored = _encrypt_kv_json(raw) if key in _SENSITIVE_KV_KEYS else raw
+            stored = _encrypt_kv_json(raw) if self._is_secret(key) else raw
             conn = self._get_conn()
             conn.execute(
                 "INSERT INTO kv_settings (key, value) VALUES (?, ?) "
@@ -664,8 +669,8 @@ class DatabaseService:
             conn = self._get_conn()
             conn.execute(
                 """
-                INSERT INTO calendar_events (id, summary, start_ts, end_ts, time_str, date_str, source, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO calendar_events (lamp, id, summary, start_ts, end_ts, time_str, date_str, source, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     summary = excluded.summary,
                     start_ts = excluded.start_ts,
@@ -674,7 +679,7 @@ class DatabaseService:
                     date_str = excluded.date_str,
                     source = excluded.source
                 """,
-                (event_id, summary, start_ts, end_ts, time_str, date_str, source, now),
+                (current_lamp(), event_id, summary, start_ts, end_ts, time_str, date_str, source, now),
             )
             conn.commit()
             return {
@@ -693,7 +698,7 @@ class DatabaseService:
     def delete_calendar_event(self, event_id: str) -> bool:
         try:
             conn = self._get_conn()
-            cur = conn.execute("DELETE FROM calendar_events WHERE id = ?", (event_id,))
+            cur = conn.execute("DELETE FROM calendar_events WHERE id = ? AND lamp = ?", (event_id, current_lamp()))
             conn.commit()
             return cur.rowcount > 0
         except Exception as e:
@@ -710,11 +715,11 @@ class DatabaseService:
                 """
                 SELECT id, summary, start_ts, end_ts, time_str, date_str, source
                 FROM calendar_events
-                WHERE start_ts >= ?
+                WHERE lamp = ? AND start_ts >= ?
                 ORDER BY start_ts ASC
                 LIMIT ?
                 """,
-                (cutoff, limit),
+                (current_lamp(), cutoff, limit),
             ).fetchall()
             return [dict(r) for r in rows]
         except Exception as e:
@@ -730,11 +735,11 @@ class DatabaseService:
                 """
                 SELECT id, summary, start_ts, end_ts, time_str, date_str, source
                 FROM calendar_events
-                WHERE start_ts >= ?
+                WHERE lamp = ? AND start_ts >= ?
                 ORDER BY start_ts ASC
                 LIMIT 1
                 """,
-                (cutoff,),
+                (current_lamp(), cutoff),
             ).fetchone()
             if not row:
                 return None
@@ -760,7 +765,7 @@ class DatabaseService:
         """Видаляє всі події, синхронізовані з Google Calendar."""
         try:
             conn = self._get_conn()
-            cur = conn.execute("DELETE FROM calendar_events WHERE source = 'google'")
+            cur = conn.execute("DELETE FROM calendar_events WHERE source = 'google' AND lamp = ?", (current_lamp(),))
             conn.commit()
             return cur.rowcount
         except Exception as e:
@@ -1010,7 +1015,7 @@ class DatabaseService:
         stats = {}
         try:
             conn = self._get_conn()
-            stats["calendar_events"] = conn.execute("DELETE FROM calendar_events").rowcount
+            stats["calendar_events"] = conn.execute("DELETE FROM calendar_events WHERE lamp = ?", (current_lamp(),)).rowcount
             stats["climate_history"] = conn.execute("DELETE FROM climate_history").rowcount
             stats["power_outages"] = conn.execute("DELETE FROM power_outages").rowcount
             stats["box_health"] = conn.execute("DELETE FROM box_health_history").rowcount

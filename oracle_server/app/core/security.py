@@ -135,19 +135,26 @@ def verify_signed_box_request(request: Request) -> bool:
     return same_secret(sig, expected)
 
 
-def generate_oauth_state(provider: str) -> str:
-    """Генерує криптографічний OAuth2 state (nonce.ts.sig) для захисту від CSRF."""
+def generate_oauth_state(provider: str, lamp: str = "") -> str:
+    """Генерує криптографічний OAuth2 state (nonce.ts.sig або nonce.ts.sig.лампа) для захисту від CSRF."""
     nonce = secrets.token_urlsafe(12)
     ts = str(int(time.time()))
-    sig = _hmac_hex(f"oauth:{provider}", f"{nonce}.{ts}", length=24)
-    return f"{nonce}.{ts}.{sig}"
+    tail = f".{lamp}" if lamp else ""
+    sig = _hmac_hex(f"oauth:{provider}", f"{nonce}.{ts}{tail}", length=24)
+    return f"{nonce}.{ts}.{sig}{tail}"
+
+
+def oauth_state_lamp(state: str) -> str:
+    """Для якої лампи починали вхід. Спершу перевір підпис через verify_oauth_state."""
+    parts = state.split(".")
+    return parts[3] if len(parts) == 4 else ""
 
 
 def verify_oauth_state(provider: str, state: Optional[str], max_age_sec: int = 900) -> bool:
     """Перевіряє підпис і термін дії OAuth2 state."""
-    if not state or state.count(".") != 2:
+    if not state or state.count(".") not in (2, 3):
         return False
-    nonce, ts_raw, sig = state.split(".", 2)
+    nonce, ts_raw, sig, *lamp = state.split(".")
     try:
         ts = int(ts_raw)
     except ValueError:
@@ -155,7 +162,7 @@ def verify_oauth_state(provider: str, state: Optional[str], max_age_sec: int = 9
     now = int(time.time())
     if ts > now + 60 or (now - ts) > max_age_sec:
         return False
-    expected = _hmac_hex(f"oauth:{provider}", f"{nonce}.{ts_raw}", length=24)
+    expected = _hmac_hex(f"oauth:{provider}", ".".join((nonce, ts_raw, *lamp)), length=24)
     return same_secret(sig, expected)
 
 
