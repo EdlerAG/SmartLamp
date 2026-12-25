@@ -118,3 +118,17 @@ def test_frame_rate_command_and_restart_journal(client):
                 break
             time.sleep(0.02)
     assert (tele["boots"], tele["f_gap"], tele["mus_fps"], tele["stk_push"]) == ("S0B0B0B3", 34, 45, 900)
+
+
+def test_crash_dump_is_kept_private_and_limited(client):
+    import os
+    folder = os.path.join(settings.STORAGE_DIR, "crash")
+    assert client.post("/api/v5/box/crash", content=b"x" * 500).status_code in (401, 403)
+    assert client.post("/api/v5/box/crash", content=b"x" * (65 * 1024), headers=LAMP).status_code == 413
+    assert client.post("/api/v5/box/crash", content=b"", headers=LAMP).status_code == 400
+    for i in range(7):
+        assert client.post("/api/v5/box/crash?fw=../../v8.4.1", content=bytes([i]) * 500, headers=LAMP).status_code == 200
+    names = sorted(os.listdir(folder))
+    assert len(names) == 5 and all("/" not in n and n.endswith("v8.4.1.bin") for n in names)
+    with open(os.path.join(folder, names[-1]), "rb") as f:
+        assert f.read() == bytes([6]) * 500                          # лишилися найновіші

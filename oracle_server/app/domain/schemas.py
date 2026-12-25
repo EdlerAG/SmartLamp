@@ -69,6 +69,7 @@ class BoxTelemetryPayload(BaseModel):
     f_ms: Optional[float] = None  # малювання кадру, мс
     p_ms: Optional[float] = None  # передача кадру на дисплей, мс
     f_gap: Optional[int] = None   # найдовша пауза між кадрами від попереднього звіту, мс
+    f_stl: Optional[int] = None   # скільки кадрів пропущено, бо передача застрягла
     mus_fps: Optional[int] = None  # частота, вибрана для екрана музики
     boots: Optional[str] = Field(None, max_length=32)  # останні запуски лампи, див. include/core/BootJournal.h
 

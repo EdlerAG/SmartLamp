@@ -1334,7 +1334,15 @@ async function deleteEvent(ev, btn) {
 async function connectCalendar(btn) {
   const d = await act(btn, () => api('/api/v5/calendar/login'));
   if (!d) return;
-  if (d.auth_url || d.url) { openExternal(d.auth_url || d.url); return; }
+  if (d.auth_url || d.url) {
+    const go = await ask({
+      title: 'Вхід через Google',
+      text: 'Google попередить, що не перевіряв цей додаток. Так і має бути: це сервер самої лампи, а не чужа програма. Натисни «Перейти в додаток» (на комп\'ютері спершу «Додатково») і дозволь доступ до подій.',
+      yes: 'До Google',
+    });
+    if (go) openExternal(d.auth_url || d.url);
+    return;
+  }
   const url = await ask({
     title: 'Посилання на календар',
     text: 'Вхід через Google на сервері ще не налаштовано. Натомість можна вставити секретну адресу iCal: Google Календар, налаштування календаря, «Секретна адреса у форматі iCal».',

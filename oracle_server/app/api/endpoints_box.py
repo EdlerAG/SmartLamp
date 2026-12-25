@@ -402,6 +402,36 @@ async def receive_batch_telemetry(payload: Dict[str, Any], _=Depends(verify_acce
     return {"ok": True, "count": count}
 
 
+CRASH_MAX_BYTES, CRASH_KEEP = 64 * 1024, 5
+
+
+@router.post("/api/v5/box/crash")
+async def receive_crash_dump(request: Request, fw: str = Query("", max_length=40), _: str = Depends(verify_access)):
+    """Знімок задач лампи після збою (ESP core dump). У ньому пам'ять лампи, тож читати його може лише власник сервера."""
+    body = bytearray()
+    async for part in request.stream():
+        body += part
+        if len(body) > CRASH_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="Запис про збій завеликий")
+    if len(body) < 64:
+        raise HTTPException(status_code=400, detail="Запис про збій порожній")
+    folder = os.path.join(settings.STORAGE_DIR, "crash")
+
+    def save() -> str:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        clean = [re.sub(r"[^A-Za-z0-9._-]", "", s) for s in (current_lamp(), fw)]
+        name = f"{time.time_ns()}_{clean[0]}_{clean[1]}.bin"
+        with os.fdopen(os.open(os.path.join(folder, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            f.write(body)
+        for old in sorted(n for n in os.listdir(folder) if n.endswith(".bin"))[:-CRASH_KEEP]:
+            os.remove(os.path.join(folder, old))
+        return name
+
+    name = await asyncio.to_thread(save)
+    logger.warning("Лампа надіслала запис про збій: %s, %d байтів", name, len(body))
+    return {"ok": True}
+
+
 @router.get("/api/v5/media/{name}.mbx")
 async def download_named_mbx(name: str, _: str = Depends(verify_box_download)):
     """Віддає збережену кастомну гіфку/наліпку з каталогу."""
