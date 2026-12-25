@@ -1,7 +1,7 @@
 #pragma once
 #include "ui/DisplayDriver.h"
-#include "ui/ReactionRenderer.h"
 #include "ui/ScreenRenderer.h"
+#include "ui/CoverArt.h"
 #include "core/IService.h"
 #include "core/AppState.h"
 #include "core/StorageService.h"
@@ -54,22 +54,57 @@ private:
 
     // Потокобезпечний буфер для передачі готового вінілу з Core 0 -> Core 1 (лише Core 1 пише у vinylSprite!)
     uint8_t*          vinyl_pending_buf = nullptr;
-    size_t            vinyl_pending_len = 0;
     std::atomic<bool> vinyl_pending_ready{false};
 
+    bool              vinyl_is_default = true;
+
+    CoverArt                   cover;
+    ScreenRenderer::CoverStage cover_stage;
+
+    // Обкладинка цієї пісні вже тут? Якщо ні, просимо Core 0 завантажити. Нову показуємо на весь екран один раз
+    void updateCover(uint32_t now) {
+        const bool visible = state.screen_mode == SCREEN_SMART_HUB && !state.tg_unread;
+        if (cover.take() && visible) {
+            cover_stage.introduce(now);
+            state.ui_force_dirty = true;
+        }
+        const bool here = cover.isFor(state.spotify.track_id);
+        cover_stage.full = here ? cover.full() : nullptr;
+        cover_stage.half = here ? cover.half() : nullptr;
+        state.spotify_cover_wanted = visible && !here && state.spotify.track_id[0] != '\0' &&
+                                     (state.spotify.playing || state.spotify_view == 1);
+    }
+
+    uint32_t fps_since_ms = 0;
+    uint8_t  fps_frames   = 0;
+
+    static void smooth(volatile uint16_t& avg, uint32_t us) { avg = (uint16_t)((avg * 7U + min<uint32_t>(us / 10U, 60000U)) / 8U); }
+
+    void countFrame(uint32_t now) {
+        ++fps_frames;
+        if (now - fps_since_ms >= 1000) {
+            state.frame_fps = (uint8_t)min<uint32_t>(255, fps_frames * 1000UL / (now - fps_since_ms));
+            fps_frames = 0;
+            fps_since_ms = now;
+        }
+    }
+
     void applyPendingVinylOnCore1() {
+        // Spotify від'єднали або музики немає: стара обкладинка на платівці не лишається
+        if (!vinyl_is_default && state.spotify.track_id[0] == '\0' && state.spotify.title[0] == '\0') {
+            ScreenRenderer::drawDefaultVinyl(vinylSprite);
+            vinyl_is_default = true;
+            state.ui_force_dirty = true;
+        }
         if (!vinyl_pending_ready.load(std::memory_order_acquire)) return;
         const uint8_t* src = vinyl_pending_buf;
-        size_t len = vinyl_pending_len;
-        if (src && len >= Config::VINYL_BYTES_RGB565) {
+        if (src) {
             uint8_t* dst = (uint8_t*)vinylSprite.getBuffer();
             if (dst) {
                 memcpy(dst, src, Config::VINYL_BYTES_RGB565);
+                vinyl_is_default = false;
             }
-            if (len >= Config::BUNDLE_BYTES_RGB565) {
-                memcpy(state.spotify_blur_buf, src + Config::VINYL_BYTES_RGB565, Config::BLUR_BYTES_RGB565);
-                updateBlurredBackground(state.spotify_blur_buf);
-            }
+            vinyl_angle = 0.0f;
             state.spotify.vinyl_ready = true;
             state.spotify_vinyl_needed = false;
             state.spotify_vinyl_loading = false;
@@ -81,15 +116,15 @@ private:
 public:
     DisplayService(AppState& st) : state(st) {}
 
-    bool stageVinylFromCore0(const uint8_t* src, size_t len) {
-        if (!src || len < Config::VINYL_BYTES_RGB565 || len > Config::BUNDLE_BYTES_RGB565) return false;
+    CoverArt& getCover() { return cover; }
+
+    bool stageVinylFromCore0(const uint8_t* src) {
         if (!vinyl_pending_buf) {
-            vinyl_pending_buf = (uint8_t*)ps_malloc(Config::BUNDLE_BYTES_RGB565);
+            vinyl_pending_buf = (uint8_t*)ps_malloc(Config::VINYL_BYTES_RGB565);
             if (!vinyl_pending_buf) return false;
         }
         if (vinyl_pending_ready.load(std::memory_order_acquire)) return false;
-        memcpy(vinyl_pending_buf, src, len);
-        vinyl_pending_len = len;
+        memcpy(vinyl_pending_buf, src, Config::VINYL_BYTES_RGB565);
         vinyl_pending_ready.store(true, std::memory_order_release);
         state.ui_force_dirty = true;
         return true;
@@ -102,17 +137,6 @@ public:
         cur_saver_frame = 0;
         last_anim_tick_ms = millis();
         last_saver_tick_ms = millis();
-    }
-
-    LGFX_Sprite& getVinylSprite() {
-        return vinylSprite;
-    }
-
-    // Фон Spotify-деку генерує ScreenRenderer::drawSmartHub (сервер шле big-endian RGB565).
-    void updateBlurredBackground(const uint16_t* blur32) {
-        if (!blur32) return;
-        state.spotify_blur_ready = true;
-        state.spotify_bg_dirty = true;
     }
 
     void loadScreensaverFromFs(StorageService& storage) {
@@ -183,16 +207,7 @@ public:
         slideSprite.createSprite(240, 240);
         slideSprite.fillScreen(HallmarkTheme::BG_PRIMARY);
 
-        vinylSprite.fillScreen(0x0000);
-        // Непрозора основа вінілового диска (R = 67 px), темно-графітовий колір без 0x0000
-        vinylSprite.fillCircle(68, 68, 67, canvas.color565(18, 20, 26));
-        // Початкові канавки вінілу
-        for (int r = 10; r < 66; r += 3) {
-            vinylSprite.drawCircle(68, 68, r, HallmarkTheme::BORDER_HAIRLINE);
-        }
-        vinylSprite.fillCircle(68, 68, 14, canvas.color565(32, 36, 46));
-        vinylSprite.fillCircle(68, 68, 4, 0x0821);
-        vinylSprite.drawCircle(68, 68, 4, HallmarkTheme::BORDER_HAIRLINE);
+        ScreenRenderer::drawDefaultVinyl(vinylSprite);
 
         // Вітальний екран
         if (state.onboarded && !state.ap_mode_active) {
@@ -257,9 +272,8 @@ public:
                state.sys_ui_state != SystemUiState::SYS_NORMAL ||
                state.ota_in_progress ||
                state.isCustomFrameActive(now) ||
-               state.isReactionActive(now) ||
                state.isHudActive(now) ||
-               (state.screen_mode == SCREEN_POMODORO && state.pomo_active && !state.pomo_paused) ||
+               (state.screen_mode == SCREEN_TIMER && (state.timer_done || (state.timer_active && !state.timer_paused))) ||
                (state.screen_mode == SCREEN_LIVING_GIF && (state.saver_loaded || state.anim_frames_count > 0)) ||
                (state.screen_mode == SCREEN_SMART_HUB && (state.spotify.playing || state.tg_unread)) ||
                (now - state.last_screen_switch_ms < 350) ||
@@ -274,8 +288,8 @@ public:
                 ScreenRenderer::drawClimate(canvas, state);
                 break;
 
-            case SCREEN_POMODORO:
-                ScreenRenderer::drawPomodoro(canvas, state, now);
+            case SCREEN_TIMER:
+                ScreenRenderer::drawTimer(canvas, state, now);
                 break;
 
             case SCREEN_LIVING_GIF:
@@ -292,7 +306,7 @@ public:
                 break;
 
             case SCREEN_SMART_HUB:
-                ScreenRenderer::drawSmartHub(canvas, vinylSprite, bgSprite, state, vinyl_angle, now);
+                ScreenRenderer::drawSmartHub(canvas, vinylSprite, bgSprite, state, vinyl_angle, now, cover_stage);
                 break;
 
             default:
@@ -308,8 +322,8 @@ public:
             target_fps = 60; // 60 FPS для ідеально плавного переходу Slide
         } else if (state.isHudActive(now) || (now - state.last_screen_switch_ms < 250)) {
             target_fps = 30; // 30 FPS для плавного відображення преміального HUD-тосту
-        } else if (state.screen_mode == SCREEN_POMODORO) {
-            target_fps = (state.pomo_active && !state.pomo_paused) ? 10 : 4;
+        } else if (state.screen_mode == SCREEN_TIMER) {
+            target_fps = state.timer_done ? 20 : 10;
         } else if (state.screen_mode == SCREEN_LIVING_GIF) {
             uint8_t fps = 25;
             if (state.saver_loaded && state.saver_fps > 0) fps = state.saver_fps;
@@ -317,7 +331,7 @@ public:
             target_fps = fps;
         } else if (state.screen_mode == SCREEN_SMART_HUB) {
             if (state.tg_unread) target_fps = 15;
-            else if (state.spotify.playing || state.spotify.isSwitchingOptimistic(now) || state.tonearm_moving || (now - state.last_user_activity_ms < 1500)) {
+            else if (state.spotify.playing || state.spotify.isSwitchingOptimistic(now) || state.tonearm_moving || cover_stage.moving() || (now - state.last_user_activity_ms < 1500)) {
                 int16_t ang = (state.screen_angle % 360 + 360) % 360;
                 int16_t rem = ang % 90;
                 bool rotated = (rem > 10 && rem < 80);
@@ -384,10 +398,15 @@ public:
             }
         }
 
+        const uint32_t started = micros();
         renderCurrentScreen(now);
         ScreenRenderer::drawPageIndicator(canvas, state);
         ScreenRenderer::drawHudToast(canvas, state, now);
+        const uint32_t drawn = micros();
         pushCanvas();
+        smooth(state.frame_render_us10, drawn - started);
+        smooth(state.frame_push_us10, micros() - drawn);
+        countFrame(now);
     }
 
     void update() override {
@@ -395,8 +414,9 @@ public:
 
         // Атомарний забір нової обкладинки Spotify з PSRAM staging виключно на Core 1 (0% tearing/race)
         applyPendingVinylOnCore1();
+        updateCover(now);
 
-        state.updatePomodoroLifecycle(now);
+        state.updateTimer(now);
 
         uint8_t effective_lcd_brt = state.current_lcd_brt;
         // Нічний комфорт для очей (Night Eye Comfort без фоторезистора):
@@ -408,7 +428,7 @@ public:
             effective_lcd_brt = 45;
         }
 
-        if (state.isHudActive(now) && effective_lcd_brt == 0) {
+        if ((state.isHudActive(now) || state.portal_code_until_ms != 0) && effective_lcd_brt == 0) {
             effective_lcd_brt = 120;
         }
 
@@ -458,7 +478,8 @@ public:
                 state.ui_force_dirty = true;
             }
             if (state.onboarding_step == OnboardingStep::WIZ_STEP_CONNECTING && state.oracle_online) {
-                state.onboarding_step = (state.setup_bitmask & 0x02)
+                // Друга лампа в тому самому домі вже знає власника, а сервер без бота його й не питає
+                state.onboarding_step = (state.setup_bitmask & 0x02) || state.bot_name[0] == '\0'
                     ? OnboardingStep::WIZ_STEP_WAITING_CHECKLIST
                     : OnboardingStep::WIZ_STEP_TG_BOT;
                 state.ui_force_dirty = true;
@@ -469,7 +490,7 @@ public:
                 state.ui_force_dirty = true;
             }
             if (state.onboarding_step == OnboardingStep::WIZ_STEP_WAITING_CHECKLIST) {
-                if ((state.setup_bitmask & 0x07) == 0x07) {
+                if ((state.setup_bitmask & 0x07) == 0x07 || state.bot_name[0] == '\0') {
                     state.onboarding_step = OnboardingStep::WIZ_STEP_DONE;
                     state.trig_boot_chord = true;
                     state.ui_force_dirty = true;
@@ -478,7 +499,7 @@ public:
             if (state.onboarding_step == OnboardingStep::WIZ_STEP_DONE) {
                 if (state.onboarding_ready_ms == 0) {
                     state.onboarding_ready_ms = now;
-                } else if (now - state.onboarding_ready_ms >= 3000) {
+                } else if (now - state.onboarding_ready_ms >= 60000) {
                     state.onboarded = true;
                     state.cmd_mark_onboarded = true; // Гарантоване збереження onboarded=true в NVS!
                     state.sys_ui_state = SystemUiState::SYS_NORMAL;
@@ -539,17 +560,23 @@ public:
             return;
         }
 
-        // 2. Пріоритет: Оверлей реакції
-        if (state.isReactionActive(now)) {
-            if (now - last_frame_ms >= 25) {
-                last_frame_ms = now;
-                ReactionRenderer::draw(canvas, state.screen_reaction_type, now);
-                pushCanvas();
+        // Код для сторінки лампи важливіший за будь-який екран: на нього саме зараз дивляться
+        if (state.portal_code_until_ms != 0) {
+            if ((int32_t)(state.portal_code_until_ms - now) <= 0) {
+                state.portal_code_until_ms = 0;
+                state.ui_force_dirty = true;
+            } else {
+                if (now - last_frame_ms >= 250 || state.ui_force_dirty) {
+                    last_frame_ms = now;
+                    state.ui_force_dirty = false;
+                    ScreenRenderer::drawPortalCode(canvas, state, now);
+                    pushCanvas();
+                }
+                return;
             }
-            return;
         }
 
-        // 3. Пріоритет: Тимчасове спливаюче медіа з Telegram
+        // 2. Пріоритет: Тимчасове спливаюче медіа з Telegram
         // (ТІЛЬКИ коли діє активний таймер показу media_expire_ms > 0 і ми НЕ на екрані заставки SCREEN_LIVING_GIF)
         if (state.isCustomFrameActive(now) && state.media_expire_ms > 0 && state.screen_mode != SCREEN_LIVING_GIF) {
             uint8_t fps = state.anim_fps > 0 ? state.anim_fps : 1;
@@ -559,22 +586,11 @@ public:
                 advanceAndCopyMbxFrame(state.psram_anim_buf, state.anim_frames_count, fps,
                                        state.shared_canvas_buf, now, last_anim_tick_ms, cur_anim_frame);
 
-                uint16_t ambi_col = canvas.color565(state.ambi_r, state.ambi_g, state.ambi_b);
-                canvas.drawCircle(120, 120, 118, ambi_col);
-                canvas.drawCircle(120, 120, 117, ambi_col);
+                static const Gfx::Ring s_media_ring(Gfx::CX, Gfx::CY, 118.0f, 3.0f);
+                s_media_ring.fill(canvas, Gfx::pack(state.ambi_r, state.ambi_g, state.ambi_b));
 
-                // Якщо активний таймер показу — відмальовуємо елегантний бейдж з рештою часу
-                uint16_t rem_med = state.getMediaRemainingMin();
-                if (rem_med > 0) {
-                    canvas.fillRoundRect(80, 180, 80, 18, 9, HallmarkTheme::BG_PRIMARY);
-                    canvas.drawRoundRect(80, 180, 80, 18, 9, HallmarkTheme::BORDER_HAIRLINE);
-                    char med_lbl[32];
-                    snprintf(med_lbl, sizeof(med_lbl), "⏱ %u хв", rem_med);
-                    canvas.setFont(&UkrainianFont12Bold);
-                    canvas.setTextDatum(middle_center);
-                    canvas.setTextColor(HallmarkTheme::ACCENT_WARM);
-                    canvas.drawString(med_lbl, 120, 189);
-                }
+                const uint16_t rem_med = state.getMediaRemainingMin();
+                if (rem_med > 0) ScreenRenderer::drawMediaTimer(canvas, 196, rem_med);
 
                 pushCanvas();
             }

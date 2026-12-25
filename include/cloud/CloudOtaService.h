@@ -3,18 +3,12 @@
 #include "core/AppState.h"
 #include "cloud/StandaloneOta.h"
 
-/**
- * ============================================================================
- * CloudOtaService (Bridge to StandaloneOta v3.8)
- * Integrates firmware updates with AppState, display progress, and FreeRTOS.
- * ============================================================================
- */
-
+/** Оновлення з сервера: показує поступ на екрані й тримає Wi-Fi на повній швидкості. */
 class CloudOtaService {
 private:
     struct OtaStateGuard {
         AppState& st;
-        OtaStateGuard(AppState& s) : st(s) {
+        explicit OtaStateGuard(AppState& s) : st(s) {
             st.ota_in_progress = true;
             st.ota_progress    = 0;
             st.tls_in_flight   = true;
@@ -29,46 +23,17 @@ private:
         }
     };
 
-    static AppState*& getStatePtr() {
-        static AppState* ptr = nullptr;
-        return ptr;
-    }
-
-    static void onProgress(uint8_t percent, const char* /*status_msg*/) {
-        AppState* st = getStatePtr();
-        if (st) {
-            st->ota_progress = percent;
-            st->registerActivity();
-        }
-    }
+    static inline AppState* progress_state = nullptr;
 
 public:
-    static String getPartitionInfo() {
-        return StandaloneOta::getPartitionInfo();
-    }
-
-    static bool rollbackToPrevious(String& err_msg) {
-        return StandaloneOta::rollback(&err_msg);
-    }
-
-    static bool flashFromUrl(AppState& state, const String& url, String& err_msg, const char* expected_sha256 = nullptr, const char* device_key = nullptr) {
+    static bool flashFromUrl(AppState& state, const char* url, String& err, const char* expected_sha256, const char* device_key) {
         OtaStateGuard guard(state);
-        getStatePtr() = &state;
-
-        bool ok = StandaloneOta::flashFromUrl(
-            url.c_str(),
-            expected_sha256,
-            onProgress,
-            &err_msg,
-            false, // Не перезавантажуємося одразу всередині, щоб викликати delay та ESP.restart() контрольовано
-            device_key
-        );
-
-        getStatePtr() = nullptr;
-        if (ok) {
-            state.ota_progress = 100;
-            state.registerActivity();
-        }
+        progress_state = &state;
+        const bool ok = StandaloneOta::flashFromUrl(url, expected_sha256, [](uint8_t pct) {
+            progress_state->ota_progress = pct;
+            progress_state->registerActivity();
+        }, err, device_key);
+        if (ok) state.ota_progress = 100;
         return ok;
     }
 };

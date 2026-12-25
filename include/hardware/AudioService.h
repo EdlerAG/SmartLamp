@@ -23,11 +23,7 @@ private:
         NONE = 0,
         BOOT_CHORD,
         NOTIFY_BELL,
-        REACTION_FIRE,
-        REACTION_ZAP,
-        REACTION_CAT,
-        REACTION_UFO,
-        REACTION_CROWN
+        BIRTHDAY_FANFARE
     };
 
     SynthType cur_synth        = SynthType::NONE;
@@ -64,11 +60,7 @@ private:
         switch (type) {
             case SynthType::BOOT_CHORD:     synth_total_samples = (SAMPLE_RATE * 750) / 1000; break;
             case SynthType::NOTIFY_BELL:    synth_total_samples = (SAMPLE_RATE * 360) / 1000; break;
-            case SynthType::REACTION_FIRE:  synth_total_samples = (SAMPLE_RATE * 280) / 1000; break;
-            case SynthType::REACTION_ZAP:   synth_total_samples = (SAMPLE_RATE * 180) / 1000; break;
-            case SynthType::REACTION_CAT:   synth_total_samples = (SAMPLE_RATE * 420) / 1000; break;
-            case SynthType::REACTION_UFO:   synth_total_samples = (SAMPLE_RATE * 500) / 1000; break;
-            case SynthType::REACTION_CROWN: synth_total_samples = (SAMPLE_RATE * 480) / 1000; break;
+            case SynthType::BIRTHDAY_FANFARE: synth_total_samples = (SAMPLE_RATE * 480) / 1000; break;
             default:                        synth_total_samples = 0; break;
         }
         if (synth_total_samples > 0) {
@@ -97,7 +89,6 @@ private:
 
         for (size_t i = 0; i < samples_to_gen; i++) {
             uint32_t n = synth_sample_idx + i;
-            float t = (float)n / (float)SAMPLE_RATE;
             float sample_val = 0.0f;
 
             switch (cur_synth) {
@@ -131,55 +122,8 @@ private:
                     break;
                 }
 
-                case SynthType::REACTION_FIRE: {
-                    // Теплий ламповий синтез розпалювання вогню (широкий шум + суб-бас 90 Гц)
-                    float progress = (float)n / (float)synth_total_samples;
-                    float freq = 90.0f + 60.0f * sinf(progress * 18.0f);
-                    synth_phase1 += (freq * TWO_PI_F) / (float)SAMPLE_RATE;
-                    if (synth_phase1 > TWO_PI_F) synth_phase1 -= TWO_PI_F;
-                    float noise = ((float)(rand() % 1000) / 500.0f) - 1.0f;
-                    float env = expf(-progress * 4.0f);
-                    sample_val = (sinf(synth_phase1) * 0.6f + noise * 0.4f) * env * 0.70f;
-                    break;
-                }
-
-                case SynthType::REACTION_ZAP: {
-                    // Енергетичний лазерний клік/спалах (2400 Гц -> 380 Гц)
-                    float progress = (float)n / (float)synth_total_samples;
-                    float freq = 2400.0f * expf(-progress * 6.0f) + 380.0f;
-                    synth_phase1 += (freq * TWO_PI_F) / (float)SAMPLE_RATE;
-                    if (synth_phase1 > TWO_PI_F) synth_phase1 -= TWO_PI_F;
-                    float env = expf(-progress * 5.0f);
-                    sample_val = sinf(synth_phase1) * env * 0.85f;
-                    break;
-                }
-
-                case SynthType::REACTION_CAT: {
-                    // М'яукання котика (підйом 460 -> 780 Гц, потім плавний спад до 560 Гц)
-                    float progress = (float)n / (float)synth_total_samples;
-                    float freq = (progress < 0.5f) ? (460.0f + progress * 640.0f) : (780.0f - (progress - 0.5f) * 440.0f);
-                    synth_phase1 += (freq * TWO_PI_F) / (float)SAMPLE_RATE;
-                    synth_phase2 += (freq * 2.0f * TWO_PI_F) / (float)SAMPLE_RATE;
-                    if (synth_phase1 > TWO_PI_F) synth_phase1 -= TWO_PI_F;
-                    if (synth_phase2 > TWO_PI_F) synth_phase2 -= TWO_PI_F;
-                    float env = (progress < 0.1f) ? (progress / 0.1f) : expf(-(progress - 0.1f) * 2.8f);
-                    sample_val = (sinf(synth_phase1) * 0.7f + sinf(synth_phase2) * 0.3f) * env;
-                    break;
-                }
-
-                case SynthType::REACTION_UFO: {
-                    // Космічне вібрато (540 Гц модульоване 11 Гц тремоло)
-                    float progress = (float)n / (float)synth_total_samples;
-                    float lfo = sinf(t * 11.0f * TWO_PI_F) * 65.0f;
-                    synth_phase1 += ((540.0f + lfo) * TWO_PI_F) / (float)SAMPLE_RATE;
-                    if (synth_phase1 > TWO_PI_F) synth_phase1 -= TWO_PI_F;
-                    float env = (progress < 0.1f) ? (progress / 0.1f) : expf(-(progress - 0.1f) * 2.2f);
-                    sample_val = sinf(synth_phase1) * env * 0.80f;
-                    break;
-                }
-
-                case SynthType::REACTION_CROWN: {
-                    // Королівський фанфарний арпеджіо C5 (523Hz) -> E5 (659Hz) -> G5 (784Hz)
+                case SynthType::BIRTHDAY_FANFARE: {
+                    // Святковий фанфарний арпеджіо C5 (523Hz) -> E5 (659Hz) -> G5 (784Hz)
                     float progress = (float)n / (float)synth_total_samples;
                     float freq = (progress < 0.33f) ? 523.25f : ((progress < 0.66f) ? 659.25f : 783.99f);
                     float sub_p = fmodf(progress * 3.0f, 1.0f);
@@ -360,17 +304,6 @@ public:
     void playBootChord() { startSynth(SynthType::BOOT_CHORD); }
     void playNotificationBell() { startSynth(SynthType::NOTIFY_BELL); }
 
-    void playReactionSynth(uint8_t reaction_id) {
-        switch (reaction_id) {
-            case NOTIFY_FIRE:      startSynth(SynthType::REACTION_FIRE); break;
-            case NOTIFY_LIGHTNING: startSynth(SynthType::REACTION_ZAP);  break;
-            case NOTIFY_CAT:       startSynth(SynthType::REACTION_CAT);  break;
-            case NOTIFY_UFO:       startSynth(SynthType::REACTION_UFO);  break;
-            case NOTIFY_CROWN:     startSynth(SynthType::REACTION_CROWN);break;
-            default:               startSynth(SynthType::NOTIFY_BELL);   break;
-        }
-    }
-
     void update() override {
         if (!audio_ready.load() || !i2s_mutex) return;
         if (state.ota_in_progress) {
@@ -402,9 +335,8 @@ public:
         if (state.trig_notify_bell.exchange(false)) {
             playNotificationBell();
         }
-        uint8_t r_synth = state.trig_reaction_synth.exchange(0);
-        if (r_synth > 0) {
-            playReactionSynth(r_synth);
+        if (state.trig_birthday_fanfare.exchange(false)) {
+            startSynth(SynthType::BIRTHDAY_FANFARE);
         }
 
         char url_buf[256];

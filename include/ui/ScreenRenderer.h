@@ -1,1715 +1,1215 @@
 #pragma once
 #include <LovyanGFX.hpp>
+#include <time.h>
 #include "core/AppState.h"
 #include "core/CommandRouter.h"
+#include "ui/Gfx.h"
 #include "ui/HallmarkTheme.h"
-#include "ui/UkrainianFont12.h"
-#include "ui/UkrainianFont12Bold.h"
-#include "ui/UkrainianFont14.h"
-#include "ui/UkrainianFont16Bold.h"
-#include "utils/TextSanitizer.h"
+#include "ui/LampFonts.h"
 
 /**
- * ============================================================================
- * ScreenRenderer (v4.5 Hallmark Horology, Interactive Wizard & Living Screensavers)
- * Inspired by Dieter Rams Braun horology and Hallmark Atelier design standards.
- * Pure tokenized RGB565 palette, zero acidic gradients, surgical typography.
- * ============================================================================
+ * Екрани лампи (круглий GC9A01, 240×240).
+ *
+ * Усе важливе лежить усередині кола радіусом ~112 px: на висоті y доступна ширина
+ * дорівнює 2·√(112² − (y − 120)²), тому підписи біля верху й низу короткі.
+ * Подивитися всі екрани без лампи: tools/lamp_preview.
  */
-
 namespace ScreenRenderer {
+    namespace T = HallmarkTheme;
 
-    inline void splitUtf8Lines(const char* text, char* line1, size_t max1, char* line2, size_t max2, size_t max_chars_per_line = 23) {
-        line1[0] = '\0';
-        line2[0] = '\0';
-        size_t byte_idx = 0;
-        size_t char_cnt = 0;
-        size_t last_space_byte = 0;
+    // ======================================================================== Текст
 
-        while (text[byte_idx] != '\0') {
-            uint8_t c = (uint8_t)text[byte_idx];
-            if (c == ' ') last_space_byte = byte_idx;
-            size_t step = (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : 4));
-            if (char_cnt >= max_chars_per_line) break;
-            byte_idx += step;
-            char_cnt++;
+    inline void text(LGFX_Sprite& canvas, const lgfx::IFont* font, const char* str, int x, int y, uint16_t color,
+                     textdatum_t datum = textdatum_t::middle_center) {
+        canvas.setFont(font);
+        canvas.setTextDatum(datum);
+        canvas.setTextColor(color);
+        canvas.drawString(str, x, y);
+    }
+
+    inline size_t utf8Step(uint8_t c) { return (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : 4)); }
+
+    // Рядок, який за потреби скорочується до max_w трикрапкою (лише по межі літери)
+    inline void textFit(LGFX_Sprite& canvas, const lgfx::IFont* font, const char* str, int x, int y, int max_w, uint16_t color) {
+        canvas.setFont(font);
+        if (canvas.textWidth(str) <= max_w) {
+            text(canvas, font, str, x, y, color);
+            return;
         }
+        char buf[136];
+        size_t len = min(strlen(str), sizeof(buf) - 4);
+        memcpy(buf, str, len);
+        while (len > 0) {
+            while (len > 0 && ((uint8_t)buf[len - 1] & 0xC0) == 0x80) --len;
+            if (len > 0) --len;
+            while (len > 0 && buf[len - 1] == ' ') --len;
+            memcpy(buf + len, "…", 4);
+            if (canvas.textWidth(buf) <= max_w) break;
+        }
+        text(canvas, font, buf, x, y, color);
+    }
 
-        if (text[byte_idx] == '\0') {
-            strncpy(line1, text, max1 - 1);
-            line1[max1 - 1] = '\0';
+    // Перенесення за реальною шириною слів у пікселях. Повертає кількість рядків.
+    template <size_t LINES, size_t BYTES>
+    inline uint8_t wrapText(LGFX_Sprite& canvas, const lgfx::IFont* font, const char* src, int max_w, char (&out)[LINES][BYTES]) {
+        canvas.setFont(font);
+        uint8_t n = 0;
+        const char* p = src;
+        while (*p && n < LINES) {
+            while (*p == ' ' || *p == '\n') ++p;
+            if (!*p) break;
+            size_t len = 0, last_space = 0;
+            while (p[len] && p[len] != '\n') {
+                const size_t step = utf8Step((uint8_t)p[len]);
+                if (len + step >= BYTES) break;
+                if (p[len] == ' ') last_space = len;
+                memcpy(out[n] + len, p + len, step);
+                out[n][len + step] = '\0';
+                if (canvas.textWidth(out[n]) > max_w) break;
+                len += step;
+            }
+            if (p[len] && p[len] != '\n' && p[len] != ' ' && last_space > 0) len = last_space;
+            if (len == 0) len = utf8Step((uint8_t)*p);
+            out[n][len] = '\0';
+            p += len;
+            ++n;
+        }
+        return n;
+    }
+
+    // Рядок, що плавно прокручується, якщо не вміщується
+    inline void drawSmoothMarquee(LGFX_Sprite& canvas, const char* str, int center_x, int y, int max_w, uint16_t color,
+                                  const lgfx::IFont* font, uint32_t now, uint8_t slot, float px_per_sec = 28.0f) {
+        if (!str || !str[0]) return;
+        canvas.setFont(font);
+        const int text_w = canvas.textWidth(str);
+        if (text_w <= max_w) {
+            text(canvas, font, str, center_x, y, color);
             return;
         }
 
-        size_t split_at = (last_space_byte > 5) ? last_space_byte : byte_idx;
-        if (split_at >= max1) split_at = max1 - 1;
-        memcpy(line1, text, split_at);
-        line1[split_at] = '\0';
+        constexpr uint32_t PAUSE_START = 2200, PAUSE_END = 1500;
+        const int overflow = text_w - max_w;
+        const uint32_t scroll_ms = max(600UL, (unsigned long)((float)overflow / px_per_sec * 1000.0f));
+        const uint32_t back_ms = max(400UL, (unsigned long)((float)overflow / 60.0f * 1000.0f));
 
-        const char* rest = text + split_at;
-        while (*rest == ' ') rest++;
-        strncpy(line2, rest, max2 - 1);
-        line2[max2 - 1] = '\0';
+        static uint32_t s_hash[2] = {0, 0};
+        static uint32_t s_start[2] = {0, 0};
+        uint32_t h = 5381;
+        for (const char* p = str; *p; ++p) h = ((h << 5) + h) + (uint8_t)(*p);
+        if (s_hash[slot] != h) {
+            s_hash[slot] = h;
+            s_start[slot] = now;
+        }
+
+        uint32_t t = (now - s_start[slot]) % (PAUSE_START + scroll_ms + PAUSE_END + back_ms);
+        float offset;
+        if (t < PAUSE_START) offset = 0.0f;
+        else if ((t -= PAUSE_START) < scroll_ms) offset = (float)t / (float)scroll_ms * (float)overflow;
+        else if ((t -= scroll_ms) < PAUSE_END) offset = (float)overflow;
+        else offset = (1.0f - (float)(t - PAUSE_END) / (float)back_ms) * (float)overflow;
+
+        // Краї рядка м'яко тануть: запам'ятовуємо тло під ними й підмішуємо його назад
+        constexpr int FADE = 14, H = 28;
+        static uint16_t s_under[2][FADE * H];
+        const int clip_x = center_x - max_w / 2, top = y - H / 2;
+        uint16_t* buf = (uint16_t*)canvas.getBuffer();
+        for (int r = 0; r < H; ++r) {
+            memcpy(s_under[0] + r * FADE, buf + (top + r) * Gfx::W + clip_x, FADE * 2);
+            memcpy(s_under[1] + r * FADE, buf + (top + r) * Gfx::W + clip_x + max_w - FADE, FADE * 2);
+        }
+        canvas.setClipRect(clip_x, top, max_w, H);
+        text(canvas, font, str, clip_x - (int)offset, y, color, textdatum_t::middle_left);
+        canvas.clearClipRect();
+        const float left = min(1.0f, offset / FADE), right = min(1.0f, ((float)overflow - offset) / FADE);
+        for (int r = 0; r < H; ++r) for (int i = 0; i < FADE; ++i) {
+            const float k = 1.0f - ((float)i + 0.5f) / FADE;
+            uint16_t* row = buf + (top + r) * Gfx::W + clip_x;
+            Gfx::blend(row + i, __builtin_bswap16(s_under[0][r * FADE + i]), (uint8_t)(255.0f * k * left));
+            Gfx::blend(row + max_w - 1 - i, __builtin_bswap16(s_under[1][r * FADE + FADE - 1 - i]), (uint8_t)(255.0f * k * right));
+        }
     }
 
-    struct PerimeterTick {
-        uint8_t x_in, y_in;
-        uint8_t x_out, y_out;
-        uint8_t x_dot, y_dot;
-        bool is_major;
-    };
+    // ======================================================================== Спільні елементи
 
-    static constexpr PerimeterTick TICK_LUT[60] = {
-        { 120, 8, 120, 2, 120, 6, true }, // 0
-        { 132, 6, 132, 3, 132, 7, false }, // 1
-        { 144, 8, 145, 5, 144, 8, false }, // 2
-        { 156, 11, 156, 8, 155, 12, false }, // 3
-        { 167, 15, 168, 12, 166, 16, false }, // 4
-        { 176, 23, 179, 18, 177, 21, true }, // 5
-        { 188, 27, 189, 25, 187, 28, false }, // 6
-        { 197, 35, 199, 32, 196, 35, false }, // 7
-        { 205, 43, 208, 41, 205, 44, false }, // 8
-        { 213, 52, 215, 51, 212, 53, false }, // 9
-        { 217, 64, 222, 61, 219, 63, true }, // 10
-        { 225, 73, 228, 72, 224, 74, false }, // 11
-        { 229, 84, 232, 84, 228, 85, false }, // 12
-        { 232, 96, 235, 95, 232, 96, false }, // 13
-        { 234, 108, 237, 108, 233, 108, false }, // 14
-        { 232, 120, 238, 120, 234, 120, true }, // 15
-        { 234, 132, 237, 132, 233, 132, false }, // 16
-        { 232, 144, 235, 145, 232, 144, false }, // 17
-        { 229, 156, 232, 156, 228, 155, false }, // 18
-        { 225, 167, 228, 168, 224, 166, false }, // 19
-        { 217, 176, 222, 179, 219, 177, true }, // 20
-        { 213, 188, 215, 189, 212, 187, false }, // 21
-        { 205, 197, 208, 199, 205, 196, false }, // 22
-        { 197, 205, 199, 208, 196, 205, false }, // 23
-        { 188, 213, 189, 215, 187, 212, false }, // 24
-        { 176, 217, 179, 222, 177, 219, true }, // 25
-        { 167, 225, 168, 228, 166, 224, false }, // 26
-        { 156, 229, 156, 232, 155, 228, false }, // 27
-        { 144, 232, 145, 235, 144, 232, false }, // 28
-        { 132, 234, 132, 237, 132, 233, false }, // 29
-        { 120, 232, 120, 238, 120, 234, true }, // 30
-        { 108, 234, 108, 237, 108, 233, false }, // 31
-        { 96, 232, 95, 235, 96, 232, false }, // 32
-        { 84, 229, 84, 232, 85, 228, false }, // 33
-        { 73, 225, 72, 228, 74, 224, false }, // 34
-        { 64, 217, 61, 222, 63, 219, true }, // 35
-        { 52, 213, 51, 215, 53, 212, false }, // 36
-        { 43, 205, 41, 208, 44, 205, false }, // 37
-        { 35, 197, 32, 199, 35, 196, false }, // 38
-        { 27, 188, 25, 189, 28, 187, false }, // 39
-        { 23, 176, 18, 179, 21, 177, true }, // 40
-        { 15, 167, 12, 168, 16, 166, false }, // 41
-        { 11, 156, 8, 156, 12, 155, false }, // 42
-        { 8, 144, 5, 145, 8, 144, false }, // 43
-        { 6, 132, 3, 132, 7, 132, false }, // 44
-        { 8, 120, 2, 120, 6, 120, true }, // 45
-        { 6, 108, 3, 108, 7, 108, false }, // 46
-        { 8, 96, 5, 95, 8, 96, false }, // 47
-        { 11, 84, 8, 84, 12, 85, false }, // 48
-        { 15, 73, 12, 72, 16, 74, false }, // 49
-        { 23, 64, 18, 61, 21, 63, true }, // 50
-        { 27, 52, 25, 51, 28, 53, false }, // 51
-        { 35, 43, 32, 41, 35, 44, false }, // 52
-        { 43, 35, 41, 32, 44, 35, false }, // 53
-        { 52, 27, 51, 25, 53, 28, false }, // 54
-        { 64, 23, 61, 18, 63, 21, true }, // 55
-        { 73, 15, 72, 12, 74, 16, false }, // 56
-        { 84, 11, 84, 8, 85, 12, false }, // 57
-        { 96, 8, 95, 5, 96, 8, false }, // 58
-        { 108, 6, 108, 3, 108, 7, false }  // 59
-    };
-
-    inline void drawPerimeterTicks(LGFX_Sprite& canvas, int highlight_sec = -1, uint16_t highlight_col = HallmarkTheme::ACCENT_AMBER) {
+    // Безель: 60 рисок. sec >= 0 вмикає секундну мітку зі шлейфом.
+    inline void drawBezel(LGFX_Sprite& canvas, int sec = -1, uint16_t accent = T::ACCENT_AMBER, uint8_t strength = 255) {
+        uint16_t* buf = (uint16_t*)canvas.getBuffer();
+        const Gfx::Mask& m = Gfx::bezelTicks();
+        if (!buf || !m.px) return;
+        constexpr int TRAIL = 12;
+        uint16_t col[60];
         for (int i = 0; i < 60; ++i) {
-            const auto& pt = TICK_LUT[i];
-            uint16_t col = (i == highlight_sec) ? highlight_col :
-                           (pt.is_major ? HallmarkTheme::TICK_MAJOR : HallmarkTheme::TICK_NORMAL);
-            canvas.drawLine(pt.x_in, pt.y_in, pt.x_out, pt.y_out, col);
-            if (i == highlight_sec) {
-                canvas.fillSmoothCircle(pt.x_dot, pt.y_dot, 3, highlight_col);
-            }
+            col[i] = (i % 5 == 0) ? T::TICK_MAJOR : T::TICK_NORMAL;
+            if (sec < 0) continue;
+            const int back = (sec - i + 60) % 60;
+            if (back < TRAIL) col[i] = Gfx::mix(col[i], accent, (uint8_t)(255 * (TRAIL - back) / TRAIL));
+        }
+        for (uint16_t i = 0; i < m.count; ++i) {
+            Gfx::blend(buf + m.px[i].idx, col[m.px[i].tag], (uint8_t)((m.px[i].alpha * strength) >> 8));
+        }
+        if (sec >= 0) {
+            const float a = (float)sec * 0.10471976f;
+            Gfx::disc(canvas, Gfx::CX + sinf(a) * 112.5f, Gfx::CY - cosf(a) * 112.5f, 3.4f, accent);
         }
     }
 
-    // ========================================================================
-    // РІВЕНЬ А: СИСТЕМНІ ВІКНА (ПОЗА ОСНОВНИМ ЦИКЛОМ)
-    // ========================================================================
+    inline int currentSecond(AppState& state) {
+        if (!state.time_synced) return -1;
+        const time_t t = time(nullptr);
+        struct tm tm_info;
+        localtime_r(&t, &tm_info);
+        return tm_info.tm_sec;
+    }
 
-    // Розбиття довгого UTF-8 повідомлення на кілька сторінок (до 8 рядків по 2 на сторінку) з авто-пагінацією
-    inline void drawPaginatedUtf8Message(LGFX_Sprite& canvas, const char* msg, uint32_t now, int y_single = 96, int y_line1 = 82, int y_line2 = 104, size_t max_chars = 19) {
-        if (!msg || msg[0] == '\0') return;
-        static constexpr uint8_t MAX_LINES = 8;
-        char lines[MAX_LINES][64];
-        uint8_t line_cnt = 0;
+    // Стрілка-підказка: dir < 0 ліворуч, dir > 0 праворуч
+    inline void chevron(LGFX_Sprite& canvas, float x, float y, int dir, uint16_t color) {
+        Gfx::line(canvas, x - dir * 2.0f, y - 4.0f, x + dir * 2.0f, y, 2.0f, 2.0f, color);
+        Gfx::line(canvas, x + dir * 2.0f, y, x - dir * 2.0f, y + 4.0f, 2.0f, 2.0f, color);
+    }
 
-        const char* p = msg;
-        while (*p != '\0' && line_cnt < MAX_LINES) {
-            while (*p == ' ') ++p;
-            if (*p == '\0') break;
-            size_t byte_idx = 0;
-            size_t char_cnt = 0;
-            size_t last_space = 0;
-            while (p[byte_idx] != '\0') {
-                uint8_t c = (uint8_t)p[byte_idx];
-                if (c == '\n') { last_space = byte_idx; break; }
-                if (c == ' ') last_space = byte_idx;
-                size_t step = (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : 4));
-                if (char_cnt >= max_chars) break;
-                byte_idx += step;
-                char_cnt++;
-            }
-            size_t take = byte_idx;
-            if (p[byte_idx] != '\0' && p[byte_idx] != '\n' && last_space > 4) {
-                take = last_space;
-            }
-            if (take >= sizeof(lines[0])) take = sizeof(lines[0]) - 1;
-            memcpy(lines[line_cnt], p, take);
-            lines[line_cnt][take] = '\0';
-            line_cnt++;
-            p += take;
-            if (*p == '\n') ++p;
-        }
+    // Капсула над фізичною бічною кнопкою
+    inline void sideButton(LGFX_Sprite& canvas, bool right, int y, int w, const char* label, uint16_t color) {
+        const int x = right ? 124 : 116 - w;
+        Gfx::pill(canvas, x, y - 13, w, 26, T::BG_SURFACE, Gfx::mix(T::BG_SURFACE, color, 120));
+        chevron(canvas, right ? x + w - 13 : x + 12, (float)y, right ? 1 : -1, color);
+        text(canvas, LampFonts::small(), label, x + w / 2 + (right ? -5 : 5), y - 1, color);
+    }
 
-        if (line_cnt == 0) return;
-        uint8_t total_pages = (line_cnt + 1) / 2;
-        uint8_t page = (total_pages > 1) ? ((now / 3500UL) % total_pages) : 0;
-        uint8_t idx1 = page * 2;
-        uint8_t idx2 = idx1 + 1;
+    inline void check(LGFX_Sprite& canvas, float x, float y, uint16_t color) {
+        Gfx::line(canvas, x - 4.0f, y, x - 1.0f, y + 3.5f, 2.2f, 2.2f, color);
+        Gfx::line(canvas, x - 1.0f, y + 3.5f, x + 5.0f, y - 4.0f, 2.2f, 2.2f, color);
+    }
 
-        canvas.setFont(&UkrainianFont14);
-        canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-        if (idx2 >= line_cnt || lines[idx2][0] == '\0') {
-            canvas.drawString(lines[idx1], 120, y_single);
-        } else {
-            canvas.drawString(lines[idx1], 120, y_line1);
-            canvas.drawString(lines[idx2], 120, y_line2);
-        }
+    inline void moon(LGFX_Sprite& canvas, float x, float y, uint16_t color, uint16_t bg) {
+        Gfx::disc(canvas, x, y, 6.0f, color);
+        Gfx::disc(canvas, x + 3.2f, y - 2.2f, 5.2f, bg);
+    }
 
-        if (total_pages > 1) {
-            int spacing = 10;
-            int start_x = 120 - ((total_pages - 1) * spacing) / 2;
-            for (uint8_t d = 0; d < total_pages; ++d) {
-                uint16_t col = (d == page) ? HallmarkTheme::ACCENT_COOL : HallmarkTheme::BORDER_HAIRLINE;
-                canvas.fillCircle(start_x + d * spacing, 126, (d == page) ? 2 : 1, col);
-            }
+    inline void hourglass(LGFX_Sprite& canvas, float x, float y, uint16_t color) {
+        Gfx::circle(canvas, x, y, 5.5f, 1.6f, color);
+        Gfx::line(canvas, x, y, x, y - 3.4f, 1.5f, 1.5f, color);
+        Gfx::line(canvas, x, y, x + 2.6f, y + 1.2f, 1.5f, 1.5f, color);
+    }
+
+    enum class Sky : uint8_t { CLEAR, CLOUD, RAIN, SNOW, FOG, STORM };
+
+    inline Sky skyFromText(const char* d) {
+        auto has = [d](const char* a, const char* b) { return strstr(d, a) || strstr(d, b); };
+        if (has("гроз", "Гроз")) return Sky::STORM;
+        if (has("сніг", "Сніг") || has("крупа", "Крупа")) return Sky::SNOW;
+        if (has("дощ", "Дощ") || has("злив", "Злив") || has("мряк", "Мряк")) return Sky::RAIN;
+        if (has("туман", "Туман") || has("памороз", "Памороз")) return Sky::FOG;
+        if (has("хмар", "Хмар")) return Sky::CLOUD;
+        if (has("ясн", "Ясн") || has("сон", "Сон")) return Sky::CLEAR;
+        return Sky::CLOUD;
+    }
+
+    inline const char* skyWord(Sky s) {
+        switch (s) {
+            case Sky::CLEAR: return "ясно";
+            case Sky::RAIN:  return "дощ";
+            case Sky::SNOW:  return "сніг";
+            case Sky::FOG:   return "туман";
+            case Sky::STORM: return "гроза";
+            default:         return "хмарно";
         }
     }
 
-    // 1. SYS_BOOT_SPLASH (Швейцарський хронограф, тривалість 2.8 с при 60 FPS)
+    inline void skyIcon(LGFX_Sprite& canvas, Sky s, float x, float y) {
+        if (s == Sky::CLEAR) {
+            Gfx::disc(canvas, x, y, 4.2f, T::ACCENT_AMBER);
+            for (int i = 0; i < 8; ++i) {
+                const float a = (float)i * 0.7853982f, c = cosf(a), k = sinf(a);
+                Gfx::line(canvas, x + c * 6.6f, y + k * 6.6f, x + c * 8.6f, y + k * 8.6f, 1.5f, 1.5f, T::ACCENT_AMBER);
+            }
+            return;
+        }
+        if (s == Sky::FOG) {
+            for (int i = -1; i <= 1; ++i) {
+                Gfx::line(canvas, x - 7.0f + (i == 0 ? 2 : 0), y + i * 4.5f, x + 7.0f - (i == 1 ? 3 : 0), y + i * 4.5f, 2.0f, 2.0f, T::TEXT_SECONDARY);
+            }
+            return;
+        }
+        const float cy = (s == Sky::CLOUD) ? y + 2.0f : y - 1.5f;
+        const uint16_t c = T::TEXT_PRIMARY;
+        Gfx::disc(canvas, x - 4.5f, cy, 3.6f, c);
+        Gfx::disc(canvas, x + 0.5f, cy - 2.6f, 5.0f, c);
+        Gfx::disc(canvas, x + 5.5f, cy + 0.2f, 3.4f, c);
+        Gfx::roundRect(canvas, x - 7.5f, cy, 16.0f, 4.0f, 2.0f, c);
+        if (s == Sky::RAIN) {
+            for (int i = -1; i <= 1; ++i) Gfx::line(canvas, x + i * 4.5f + 1.0f, cy + 6.0f, x + i * 4.5f - 0.5f, cy + 9.5f, 1.6f, 1.6f, T::ACCENT_COOL);
+        } else if (s == Sky::SNOW) {
+            for (int i = -1; i <= 1; ++i) Gfx::disc(canvas, x + i * 4.5f, cy + 7.5f + (i == 0 ? 1.5f : 0.0f), 1.3f, T::ACCENT_COOL);
+        } else if (s == Sky::STORM) {
+            Gfx::line(canvas, x + 2.0f, cy + 3.5f, x - 1.5f, cy + 7.5f, 2.0f, 2.0f, T::ACCENT_AMBER);
+            Gfx::line(canvas, x - 1.5f, cy + 7.5f, x + 1.5f, cy + 7.0f, 1.6f, 1.6f, T::ACCENT_AMBER);
+            Gfx::line(canvas, x + 1.5f, cy + 7.0f, x - 1.0f, cy + 11.0f, 1.8f, 1.0f, T::ACCENT_AMBER);
+        }
+    }
+
+    // Мінус зберігається і для −0.5, а «−0» не з'являється ніколи
+    inline void formatTemp(char* out, size_t len, float t, bool tenth) {
+        const int v = tenth ? (int)lroundf(t * 10.0f) : (int)lroundf(t);
+        const char* sign = v < 0 ? "−" : "";
+        const int a = abs(v);
+        if (tenth) snprintf(out, len, "%s%d.%d°", sign, a / 10, a % 10);
+        else       snprintf(out, len, "%s%d°", sign, a);
+    }
+
+    inline bool hasRoomClimate(const AppState& state) { return state.sensors_valid || state.sht_connected; }
+
+    // Бейдж «ще N хв» для тимчасового медіа
+    inline void drawMediaTimer(LGFX_Sprite& canvas, int y, uint16_t minutes) {
+        char buf[24];
+        snprintf(buf, sizeof(buf), "%u хв", (unsigned)minutes);
+        Gfx::pill(canvas, 84, y - 11, 72, 22, T::BG_SURFACE, T::BORDER_HAIRLINE);
+        hourglass(canvas, 99.0f, (float)y, T::ACCENT_WARM);
+        text(canvas, LampFonts::small(), buf, 127, y - 1, T::TEXT_PRIMARY);
+    }
+
+    // ======================================================================== Системні вікна
+
     inline void drawBootSplash(LGFX_Sprite& canvas, uint32_t elapsed_ms, uint32_t total_ms) {
-        canvas.fillScreen(HallmarkTheme::BG_PRIMARY);
-
-        float progress = (total_ms > 0) ? constrain((float)elapsed_ms / (float)total_ms, 0.0f, 1.0f) : 1.0f;
-        int active_tick = (int)(progress * 60.0f);
-
-        for (int i = 0; i < 60; ++i) {
-            float rad = (float)i * (6.0f * 0.0174532925f);
-            float cos_v = cosf(rad);
-            float sin_v = sinf(rad);
-            int r_in = (i % 5 == 0) ? 111 : 114;
-            uint16_t col = (i <= active_tick) ? HallmarkTheme::ACCENT_WARM : HallmarkTheme::BORDER_HAIRLINE;
-            canvas.drawLine(120 + (int)(cos_v * r_in), 120 + (int)(sin_v * r_in),
-                            120 + (int)(cos_v * 118),  120 + (int)(sin_v * 118), col);
-        }
-
-        canvas.drawArc(120, 120, 88, 86, 0, 360, HallmarkTheme::BORDER_HAIRLINE);
-
-        canvas.setFont(&fonts::FreeSansBold12pt7b);
-        canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-        canvas.drawString("MAGICBOX", 120, 92);
-
-        canvas.setFont(&UkrainianFont12Bold);
-        canvas.setTextColor(HallmarkTheme::ACCENT_WARM);
-        canvas.drawString(Config::FW_VERSION, 120, 116);
-
-        canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-        canvas.drawString("I2C | I2S | PSRAM | OK", 120, 144);
-
-        canvas.setTextColor(HallmarkTheme::BORDER_HAIRLINE);
-        canvas.drawString("PRECISION ATELIER", 120, 172);
+        const float p = total_ms > 0 ? constrain((float)elapsed_ms / (float)total_ms, 0.0f, 1.0f) : 1.0f;
+        Gfx::aura(canvas, {52, 36, 27}, {4, 3, 3});
+        drawBezel(canvas, (int)(p * 59.0f), T::ACCENT_WARM);
+        text(canvas, LampFonts::title(), "MagicBox", 120, 112, T::TEXT_PRIMARY);
+        text(canvas, LampFonts::small(), Config::FW_VERSION, 120, 138, T::TEXT_SECONDARY);
     }
 
-    // 2. SYS_ONBOARDING_WIZARD (Інтерактивний 6-кроковий майстер v4.5)
-    inline void drawOnboardingWizard(
-        LGFX_Sprite& canvas,
-        LGFX_Sprite& qr_cache,
-        char* cached_qr_str,
-        size_t qr_len,
-        AppState& state
-    ) {
-        canvas.fillScreen(HallmarkTheme::BG_PRIMARY);
-        drawPerimeterTicks(canvas);
+    // QR на білій картці: чорні модулі прозорі, тож крізь них видно чорне тло екрана
+    inline void drawQr(LGFX_Sprite& canvas, LGFX_Sprite& qr, char* cached, size_t cached_len, const char* payload, int y) {
+        if (strcmp(payload, cached) != 0) {
+            strncpy(cached, payload, cached_len - 1);
+            cached[cached_len - 1] = '\0';
+            qr.fillScreen(TFT_BLACK);
+            qr.fillSmoothRoundRect(0, 0, 110, 110, 10, TFT_WHITE);
+            qr.qrcode(payload, 5, 5, 100, 3);
+        }
+        qr.pushSprite(&canvas, 65, y, TFT_BLACK);
+    }
 
-        OnboardingStep step = state.onboarding_step;
+    // Точка доступу лампи: спершу QR для Wi-Fi, а коли телефон підключився, QR сторінки
+    /** Що пішло не так, коли пробували обраний Wi-Fi; nullptr, якщо все гаразд. */
+    inline const char* joinError(const AppState& state) {
+        switch (state.wifi_join.load()) {
+            case WifiJoin::WRONG_PASSWORD: return "Пароль не підійшов";
+            case WifiJoin::NOT_FOUND:      return "Не бачу цієї мережі";
+            case WifiJoin::NO_ANSWER:      return "Роутер не відповів";
+            default:                       return nullptr;
+        }
+    }
 
-        switch (step) {
-            // Крок 1: Вибір профілю звуку (Тиша vs Зі звуком)
+    inline void drawHotspot(LGFX_Sprite& canvas, LGFX_Sprite& qr_cache, char* cached_qr_str, size_t qr_len, AppState& state) {
+        char line[96];
+        const char* error = joinError(state);
+        const uint16_t title = error ? T::ACCENT_DANGER : T::TEXT_PRIMARY;
+        if (state.ap_clients > 0) {
+            drawQr(canvas, qr_cache, cached_qr_str, qr_len, "http://192.168.4.1/", 30);
+            text(canvas, LampFonts::body(), error ? error : "Обери Wi-Fi на телефоні", 120, 153, title);
+            text(canvas, LampFonts::small(), error ? "Спробуй ще раз на телефоні" : "Сторінка: 192.168.4.1", 120, 172, T::TEXT_SECONDARY);
+            return;
+        }
+        char ssid[48], ip[16];
+        state.getNetworkInfo(ssid, sizeof(ssid), ip, sizeof(ip));
+        snprintf(line, sizeof(line), "WIFI:T:WPA;S:%s;P:%s;;", ssid, state.ap_password);
+        drawQr(canvas, qr_cache, cached_qr_str, qr_len, line, 30);
+        text(canvas, LampFonts::body(), error ? error : "Наведи камеру телефона", 120, 153, title);
+        snprintf(line, sizeof(line), "%s: %s", ssid, state.ap_password);
+        textFit(canvas, LampFonts::small(), line, 120, 172, 212, T::TEXT_SECONDARY);
+    }
+
+    // Код, який просить сторінка лампи в домашній мережі
+    inline void drawPortalCode(LGFX_Sprite& canvas, AppState& state, uint32_t now) {
+        static const Gfx::Ring s_ring(Gfx::CX, Gfx::CY, 114.0f, 4.0f);
+        const float left = constrain((float)(int32_t)(state.portal_code_until_ms - now) / 120000.0f, 0.0f, 1.0f);
+        canvas.fillScreen(T::BG_PRIMARY);
+        s_ring.fill(canvas, T::BG_SURFACE);
+        s_ring.progress(canvas, left, T::ACCENT_AMBER);
+        char half[4] = {0};
+        text(canvas, LampFonts::small(), "Код для сторінки", 120, 42, T::TEXT_SECONDARY);
+        memcpy(half, state.portal_code, 3);
+        text(canvas, LampFonts::clock(), half, 120, 90, T::TEXT_PRIMARY);
+        memcpy(half, state.portal_code + 3, 3);
+        text(canvas, LampFonts::clock(), half, 120, 152, T::TEXT_PRIMARY);
+        text(canvas, LampFonts::small(), "Це не ти? Не вводь", 120, 200, T::ACCENT_WARM);
+    }
+
+    inline void drawOnboardingWizard(LGFX_Sprite& canvas, LGFX_Sprite& qr_cache, char* cached_qr_str, size_t qr_len, AppState& state) {
+        canvas.fillScreen(T::BG_PRIMARY);
+        constexpr int BTN_Y = 197;
+
+        switch (state.onboarding_step) {
             case OnboardingStep::WIZ_STEP_WELCOME_SOUND: {
-                canvas.setFont(&UkrainianFont12Bold);
-                canvas.setTextColor(HallmarkTheme::ACCENT_AMBER);
-                canvas.drawString("WELCOME TO MAGICBOX", 120, 30);
+                Gfx::aura(canvas, {58, 40, 29}, {4, 3, 3});
+                drawBezel(canvas);
+                text(canvas, LampFonts::title(), "Привіт!", 120, 46, T::TEXT_PRIMARY);
 
-                // Іконка динаміка в центрі
-                canvas.drawCircle(120, 86, 32, HallmarkTheme::BORDER_HAIRLINE);
-                canvas.fillCircle(120, 86, 26, HallmarkTheme::BG_SURFACE);
-                canvas.drawCircle(120, 86, 26, HallmarkTheme::ACCENT_COOL);
-
-                canvas.setFont(&fonts::FreeSansBold12pt7b);
-                canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-                canvas.drawString("SOUND?", 120, 86);
-
-                canvas.setFont(&UkrainianFont14);
-                canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-                canvas.drawString("Увімкнути звук шкатулки?", 120, 130);
-
-                canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-                canvas.drawString("М'які кліки та теплі мелодії", 120, 150);
-
-                // Дві капсули-підказки над кнопками
-                canvas.fillRoundRect(22, 186, 88, 26, 13, HallmarkTheme::BG_SURFACE);
-                canvas.drawRoundRect(22, 186, 88, 26, 13, HallmarkTheme::ACCENT_DANGER);
-                canvas.setTextColor(HallmarkTheme::ACCENT_DANGER);
-                canvas.drawString("◄ ТИША", 66, 199);
-
-                canvas.fillRoundRect(130, 186, 88, 26, 13, HallmarkTheme::BG_SURFACE);
-                canvas.drawRoundRect(130, 186, 88, 26, 13, HallmarkTheme::ACCENT_SUCCESS);
-                canvas.setTextColor(HallmarkTheme::ACCENT_SUCCESS);
-                canvas.drawString("ЗВУК ►", 174, 199);
+                // Динамік, від якого розходяться хвилі
+                const float w = (sinf((float)millis() * 0.004f) + 1.0f) * 0.5f;
+                Gfx::roundRect(canvas, 99, 80, 12, 16, 2.0f, T::ACCENT_AMBER);
+                Gfx::triangle(canvas, 104, 88, 121, 73, 121, 103, T::ACCENT_AMBER);
+                for (int i = 0; i < 2; ++i) {
+                    const float r = 9.0f + i * 8.0f;
+                    const uint8_t a = (uint8_t)(255.0f - 130.0f * fabsf(w - (float)i));
+                    for (int k = -3; k < 3; ++k) {
+                        const float a0 = k * 0.25f, a1 = (k + 1) * 0.25f;
+                        Gfx::line(canvas, 122 + cosf(a0) * r, 88 + sinf(a0) * r, 122 + cosf(a1) * r, 88 + sinf(a1) * r, 2.6f, 2.6f, T::ACCENT_AMBER, a);
+                    }
+                }
+                text(canvas, LampFonts::body(), "Увімкнути звуки?", 120, 130, T::TEXT_PRIMARY);
+                text(canvas, LampFonts::small(), "Тихі кліки й теплі мелодії", 120, 152, T::TEXT_SECONDARY);
+                sideButton(canvas, false, 190, 78, "Тиша", T::TEXT_SECONDARY);
+                sideButton(canvas, true, 190, 78, "Звук", T::ACCENT_AMBER);
                 break;
             }
 
-            // Крок 2/2: Telegram Bot QR з deep-link claim (шкатулка вже онлайн у домашньому Wi-Fi!)
-            case OnboardingStep::WIZ_STEP_TG_BOT: {
-                canvas.setFont(&UkrainianFont12Bold);
-                canvas.setTextColor(HallmarkTheme::ACCENT_AMBER);
-                canvas.drawString("КРОК 2/2 | TELEGRAM-БОТ", 120, 22);
-
-                char qr_payload[160];
-                if (strlen(state.claim_secret) >= 4) {
-                    snprintf(qr_payload, sizeof(qr_payload), "https://t.me/SmartLampEdlerAGBot?start=c_%s", state.claim_secret);
-                } else {
-                    snprintf(qr_payload, sizeof(qr_payload), "https://t.me/SmartLampEdlerAGBot");
-                }
-
-                if (strcmp(qr_payload, cached_qr_str) != 0) {
-                    strncpy(cached_qr_str, qr_payload, qr_len - 1);
-                    cached_qr_str[qr_len - 1] = '\0';
-                    qr_cache.fillScreen(TFT_WHITE);
-                    qr_cache.qrcode(qr_payload, 5, 5, 100, 3);
-                }
-
-                canvas.fillRoundRect(70, 38, 100, 100, 8, HallmarkTheme::BG_SURFACE);
-                canvas.drawRoundRect(70, 38, 100, 100, 8, HallmarkTheme::BORDER_HAIRLINE);
-                qr_cache.pushSprite(&canvas, 70, 38);
-
-                canvas.setFont(&UkrainianFont14);
-                canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-                canvas.drawString("Скануй QR для прив'язки", 120, 148);
-
-                canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-                canvas.drawString("Натисни Start у Telegram-боті", 120, 166);
-
-                canvas.fillRoundRect(24, 186, 88, 26, 13, HallmarkTheme::BG_SURFACE);
-                canvas.drawRoundRect(24, 186, 88, 26, 13, HallmarkTheme::BORDER_HAIRLINE);
-                canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-                canvas.drawString("◄ WI-FI", 68, 199);
-
-                canvas.fillRoundRect(128, 186, 88, 26, 13, HallmarkTheme::BG_SURFACE);
-                canvas.drawRoundRect(128, 186, 88, 26, 13, HallmarkTheme::ACCENT_AMBER);
-                canvas.setTextColor(HallmarkTheme::ACCENT_AMBER);
-                canvas.drawString("ДАЛІ ►", 172, 199);
-                break;
-            }
-
-            // Крок 1/2: Точка доступу лампи для підключення до домашнього Wi-Fi
             case OnboardingStep::WIZ_STEP_WIFI_AP: {
-                canvas.setFont(&UkrainianFont12Bold);
-                canvas.setTextColor(HallmarkTheme::ACCENT_COOL);
-                canvas.drawString("КРОК 1/2 | ДОМАШНІЙ WI-FI", 120, 22);
-
-                const char* qr_payload = "WIFI:S:MagicBox-AP;T:nopass;;";
-                if (strcmp(qr_payload, cached_qr_str) != 0) {
-                    strncpy(cached_qr_str, qr_payload, qr_len - 1);
-                    cached_qr_str[qr_len - 1] = '\0';
-                    qr_cache.fillScreen(TFT_WHITE);
-                    qr_cache.qrcode(qr_payload, 5, 5, 100, 3);
-                }
-
-                canvas.fillRoundRect(70, 38, 100, 100, 8, HallmarkTheme::BG_SURFACE);
-                canvas.drawRoundRect(70, 38, 100, 100, 8, HallmarkTheme::BORDER_HAIRLINE);
-                qr_cache.pushSprite(&canvas, 70, 38);
-
-                canvas.setFont(&UkrainianFont14);
-                canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-                canvas.drawString("Скануй та обери свій Wi-Fi", 120, 148);
-
-                canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-                canvas.drawString("MagicBox-AP • 192.168.4.1", 120, 166);
-
-                canvas.fillRoundRect(24, 186, 88, 26, 13, HallmarkTheme::BG_SURFACE);
-                canvas.drawRoundRect(24, 186, 88, 26, 13, HallmarkTheme::BORDER_HAIRLINE);
-                canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-                canvas.drawString("◄ НАЗАД", 68, 199);
-
-                canvas.fillRoundRect(128, 186, 88, 26, 13, HallmarkTheme::BG_SURFACE);
-                canvas.drawRoundRect(128, 186, 88, 26, 13, HallmarkTheme::ACCENT_COOL);
-                canvas.setTextColor(HallmarkTheme::ACCENT_COOL);
-                canvas.drawString("ДАЛІ ►", 172, 199);
+                text(canvas, LampFonts::small(), "Крок 1 з 2", 120, 17, T::ACCENT_AMBER);
+                drawHotspot(canvas, qr_cache, cached_qr_str, qr_len, state);
+                sideButton(canvas, false, BTN_Y + 2, 74, "Назад", T::TEXT_SECONDARY);
+                sideButton(canvas, true, BTN_Y + 2, 82, "Пізніше", T::TEXT_SECONDARY);
                 break;
             }
 
-            // Крок 3: Анімація з'єднання з домашнім Wi-Fi та хмарою
+            case OnboardingStep::WIZ_STEP_TG_BOT: {
+                char payload[160];
+                snprintf(payload, sizeof(payload), "https://t.me/%s?start=c_%s", state.bot_name, state.claim_secret);
+                text(canvas, LampFonts::small(), "Крок 2 з 2", 120, 17, T::ACCENT_AMBER);
+                drawQr(canvas, qr_cache, cached_qr_str, qr_len, payload, 30);
+                text(canvas, LampFonts::body(), "Прив'яжи Telegram", 120, 153, T::TEXT_PRIMARY);
+                text(canvas, LampFonts::small(), "Наведи камеру, потім Start", 120, 172, T::TEXT_SECONDARY);
+                sideButton(canvas, false, BTN_Y + 2, 74, "Wi-Fi", T::TEXT_SECONDARY);
+                sideButton(canvas, true, BTN_Y + 2, 82, "Пізніше", T::TEXT_SECONDARY);
+                break;
+            }
+
             case OnboardingStep::WIZ_STEP_CONNECTING: {
-                canvas.setFont(&UkrainianFont12Bold);
-                canvas.setTextColor(HallmarkTheme::ACCENT_COOL);
-                canvas.drawString("ПІДКЛЮЧЕННЯ ДО ХМАРИ", 120, 24);
-
-                uint32_t phase = (millis() / 25) % 360;
-                canvas.drawCircle(120, 90, 36, HallmarkTheme::BORDER_HAIRLINE);
-                canvas.drawArc(120, 90, 36, 33, phase, (phase + 120) % 360, HallmarkTheme::ACCENT_COOL);
-                canvas.fillCircle(120, 90, 24, HallmarkTheme::BG_SURFACE);
-
-                canvas.setFont(&fonts::FreeSansBold12pt7b);
-                canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-                canvas.drawString("...", 120, 88);
-
-                canvas.setFont(&UkrainianFont12Bold);
-                canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-                canvas.drawString(state.wifi_connected ? "Wi-Fi підключено ✓" : "З'єднання з Wi-Fi...", 120, 142);
-
-                canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-                canvas.drawString("З'єднуюсь із сервером...", 120, 162);
-
-                canvas.fillRoundRect(24, 186, 88, 26, 13, HallmarkTheme::BG_SURFACE);
-                canvas.drawRoundRect(24, 186, 88, 26, 13, HallmarkTheme::BORDER_HAIRLINE);
-                canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-                canvas.drawString("◄ WI-FI", 68, 199);
+                static const Gfx::Ring s_ring(119.5f, 88.0f, 34.0f, 4.0f);
+                const bool wifi = state.wifi_connected;
+                const bool silent = wifi && millis() - state.wifi_joined_ms > Config::SERVER_SILENT_MS;
+                drawBezel(canvas);
+                s_ring.fill(canvas, T::BORDER_HAIRLINE);
+                if (!silent) s_ring.glow(canvas, (float)(millis() % 1400) / 1400.0f, 0.3f, T::ACCENT_AMBER);
+                if (wifi) check(canvas, 119.0f, 88.0f, T::ACCENT_SUCCESS);
+                text(canvas, LampFonts::body(), silent ? "Сервер мовчить" : wifi ? "Wi-Fi підключено" : "Підключаюсь до Wi-Fi", 120, 146, T::TEXT_PRIMARY);
+                text(canvas, LampFonts::small(), silent ? "Лампа працює й без нього" : wifi ? "Знайомлюся із сервером…" : "Зазвичай до 20 секунд", 120, 168, T::TEXT_SECONDARY);
+                sideButton(canvas, false, BTN_Y, 74, "Wi-Fi", T::TEXT_SECONDARY);
+                if (silent) sideButton(canvas, true, BTN_Y, 74, "Далі", T::ACCENT_AMBER);
                 break;
             }
 
-            // Крок 4: Екран очікування налаштування в боті + живий чекліст su
             case OnboardingStep::WIZ_STEP_WAITING_CHECKLIST: {
-                canvas.setFont(&UkrainianFont12Bold);
-                canvas.setTextColor(HallmarkTheme::ACCENT_AMBER);
-                canvas.drawString("ШКАТУЛКА ОНЛАЙН ✨", 120, 20);
-
-                // Картка чекліста
-                canvas.fillRoundRect(20, 34, 200, 142, 10, HallmarkTheme::BG_SURFACE);
-                canvas.drawRoundRect(20, 34, 200, 142, 10, HallmarkTheme::BORDER_HAIRLINE);
-
-                uint8_t su = state.setup_bitmask;
-                bool s_wifi = (su & 0x01) || state.wifi_connected;
-                bool s_pair = (su & 0x02);
-                bool s_mood = (su & 0x04);
-                bool s_sp   = (su & 0x08) || state.sp_linked;
-                bool s_cal  = (su & 0x10) || state.cal_active;
-
-                auto drawItem = [&](int y, const char* name, bool done) {
-                    canvas.setFont(&UkrainianFont12Bold);
-                    canvas.setTextColor(done ? HallmarkTheme::ACCENT_SUCCESS : HallmarkTheme::TEXT_SECONDARY);
-                    canvas.drawString(done ? "✓" : "○", 36, y);
-                    canvas.setTextColor(done ? HallmarkTheme::TEXT_PRIMARY : HallmarkTheme::TEXT_SECONDARY);
-                    canvas.setTextDatum(textdatum_t::middle_left);
-                    canvas.drawString(name, 50, y);
-                    canvas.setTextDatum(textdatum_t::middle_center);
+                drawBezel(canvas);
+                text(canvas, LampFonts::title(), "Лампа онлайн", 120, 43, T::TEXT_PRIMARY);
+                const uint8_t su = state.setup_bitmask;
+                const struct { const char* name; bool done; } items[5] = {
+                    { "Wi-Fi",              (su & 0x01) || state.wifi_connected },
+                    { "Telegram-бот",       (su & 0x02) != 0 },
+                    { "Світло",             (su & 0x04) != 0 },
+                    { "Музика Spotify",     (su & 0x08) || state.sp_linked },
+                    { "Календар",           (su & 0x10) || state.cal_active },
                 };
-
-                drawItem(50,  "Wi-Fi зв'язок", s_wifi);
-                drawItem(74,  "Прив'язка бота", s_pair);
-                drawItem(98,  "Атмосфера лампи", s_mood);
-                drawItem(122, "Музика Spotify", s_sp);
-                drawItem(146, "Розклад & Календар", s_cal);
-
-                canvas.fillRoundRect(128, 186, 92, 26, 13, HallmarkTheme::BG_SURFACE);
-                canvas.drawRoundRect(128, 186, 92, 26, 13, HallmarkTheme::BORDER_HAIRLINE);
-                canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-                canvas.drawString("ПІЗНІШЕ ►", 174, 199);
+                for (int i = 0; i < 5; ++i) {
+                    const int y = 72 + i * 23;
+                    if (items[i].done) {
+                        Gfx::disc(canvas, 62, y, 8.0f, Gfx::mix(T::BG_PRIMARY, T::ACCENT_SUCCESS, 70));
+                        check(canvas, 61.5f, (float)y, T::ACCENT_SUCCESS);
+                    } else {
+                        Gfx::circle(canvas, 62, y, 7.0f, 1.6f, T::BORDER_ACTIVE);
+                    }
+                    text(canvas, LampFonts::body(), items[i].name, 80, y - 1, items[i].done ? T::TEXT_PRIMARY : T::TEXT_SECONDARY, textdatum_t::middle_left);
+                }
+                sideButton(canvas, true, BTN_Y, 82, "Пізніше", T::TEXT_SECONDARY);
                 break;
             }
 
-            // Крок 5: Завершено! Перехід на робочий стіл
             case OnboardingStep::WIZ_STEP_DONE: {
-                canvas.drawArc(120, 120, 116, 112, 0, 360, HallmarkTheme::ACCENT_SUCCESS);
-
-                canvas.setFont(&UkrainianFont16Bold);
-                canvas.setTextColor(HallmarkTheme::ACCENT_SUCCESS);
-                canvas.drawString("ВІТАЮ! ✨", 120, 78);
-
-                canvas.setFont(&UkrainianFont14);
-                canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-                canvas.drawString("ШКАТУЛКА ГОТОВА", 120, 106);
-
-                canvas.setFont(&UkrainianFont12Bold);
-                canvas.setTextColor(HallmarkTheme::ACCENT_COOL);
-                canvas.drawString("Приємного користування", 120, 134);
-
-                canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-                canvas.drawString("Запуск годинника...", 120, 160);
-
-                canvas.fillRoundRect(136, 188, 80, 24, 12, HallmarkTheme::BG_SURFACE);
-                canvas.drawRoundRect(136, 188, 80, 24, 12, HallmarkTheme::ACCENT_SUCCESS);
-                canvas.setTextColor(HallmarkTheme::ACCENT_SUCCESS);
-                canvas.drawString("ПОЧАТИ ►", 176, 200);
+                // Останній екран: що роблять кнопки. Далі лампа вже нічого не пояснює
+                Gfx::aura(canvas, {58, 40, 29}, {4, 3, 3});
+                drawBezel(canvas);
+                text(canvas, LampFonts::title(), "Усе готово", 120, 42, T::TEXT_PRIMARY);
+                static const struct { int8_t dx, dy; const char* what; const char* how; } HINTS[3] = {
+                    { 0, -1, "Світло",            "Довго: вимкнути" },
+                    {-1,  0, "Наступний екран",   "Довго: нічний режим" },
+                    { 1,  0, "Яскравість",        "Довго: звук дотику" },
+                };
+                for (int i = 0; i < 3; ++i) {
+                    const auto& h = HINTS[i];
+                    const float x = 47.0f, y = 77.0f + i * 38.0f, s = 5.0f;
+                    Gfx::disc(canvas, x, y, 13.0f, Gfx::mix(T::BG_PRIMARY, T::ACCENT_AMBER, 60));
+                    if (h.dy) Gfx::triangle(canvas, x - s, y + 3, x, y - 5, x + s, y + 3, T::ACCENT_AMBER);
+                    else Gfx::triangle(canvas, x - 3 * h.dx, y - s, x + 5 * h.dx, y, x - 3 * h.dx, y + s, T::ACCENT_AMBER);
+                    text(canvas, LampFonts::body(), h.what, 68, (int)y - 8, T::TEXT_PRIMARY, textdatum_t::middle_left);
+                    text(canvas, LampFonts::small(), h.how, 68, (int)y + 9, T::TEXT_SECONDARY, textdatum_t::middle_left);
+                }
+                sideButton(canvas, true, BTN_Y, 82, "Почати", T::ACCENT_SUCCESS);
                 break;
             }
         }
     }
 
-    // 3. SYS_NETWORK_DIAG (Сервісне вікно діагностики та Web Studio)
-    inline void drawNetworkDiag(
-        LGFX_Sprite& canvas,
-        LGFX_Sprite& qr_cache,
-        char* cached_qr_str,
-        size_t qr_len,
-        AppState& state
-    ) {
-        canvas.fillScreen(HallmarkTheme::BG_PRIMARY);
-        drawPerimeterTicks(canvas);
-
-        char ssid[33], ip[20];
+    inline void drawNetworkDiag(LGFX_Sprite& canvas, LGFX_Sprite& qr_cache, char* cached_qr_str, size_t qr_len, AppState& state) {
+        canvas.fillScreen(T::BG_PRIMARY);
+        char ssid[33], ip[20], buf[80];
         state.getNetworkInfo(ssid, sizeof(ssid), ip, sizeof(ip));
 
-        char qr_payload[80];
-        snprintf(qr_payload, sizeof(qr_payload), "http://%s/", ip);
-
-        canvas.setFont(&UkrainianFont12Bold);
-        canvas.setTextColor(state.oracle_online ? HallmarkTheme::ACCENT_SUCCESS : HallmarkTheme::ACCENT_COOL);
-        char diag_hdr[44];
-        snprintf(diag_hdr, sizeof(diag_hdr), "DIAG | %s", Config::FW_VERSION);
-        canvas.drawString(diag_hdr, 120, 26);
-
-        if (strcmp(qr_payload, cached_qr_str) != 0) {
-            strncpy(cached_qr_str, qr_payload, qr_len - 1);
-            cached_qr_str[qr_len - 1] = '\0';
-            qr_cache.fillScreen(TFT_WHITE);
-            qr_cache.qrcode(qr_payload, 5, 5, 100, 3);
+        if (state.ap_mode_active) {
+            text(canvas, LampFonts::small(), "Точка доступу", 120, 17, T::ACCENT_AMBER);
+            drawHotspot(canvas, qr_cache, cached_qr_str, qr_len, state);
+            text(canvas, LampFonts::small(), "Дотик: вихід", 120, 206, T::ACCENT_WARM);
+            return;
         }
+        text(canvas, LampFonts::small(), state.oracle_online ? "Онлайн" : "Без сервера", 120, 17,
+             state.oracle_online ? T::ACCENT_SUCCESS : T::ACCENT_AMBER);
+        snprintf(buf, sizeof(buf), "http://%s/", ip);
+        drawQr(canvas, qr_cache, cached_qr_str, qr_len, buf, 30);
 
-        // QR-код у рамці
-        canvas.fillRoundRect(75, 42, 90, 90, 6, HallmarkTheme::BG_SURFACE);
-        canvas.drawRoundRect(75, 42, 90, 90, 6, HallmarkTheme::BORDER_HAIRLINE);
-        qr_cache.pushSprite(&canvas, 75, 42);
-
-        canvas.setFont(&UkrainianFont12Bold);
-        canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-        canvas.drawString(ssid, 120, 142);
-
-        canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-        char net_line[64];
-        snprintf(net_line, sizeof(net_line), "%s | %d dBm", ip, state.wifi_rssi);
-        canvas.drawString(net_line, 120, 160);
-
-        char mem_line[64];
-        snprintf(mem_line, sizeof(mem_line), "WS:%s (rec:%u) | PSRAM: %lu MB",
-                 state.oracle_online ? "ON" : "OFF",
-                 (unsigned int)state.ws_reconnect_cnt,
-                 (unsigned long)(ESP.getFreePsram() / (1024 * 1024)));
-        canvas.drawString(mem_line, 120, 178);
-
-        canvas.setFont(&UkrainianFont12Bold);
-        canvas.setTextColor(HallmarkTheme::ACCENT_WARM);
-        canvas.drawString("Клікніть будь-яку кнопку для виходу", 120, 202);
+        textFit(canvas, LampFonts::body(), ssid, 120, 153, 180, T::TEXT_PRIMARY);
+        snprintf(buf, sizeof(buf), "%s, %d dBm", ip, (int)state.wifi_rssi);
+        text(canvas, LampFonts::small(), buf, 120, 172, T::TEXT_SECONDARY);
+        snprintf(buf, sizeof(buf), "%s, обривів: %u", Config::FW_VERSION, (unsigned)state.ws_reconnect_cnt);
+        text(canvas, LampFonts::small(), buf, 120, 190, T::TEXT_SECONDARY);
+        text(canvas, LampFonts::small(), "Дотик: вихід", 120, 211, T::ACCENT_WARM);
     }
 
-    // OTA екран оновлення
     inline void drawOta(LGFX_Sprite& canvas, AppState& state) {
-        canvas.fillScreen(HallmarkTheme::BG_PRIMARY);
-        drawPerimeterTicks(canvas);
-
+        static const Gfx::Ring s_ring(Gfx::CX, Gfx::CY, 108.0f, 7.0f);
         const uint8_t pct = state.ota_progress.load();
-        int angle = 180 + (int)(pct * 3.6f);
-        canvas.drawArc(120, 120, 108, 105, 0, 360, HallmarkTheme::BORDER_HAIRLINE);
-        canvas.drawArc(120, 120, 108, 105, 180, angle, HallmarkTheme::ACCENT_SUCCESS);
+        canvas.fillScreen(T::BG_PRIMARY);
+        s_ring.fill(canvas, T::BG_SURFACE);
+        s_ring.progress(canvas, pct / 100.0f, T::ACCENT_SUCCESS);
 
-        canvas.setFont(&UkrainianFont12Bold);
-        canvas.setTextColor(HallmarkTheme::ACCENT_COOL);
-        canvas.drawString("UPDATING FIRMWARE", 120, 70);
-
-        canvas.setFont(&fonts::FreeSansBold24pt7b);
-        canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-        char p_txt[12];
-        snprintf(p_txt, sizeof(p_txt), "%u%%", (unsigned)pct);
-        canvas.drawString(p_txt, 120, 118);
-
-        canvas.setFont(&UkrainianFont12Bold);
-        canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-        canvas.drawString("НЕ ВИМИКАЙТЕ ЖИВЛЕННЯ", 120, 162);
+        char buf[8];
+        snprintf(buf, sizeof(buf), "%u%%", (unsigned)pct);
+        text(canvas, LampFonts::small(), "Оновлення", 120, 66, T::TEXT_SECONDARY);
+        text(canvas, LampFonts::clock(), buf, 120, 116, T::TEXT_PRIMARY);
+        text(canvas, LampFonts::small(), "Не вимикай живлення", 120, 168, T::ACCENT_AMBER);
     }
 
-    // ========================================================================
-    // РІВЕНЬ Б: ОСНОВНІ 4 ВІКНА-ЗАСТАВКИ (SCREEN_COUNT = 4)
-    // ========================================================================
+    // ======================================================================== Екран 1: час і клімат
 
-    // ВІКНО 1: SCREEN_CLIMATE (Prestige Horology & Microclimate Dial — 10 FPS)
+    // Найближча подія займає місце показників: час великими цифрами й назва у два рядки
+    inline void drawClimateEvent(LGFX_Sprite& canvas, const char* at, const char* name, bool soon) {
+        const bool digits = at[0] >= '0' && at[0] <= '9';   // «весь день» пишемо текстовим шрифтом
+        text(canvas, digits ? LampFonts::metric() : LampFonts::title(), at, 120, 142, soon ? T::ACCENT_AMBER : T::TEXT_PRIMARY);
+        char lines[2][64];
+        const uint8_t n = wrapText(canvas, LampFonts::body(), name, 170, lines);
+        size_t shown = 0;
+        for (uint8_t i = 0; i < n; ++i) shown += strlen(lines[i]) + 1;
+        if (n == 1) {
+            text(canvas, LampFonts::body(), lines[0], 120, 174, T::TEXT_PRIMARY);
+            return;
+        }
+        text(canvas, LampFonts::body(), lines[0], 120, 168, T::TEXT_PRIMARY);
+        if (shown < strlen(name)) strncat(lines[1], " …", sizeof(lines[1]) - strlen(lines[1]) - 1);
+        textFit(canvas, LampFonts::body(), lines[1], 120, 190, 150, T::TEXT_PRIMARY);
+    }
+
+    // Нижній рядок показує по черзі все, що зараз має значення
+    inline void drawClimateFooter(LGFX_Sprite& canvas, AppState& state, uint32_t now, uint16_t accent) {
+        enum Item : uint8_t { WEATHER, SLEEP, OFFLINE, LIGHT };
+        Item items[4];
+        uint8_t n = 0;
+        const uint16_t sleep_min = state.getSleepTimerRemainingMin();
+        if (state.outdoor_temp < 900.0f && hasRoomClimate(state)) items[n++] = WEATHER;
+        if (sleep_min > 0)                                        items[n++] = SLEEP;
+        if (!state.oracle_online && state.onboarded)              items[n++] = OFFLINE;
+        if (n == 0)                                               items[n++] = LIGHT;
+
+        constexpr int Y = 194;
+        char buf[96];
+        switch (items[(now / 5000UL) % n]) {
+            case WEATHER: {
+                const Sky sky = skyFromText(state.outdoor_desc);
+                char t[16];
+                formatTemp(t, sizeof(t), state.outdoor_temp, false);
+                snprintf(buf, sizeof(buf), "%s, %s", t, skyWord(sky));
+                canvas.setFont(LampFonts::body());
+                const int w = canvas.textWidth(buf);
+                skyIcon(canvas, sky, 120.0f - w * 0.5f - 6.0f, (float)Y);
+                text(canvas, LampFonts::body(), buf, 131, Y - 1, T::TEXT_PRIMARY);
+                break;
+            }
+            case SLEEP:
+                snprintf(buf, sizeof(buf), "Сон через %u хв", (unsigned)sleep_min);
+                text(canvas, LampFonts::body(), buf, 120, Y - 1, accent);
+                break;
+            case OFFLINE:
+                text(canvas, LampFonts::body(), state.wifi_connected ? "Немає сервера" : "Немає Wi-Fi", 120, Y - 1, T::ACCENT_AMBER);
+                break;
+            case LIGHT:
+                text(canvas, LampFonts::body(), getLightModeName(state.light_mode), 120, Y - 1, T::TEXT_PRIMARY);
+                break;
+        }
+    }
+
     inline void drawClimate(LGFX_Sprite& canvas, AppState& state) {
-        // 1. Фон циферблата (Два стилі: 0 — Глибокий графіт, 1 — Жива аура)
-        uint32_t c_now = millis();
-        uint16_t cap_bg = HallmarkTheme::BG_SURFACE;
-        uint16_t cap_border = HallmarkTheme::BORDER_HAIRLINE;
-        uint16_t aura_accent = HallmarkTheme::ACCENT_AMBER;
-        uint16_t date_col = HallmarkTheme::ACCENT_AMBER;
-        uint16_t sec_col = HallmarkTheme::ACCENT_AMBER;
-        uint16_t room_tag_col = HallmarkTheme::TEXT_SECONDARY;
+        const uint32_t now = millis();
+        uint16_t accent = T::ACCENT_AMBER;
 
         if (state.climate_bg_style == 1) {
-            // Стиль 1: Жива аура (м'яке дихання в тон Spotify або поточної атмосфери світла)
-            float breathe = (sinf((float)c_now * 0.002f) + 1.0f) * 0.5f;
-            uint8_t base_r = state.ambi_r, base_g = state.ambi_g, base_b = state.ambi_b;
-            if (base_r == 0 && base_g == 0 && base_b == 0) {
-                base_r = 54; base_g = 48; base_b = 44;
-            }
-            uint8_t bg_r = (uint8_t)(base_r * 0.12f);
-            uint8_t bg_g = (uint8_t)(base_g * 0.12f);
-            uint8_t bg_b = (uint8_t)(base_b * 0.12f);
-            canvas.fillScreen(canvas.color565(bg_r, bg_g, bg_b));
-
-            // Концентричний оксамитовий ореол від центру (120, 120)
-            for (int ring = 4; ring >= 1; ring--) {
-                int r_px = 30 + ring * 22 + (int)(breathe * 6.0f);
-                float f = (0.16f + (float)(5 - ring) * 0.05f) * (0.85f + breathe * 0.3f);
-                uint8_t rr = (uint8_t)constrain(base_r * f, 0.0f, 255.0f);
-                uint8_t gg = (uint8_t)constrain(base_g * f, 0.0f, 255.0f);
-                uint8_t bb = (uint8_t)constrain(base_b * f, 0.0f, 255.0f);
-                canvas.fillCircle(120, 120, r_px, canvas.color565(rr, gg, bb));
-            }
-
-            // Матові напівпрозорі капсули в тон живої аури
-            cap_bg = canvas.color565((uint8_t)(base_r * 0.22f), (uint8_t)(base_g * 0.22f), (uint8_t)(base_b * 0.22f));
-            cap_border = canvas.color565((uint8_t)constrain(base_r * 0.55f, 0.0f, 255.0f), 
-                                        (uint8_t)constrain(base_g * 0.55f, 0.0f, 255.0f), 
-                                        (uint8_t)constrain(base_b * 0.55f, 0.0f, 255.0f));
-
-            // Світловий гармонійний акцент аури для дати, секундної мітки та бейджів
-            uint8_t ar = (uint8_t)constrain(base_r * 0.85f + 70.0f, 0.0f, 255.0f);
-            uint8_t ag = (uint8_t)constrain(base_g * 0.85f + 70.0f, 0.0f, 255.0f);
-            uint8_t ab = (uint8_t)constrain(base_b * 0.85f + 70.0f, 0.0f, 255.0f);
-            aura_accent = canvas.color565(ar, ag, ab);
-            date_col = aura_accent;
-            sec_col = aura_accent;
-            room_tag_col = aura_accent;
+            // «Жива аура»: світіння дихає в тон музики або поточного медіа
+            float r = state.ambi_r, g = state.ambi_g, b = state.ambi_b;
+            if (r + g + b < 12.0f) { r = 54; g = 48; b = 44; }
+            const float f = 0.40f + 0.07f * sinf((float)now * 0.0015f);
+            Gfx::aura(canvas, {(uint8_t)(r * f), (uint8_t)(g * f), (uint8_t)(b * f)},
+                              {(uint8_t)(r * 0.07f), (uint8_t)(g * 0.07f), (uint8_t)(b * 0.07f)});
+            accent = Gfx::pack((uint8_t)min(255.0f, r * 0.7f + 90.0f), (uint8_t)min(255.0f, g * 0.7f + 90.0f), (uint8_t)min(255.0f, b * 0.7f + 90.0f));
         } else {
-            // Стиль 0: Глибокий швейцарський графіт (максимальний контраст і читабельність)
-            canvas.fillScreen(canvas.color565(12, 14, 18));
+            Gfx::aura(canvas, {38, 32, 27}, {5, 4, 4});
         }
+        drawBezel(canvas, currentSecond(state), accent);
 
-        // 2. Годинникові засічки по периметру (Радіус 112..118 px) + адаптивна секундна мітка
-        int sec = 0;
+        // Дата
+        char buf[48];
         if (state.time_synced) {
-            time_t now_t = time(nullptr);
-            struct tm* t_m = localtime(&now_t);
-            if (t_m) sec = t_m->tm_sec;
-        }
-        drawPerimeterTicks(canvas, sec, sec_col);
-
-        // ====================================================================
-        // ЯРУС 1: ВЕРХНІЙ КУПОЛ (Y = 36..56) — ЧАС ТА ДАТА
-        // ====================================================================
-        char t_buf[16];
-        if (state.time_synced) {
-            state.getTimeString(t_buf, sizeof(t_buf));
+            static const char* const DAYS[7] = {"неділя", "понеділок", "вівторок", "середа", "четвер", "п'ятниця", "субота"};
+            static const char* const MONTHS[12] = {"січня", "лютого", "березня", "квітня", "травня", "червня",
+                                                   "липня", "серпня", "вересня", "жовтня", "листопада", "грудня"};
+            const time_t t = time(nullptr);
+            struct tm tm_info;
+            localtime_r(&t, &tm_info);
+            snprintf(buf, sizeof(buf), "%s, %d %s", DAYS[constrain(tm_info.tm_wday, 0, 6)], tm_info.tm_mday, MONTHS[constrain(tm_info.tm_mon, 0, 11)]);
         } else {
-            strncpy(t_buf, "--:--", sizeof(t_buf));
+            snprintf(buf, sizeof(buf), "%s", state.wifi_connected ? "синхронізую час" : "без мережі");
         }
-        canvas.setFont(&fonts::FreeSansBold18pt7b);
-        canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.setTextColor(TFT_WHITE);
-        canvas.drawString(t_buf, 120, 38);
+        text(canvas, LampFonts::small(), buf, 120, 46, accent);
+        if (state.dnd_mode) moon(canvas, 120.0f, 26.0f, T::TEXT_SECONDARY, Gfx::pack(12, 10, 9));
 
-        // Дата під часом (Українська локалізація: "СБ, 7 ЛИС")
-        char date_buf[28] = "";
-        if (state.time_synced) {
-            time_t now_t = time(nullptr);
-            struct tm* tm_info = localtime(&now_t);
-            if (tm_info) {
-                static const char* const W_DAYS[] = {"НД", "ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ"};
-                static const char* const MONTHS[] = {"СІЧ", "ЛЮТ", "БЕР", "КВІ", "ТРА", "ЧЕР", "ЛИП", "СЕР", "ВЕР", "ЖОВ", "ЛИС", "ГРУ"};
-                int wd = constrain(tm_info->tm_wday, 0, 6);
-                int mo = constrain(tm_info->tm_mon, 0, 11);
-                snprintf(date_buf, sizeof(date_buf), "%s, %d %s", W_DAYS[wd], tm_info->tm_mday, MONTHS[mo]);
-            }
-        }
-        if (date_buf[0] == '\0') {
-            strncpy(date_buf, "SMARTLAMP", sizeof(date_buf));
-        }
-        canvas.setFont(&UkrainianFont12Bold);
-        canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.setTextColor(date_col);
-        canvas.drawString(date_buf, 120, 58);
+        // Час
+        char t_buf[10];
+        state.getTimeString(t_buf, sizeof(t_buf));
+        text(canvas, LampFonts::clock(), state.time_synced ? t_buf : "--:--", 120, 90, T::TEXT_PRIMARY);
 
-        // ====================================================================
-        // ЯРУС 2: ЦЕНТРАЛЬНИЙ HERO-БЛОК — КІМНАТА (або ВУЛИЦЯ без датчиків)
-        // Строго по центру циферблата (X = 120), без фейкових 22.0°C!
-        // ====================================================================
-        const bool has_room_temp = state.sensors_valid || state.sht_connected;
-        const bool has_outdoor   = (state.outdoor_temp < 900.0f);
-        char num_buf[12];
-        const char* hero_tag = "КІМНАТА";
-
-        if (has_room_temp) {
-            float temp_val = state.temperature;
-            int t_int = (int)temp_val;
-            int t_dec = abs((int)(temp_val * 10.0f) - t_int * 10);
-            snprintf(num_buf, sizeof(num_buf), "%d.%d", t_int, t_dec);
-            hero_tag = "КІМНАТА";
-        } else if (has_outdoor) {
-            float temp_val = state.outdoor_temp;
-            int t_int = (int)temp_val;
-            int t_dec = abs((int)(temp_val * 10.0f) - t_int * 10);
-            snprintf(num_buf, sizeof(num_buf), "%d.%d", t_int, t_dec);
-            hero_tag = "ВУЛИЦЯ";
-        } else {
-            strncpy(num_buf, "--.-", sizeof(num_buf));
-            hero_tag = "ДАТЧИК";
+        // Подія: щоп'ятнадцять секунд на 5 с, а коли вже скоро, то постійно
+        char ev_name[sizeof(state.cal_summary)], ev_time[sizeof(state.cal_time)];
+        portENTER_CRITICAL(&state.mux);
+        const bool has_event = state.cal_active, soon = state.cal_is_soon;
+        memcpy(ev_name, state.cal_summary, sizeof(ev_name));
+        memcpy(ev_time, state.cal_time, sizeof(ev_time));
+        portEXIT_CRITICAL(&state.mux);
+        if (has_event && (soon || (now / 5000UL) % 3 == 2)) {
+            drawClimateEvent(canvas, ev_time, ev_name, soon);
+            return;
         }
 
-        canvas.setFont(&fonts::FreeSansBold24pt7b);
-        int w_num = canvas.textWidth(num_buf);
-        int deg_r = 3;
-        int deg_gap = 4;
-        canvas.setFont(&fonts::FreeSansBold18pt7b);
-        int w_c = canvas.textWidth("C");
-
-        int total_w = w_num + deg_gap + (deg_r * 2) + deg_gap + w_c;
-        int start_x = 120 - total_w / 2;
-        int base_y = 104;
-
-        // Число температури
-        canvas.setFont(&fonts::FreeSansBold24pt7b);
-        canvas.setTextDatum(textdatum_t::middle_left);
-        canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-        canvas.drawString(num_buf, start_x, base_y);
-
-        // Коло градуса (акуратне векторне коло замість відсутнього шрифтового квадрата [])
-        int deg_cx = start_x + w_num + deg_gap + deg_r;
-        int deg_cy = base_y - 12;
-        canvas.drawCircle(deg_cx, deg_cy, deg_r, HallmarkTheme::TEXT_PRIMARY);
-        canvas.drawCircle(deg_cx, deg_cy, deg_r - 1, HallmarkTheme::TEXT_PRIMARY);
-
-        // Літера C
-        canvas.setFont(&fonts::FreeSansBold18pt7b);
-        canvas.setTextDatum(textdatum_t::middle_left);
-        canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-        canvas.drawString("C", deg_cx + deg_r + deg_gap, base_y);
-
-        // Мікро-бейдж джерела температури строго по центру
-        canvas.fillRoundRect(92, 122, 56, 16, 8, cap_bg);
-        canvas.drawRoundRect(92, 122, 56, 16, 8, cap_border);
-        canvas.setFont(&UkrainianFont12Bold);
-        canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.setTextColor(room_tag_col);
-        canvas.drawString(hero_tag, 120, 130);
-
-        // ====================================================================
-        // ЯРУС 3: ДВІ СИМЕТРИЧНІ ПРЕСТИЖ-КАПСУЛИ (Y = 148..178, Висота 30 px)
-        // Вологість та тиск крупні, солідні, чітко читаються здалеку!
-        // ====================================================================
-
-        // Ліва капсула: Вологість (X = 22..116, ширина 94, висота 30)
-        canvas.fillSmoothRoundRect(22, 148, 94, 30, 10, cap_bg);
-        canvas.drawRoundRect(22, 148, 94, 30, 10, cap_border);
-
-        // Іконка-крапелька
-        int cx = 38, cy = 163;
-        canvas.fillCircle(cx, cy + 2, 3, HallmarkTheme::ACCENT_COOL);
-        canvas.fillTriangle(cx - 3, cy + 2, cx + 3, cy + 2, cx, cy - 4, HallmarkTheme::ACCENT_COOL);
-
-        char h_str[12];
+        // Показники: лише ті, що справді є
+        struct Metric { char value[16]; const char* label; uint16_t color; };
+        Metric m[3];
+        uint8_t n = 0;
+        if (hasRoomClimate(state)) {
+            formatTemp(m[n].value, sizeof(m[n].value), state.temperature, true);
+            m[n].label = "вдома";
+            m[n++].color = T::TEXT_PRIMARY;
+        } else if (state.outdoor_temp < 900.0f) {
+            formatTemp(m[n].value, sizeof(m[n].value), state.outdoor_temp, false);
+            m[n].label = "надворі";
+            m[n++].color = T::TEXT_PRIMARY;
+        }
         if (state.sht_connected) {
-            snprintf(h_str, sizeof(h_str), "%.0f%%", state.humidity);
-        } else {
-            strncpy(h_str, "--%", sizeof(h_str));
+            snprintf(m[n].value, sizeof(m[n].value), "%.0f%%", (float)state.humidity);
+            m[n].label = "вологість";
+            m[n++].color = T::ACCENT_COOL;
         }
-        canvas.setFont(&UkrainianFont16Bold);
-        canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.setTextColor(state.sht_connected ? HallmarkTheme::ACCENT_COOL : HallmarkTheme::TEXT_SECONDARY);
-        canvas.drawString(h_str, 77, 163);
-
-        // Права капсула: Атмосферний тиск (X = 124..218, ширина 94, висота 30)
-        canvas.fillSmoothRoundRect(124, 148, 94, 30, 10, cap_bg);
-        canvas.drawRoundRect(124, 148, 94, 30, 10, cap_border);
-
-        uint16_t p_col = !state.pressure_valid ? HallmarkTheme::TEXT_SECONDARY :
-                         ((state.pressure_diff >= 0.5f) ? HallmarkTheme::ACCENT_SUCCESS :
-                         ((state.pressure_diff <= -0.5f) ? HallmarkTheme::ACCENT_DANGER : 
-                          ((state.climate_bg_style == 1) ? aura_accent : HallmarkTheme::ACCENT_AMBER)));
-
-        // Стрілка тренду
-        int ax = 138, ay = 163;
-        if (state.pressure_valid && state.pressure_diff > 0.35f) {
-            canvas.drawLine(ax, ay + 4, ax, ay - 4, p_col);
-            canvas.drawLine(ax - 2, ay - 1, ax, ay - 4, p_col);
-            canvas.drawLine(ax + 2, ay - 1, ax, ay - 4, p_col);
-        } else if (state.pressure_valid && state.pressure_diff < -0.35f) {
-            canvas.drawLine(ax, ay - 4, ax, ay + 4, p_col);
-            canvas.drawLine(ax - 2, ay + 1, ax, ay + 4, p_col);
-            canvas.drawLine(ax + 2, ay + 1, ax, ay + 4, p_col);
-        } else {
-            canvas.drawLine(ax - 3, ay, ax + 3, ay, p_col);
-            canvas.drawLine(ax + 1, ay - 2, ax + 3, ay, p_col);
-            canvas.drawLine(ax + 1, ay + 2, ax + 3, ay, p_col);
-        }
-
-        char p_str[16];
         if (state.pressure_valid) {
-            snprintf(p_str, sizeof(p_str), "%.0f мм", state.pressure);
-        } else {
-            strncpy(p_str, "--- мм", sizeof(p_str));
+            snprintf(m[n].value, sizeof(m[n].value), "%.0f", (float)state.pressure);
+            const float d = state.pressure_diff;
+            m[n].label = d > 0.35f ? "мм ↑" : (d < -0.35f ? "мм ↓" : "мм");
+            m[n++].color = d <= -0.5f ? T::ACCENT_WARM : (d >= 0.5f ? T::ACCENT_SUCCESS : T::TEXT_PRIMARY);
         }
-        canvas.setFont(&UkrainianFont16Bold);
-        canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.setTextColor(p_col);
-        canvas.drawString(p_str, 177, 163);
-
-        // ====================================================================
-        // ЯРУС 4: ПОГОДА НА ВУЛИЦІ (Zero-Allocation C-string, без heap-фрагментації на 10 FPS)
-        // ====================================================================
-        const char* raw_desc = state.outdoor_desc;
-        const char* short_desc = "Хмарно";
-        if (raw_desc && raw_desc[0] != '\0') {
-            if (strstr(raw_desc, "хмарн") || strstr(raw_desc, "Хмарн") || strstr(raw_desc, "похмур") || strstr(raw_desc, "Похмур")) short_desc = "Хмарно";
-            else if (strstr(raw_desc, "ясн") || strstr(raw_desc, "Ясн")) short_desc = "Ясно";
-            else if (strstr(raw_desc, "злив") || strstr(raw_desc, "Злив")) short_desc = "Злива";
-            else if (strstr(raw_desc, "дощ") || strstr(raw_desc, "Дощ") || strstr(raw_desc, "мряк") || strstr(raw_desc, "Мряк")) short_desc = "Дощ";
-            else if (strstr(raw_desc, "сніг") || strstr(raw_desc, "Сніг")) short_desc = "Сніг";
-            else if (strstr(raw_desc, "туман") || strstr(raw_desc, "Туман") || strstr(raw_desc, "памороз")) short_desc = "Туман";
-            else if (strstr(raw_desc, "гроз") || strstr(raw_desc, "Гроз")) short_desc = "Гроза";
-            else short_desc = raw_desc;
+        if (n == 0) {
+            text(canvas, LampFonts::small(), "Датчики не відповідають", 120, 146, T::TEXT_SECONDARY);
         }
-
-        // Адаптивний колір для вуличної температури за рівнем тепла
-        uint16_t out_t_col = HallmarkTheme::TEXT_PRIMARY;
-        if (state.outdoor_temp < 900.0f) {
-            if (state.outdoor_temp <= 0.0f) {
-                out_t_col = canvas.color565(130, 205, 255); // Мороз / крижаний блакитний
-            } else if (state.outdoor_temp < 15.0f) {
-                out_t_col = canvas.color565(195, 225, 255); // Прохолодно / чисте сріблясте небо
-            } else if (state.outdoor_temp < 25.0f) {
-                out_t_col = HallmarkTheme::ACCENT_SUCCESS;  // Комфорт / весняна зелень
-            } else {
-                out_t_col = HallmarkTheme::ACCENT_AMBER;    // Тепло / бурштиновий
-            }
+        // Однакові проміжки між стовпчиками, а не між їхніми центрами: ширина в них різна
+        int w[3] = {0}, total = 0;
+        for (uint8_t i = 0; i < n; ++i) {
+            canvas.setFont(LampFonts::metric());
+            w[i] = canvas.textWidth(m[i].value);
+            canvas.setFont(LampFonts::small());
+            w[i] = max(w[i], (int)canvas.textWidth(m[i].label));
+            total += w[i];
+        }
+        const int gap = n == 3 ? 14 : 30;
+        int x = 120 - (total + gap * (n - 1)) / 2;
+        for (uint8_t i = 0; i < n; ++i) {
+            text(canvas, LampFonts::metric(), m[i].value, x + w[i] / 2, 141, m[i].color);
+            text(canvas, LampFonts::small(), m[i].label, x + w[i] / 2, 162, T::TEXT_SECONDARY);
+            x += w[i] + gap;
         }
 
-        // Нижня погодна капсула (X = 45..195, ширина 150, висота 24, радіус 12)
-        canvas.fillSmoothRoundRect(45, 184, 150, 24, 12, cap_bg);
-        canvas.drawRoundRect(45, 184, 150, 24, 12, cap_border);
-
-        char out_cap_txt[48];
-        if (has_room_temp && has_outdoor) {
-            snprintf(out_cap_txt, sizeof(out_cap_txt), "Вулиця: %+.0f°C · %s", state.outdoor_temp, short_desc);
-        } else if (!has_room_temp && has_outdoor) {
-            snprintf(out_cap_txt, sizeof(out_cap_txt), "%s · %s", short_desc, CommandRouter::getModeNameUa(state.light_mode));
-        } else {
-            snprintf(out_cap_txt, sizeof(out_cap_txt), "%s", CommandRouter::getModeNameUa(state.light_mode));
-        }
-
-        canvas.setFont(&UkrainianFont12Bold);
-        if (canvas.textWidth(out_cap_txt) > 138 && has_outdoor) {
-            snprintf(out_cap_txt, sizeof(out_cap_txt), "%+.0f°C · %s", state.outdoor_temp, short_desc);
-        }
-
-        canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.setTextColor(out_t_col);
-        canvas.drawString(out_cap_txt, 120, 196);
+        drawClimateFooter(canvas, state, now, accent);
     }
 
-    // ВІКНО 2: SCREEN_LIVING_GIF    // ВІКНО 2: SCREEN_LIVING_GIF (Постійна GIF-Заставка LittleFS + Процедурний маятник Hallmark)
+    // ======================================================================== Екран 2: жива заставка
+
+    // Аналоговий годинник, поки власної заставки ще немає
+    inline void drawAnalogClock(LGFX_Sprite& canvas, AppState& state, uint32_t now) {
+        Gfx::aura(canvas, {46, 36, 29}, {6, 5, 4});
+        drawBezel(canvas);
+        float h = 10.0f, m = 9.0f, s = (float)(now % 60000UL) / 1000.0f;
+        if (state.time_synced) {
+            const time_t t = time(nullptr);
+            struct tm tm_info;
+            localtime_r(&t, &tm_info);
+            static int s_sec = -1;
+            static uint32_t s_sec_ms = 0;
+            if (tm_info.tm_sec != s_sec) { s_sec = tm_info.tm_sec; s_sec_ms = now; }
+            s = (float)tm_info.tm_sec + min(0.99f, (float)(now - s_sec_ms) / 1000.0f);
+            m = (float)tm_info.tm_min + s / 60.0f;
+            h = (float)(tm_info.tm_hour % 12) + m / 60.0f;
+        }
+        auto hand = [&](float turns, float tail, float len, float w0, float w1, uint16_t col) {
+            const float a = turns * 6.2831853f, c = sinf(a), k = -cosf(a);
+            Gfx::line(canvas, Gfx::CX - c * tail + 1.5f, Gfx::CY - k * tail + 3.0f, Gfx::CX + c * len + 1.5f, Gfx::CY + k * len + 3.0f, w0, w1, T::BG_PRIMARY, 90);
+            Gfx::line(canvas, Gfx::CX - c * tail, Gfx::CY - k * tail, Gfx::CX + c * len, Gfx::CY + k * len, w0, w1, col);
+        };
+        hand(h / 12.0f, 0.0f, 54.0f, 8.0f, 7.0f, T::TEXT_PRIMARY);
+        hand(m / 60.0f, 0.0f, 86.0f, 6.0f, 5.0f, T::TEXT_PRIMARY);
+        hand(s / 60.0f, 20.0f, 96.0f, 2.4f, 1.6f, T::ACCENT_WARM);
+        Gfx::disc(canvas, Gfx::CX, Gfx::CY, 6.5f, T::ACCENT_WARM);
+        Gfx::disc(canvas, Gfx::CX, Gfx::CY, 2.0f, T::BG_PRIMARY);
+    }
+
     inline void drawLivingGif(LGFX_Sprite& canvas, AppState& state, uint32_t now) {
-        bool has_frames = (state.saver_loaded && state.saver_num_frames > 0) || (state.anim_frames_count > 0);
+        const bool has_frames = (state.saver_loaded && state.saver_num_frames > 0) || (state.anim_frames_count > 0);
         if (!has_frames) {
-            // Процедурна заставка в стилі швейцарського орбітального маятника Braun
-            drawPerimeterTicks(canvas);
-            canvas.drawCircle(120, 120, 72, HallmarkTheme::BORDER_HAIRLINE);
-            canvas.drawCircle(120, 120, 48, HallmarkTheme::BORDER_HAIRLINE);
-
-            float t = (float)now * 0.0018f;
-            float angle_rad = sinf(t) * 0.85f - 1.57079f; // Коливання маятника
-            int px = 120 + (int)(cosf(angle_rad) * 64.0f);
-            int py = 120 + (int)(sinf(angle_rad) * 64.0f);
-
-            canvas.drawLine(120, 120, px, py, HallmarkTheme::TEXT_SECONDARY);
-            canvas.fillCircle(120, 120, 4, HallmarkTheme::ACCENT_WARM);
-            canvas.fillCircle(px, py, 9, HallmarkTheme::ACCENT_WARM);
-            canvas.drawCircle(px, py, 11, HallmarkTheme::TEXT_PRIMARY);
-
-            canvas.setFont(&UkrainianFont12Bold);
-            canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-            canvas.drawString("HALLMARK PENDULUM", 120, 164);
+            drawAnalogClock(canvas, state, now);
+            return;
         }
 
-        // Оверлей годинника поверх заставки з підтримкою 3 режимів (saver_clock_mode)
-        if (state.saver_show_clock) {
-            char clk_buf[32];
-            char t_str[10];
+        if (state.saver_show_clock && state.saver_clock_mode < 2) {
+            char t_str[10], buf[40];
             state.getTimeString(t_str, sizeof(t_str));
-
             if (state.saver_clock_mode == 0) {
-                // Стиль 0: Капсула вгорі
-                canvas.fillRoundRect(50, 18, 140, 22, 11, HallmarkTheme::BG_PRIMARY);
-                canvas.drawRoundRect(50, 18, 140, 22, 11, HallmarkTheme::BORDER_HAIRLINE);
-                if (state.sensors_valid || state.sht_connected) {
-                    snprintf(clk_buf, sizeof(clk_buf), "%s | %.1f°C", t_str, state.temperature);
-                } else if (state.outdoor_temp < 900.0f) {
-                    snprintf(clk_buf, sizeof(clk_buf), "%s | %+.0f°C", t_str, state.outdoor_temp);
-                } else {
-                    snprintf(clk_buf, sizeof(clk_buf), "%s", t_str);
-                }
-                canvas.setFont(&UkrainianFont14);
-                canvas.setTextDatum(textdatum_t::middle_center);
-                canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-                canvas.drawString(clk_buf, 120, 29);
-            } else if (state.saver_clock_mode == 1) {
-                // Стиль 1: Напівпрозора капсула внизу (не закриває обличчя та арт персонажів)
-                canvas.fillRoundRect(80, 188, 80, 20, 10, HallmarkTheme::BG_SURFACE);
-                canvas.drawRoundRect(80, 188, 80, 20, 10, HallmarkTheme::BORDER_HAIRLINE);
-                snprintf(clk_buf, sizeof(clk_buf), "%s", t_str);
-                canvas.setFont(&UkrainianFont14);
-                canvas.setTextDatum(textdatum_t::middle_center);
-                canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-                canvas.drawString(clk_buf, 120, 198);
+                char deg[16] = "";
+                if (hasRoomClimate(state))             formatTemp(deg, sizeof(deg), state.temperature, true);
+                else if (state.outdoor_temp < 900.0f)  formatTemp(deg, sizeof(deg), state.outdoor_temp, false);
+                snprintf(buf, sizeof(buf), deg[0] ? "%s   %s" : "%s", t_str, deg);
+                Gfx::roundRect(canvas, 60, 19, 120, 26, 13.0f, T::BG_PRIMARY, 175);
+                text(canvas, LampFonts::body(), buf, 120, 31, T::TEXT_PRIMARY);
+            } else {
+                Gfx::roundRect(canvas, 82, 187, 76, 26, 13.0f, T::BG_PRIMARY, 175);
+                text(canvas, LampFonts::body(), t_str, 120, 199, T::TEXT_PRIMARY);
             }
-            // Стиль 2: Full Art (чиста повноекранна анімація без тексту)
         }
 
-        // Оверлей таймера медіа (у режимі Full Art не перекриваємо арт; при нижньому годиннику піднімаємо вгору)
-        uint16_t rem_med = state.getMediaRemainingMin();
-        if (rem_med > 0 && state.saver_clock_mode != 2) {
-            int pill_y = (state.saver_clock_mode == 1) ? 18 : 184;
-            canvas.fillRoundRect(80, pill_y, 80, 18, 9, HallmarkTheme::BG_SURFACE);
-            canvas.drawRoundRect(80, pill_y, 80, 18, 9, HallmarkTheme::ACCENT_WARM);
-            char med_lbl[32];
-            snprintf(med_lbl, sizeof(med_lbl), "⏱ %u хв", rem_med);
-            canvas.setFont(&UkrainianFont12Bold);
-            canvas.setTextDatum(textdatum_t::middle_center);
-            canvas.setTextColor(HallmarkTheme::ACCENT_WARM);
-            canvas.drawString(med_lbl, 120, pill_y + 9);
-        }
+        const uint16_t rem = state.getMediaRemainingMin();
+        if (rem > 0 && state.saver_clock_mode != 2) drawMediaTimer(canvas, state.saver_clock_mode == 1 ? 32 : 196, rem);
     }
 
-    // ВІКНО 3: SCREEN_SMART_HUB (Telegram Inbox ⇄ Spotify Vinyl Player)
-    inline void drawSmoothMarquee(
-        LGFX_Sprite& canvas,
-        const char* text,
-        int center_x,
-        int y,
-        int max_w,
-        uint16_t color,
-        const GFXfont* font,
-        uint32_t now,
-        uint32_t pause_start_ms = 2200,
-        uint32_t pause_end_ms = 1500,
-        float px_per_sec = 28.0f
-    ) {
-        if (!text || text[0] == '\0') return;
-        canvas.setFont(font);
-        canvas.setTextColor(color);
+    // ======================================================================== Екран 3: Telegram і Spotify
 
-        int text_w = canvas.textWidth(text);
-        if (text_w <= max_w) {
-            canvas.setTextDatum(textdatum_t::middle_center);
-            canvas.drawString(text, center_x, y);
-            return;
-        }
+    inline void drawTelegram(LGFX_Sprite& canvas, AppState& state, uint32_t now) {
+        static const Gfx::Ring s_ring(Gfx::CX, Gfx::CY, 116.0f, 4.0f);
+        char sender[sizeof(InboxMessage::sender)], msg[sizeof(InboxMessage::text)], at[8];
+        state.getTelegramData(sender, sizeof(sender), msg, sizeof(msg), at, sizeof(at));
 
-        int overflow = text_w - max_w;
-        uint32_t scroll_duration_ms = (uint32_t)((float)overflow / px_per_sec * 1000.0f);
-        if (scroll_duration_ms < 600) scroll_duration_ms = 600;
-        uint32_t return_duration_ms = (uint32_t)((float)overflow / 45.0f * 1000.0f);
-        if (return_duration_ms < 400) return_duration_ms = 400;
+        Gfx::aura(canvas, {50, 34, 27}, {5, 4, 3});
+        const float pulse = (sinf((float)now * 0.004f) + 1.0f) * 0.5f;
+        s_ring.fill(canvas, T::ACCENT_WARM, (uint8_t)(70.0f + pulse * 185.0f));
 
-        uint32_t total_cycle_ms = pause_start_ms + scroll_duration_ms + pause_end_ms + return_duration_ms;
+        // Конверт
+        Gfx::roundRect(canvas, 106, 24, 28, 20, 4.0f, T::ACCENT_WARM);
+        Gfx::line(canvas, 109, 28, 119.5f, 36, 2.0f, 2.0f, T::BG_SURFACE);
+        Gfx::line(canvas, 119.5f, 36, 130, 28, 2.0f, 2.0f, T::BG_SURFACE);
 
-        static uint32_t s_last_hash[2] = {0, 0};
-        static uint32_t s_start_time[2] = {0, 0};
-        int slot = (y >= 185) ? 1 : 0;
+        char head[56];
+        snprintf(head, sizeof(head), at[0] && at[0] != '-' ? "%s, %s" : "%s", sender, at);
+        textFit(canvas, LampFonts::small(), head, 120, 61, 170, T::ACCENT_WARM);
+
+        constexpr uint8_t PER_PAGE = 4;
+        constexpr int STEP = 23;
+        char lines[12][64];
+        const uint8_t n = wrapText(canvas, LampFonts::body(), msg, 184, lines);
+        const uint8_t pages = n ? (n + PER_PAGE - 1) / PER_PAGE : 1;
+        // Нове повідомлення завжди починається з першої сторінки
+        static uint32_t s_hash = 0, s_start = 0;
         uint32_t h = 5381;
-        for (const char* p = text; *p; ++p) {
-            h = ((h << 5) + h) + (uint8_t)(*p);
+        for (const char* p = msg; *p; ++p) h = ((h << 5) + h) + (uint8_t)*p;
+        if (h != s_hash) { s_hash = h; s_start = now; }
+        const uint8_t page = ((now - s_start) / 4000UL) % pages;
+        const uint8_t first = page * PER_PAGE, count = min((int)PER_PAGE, (int)n - (int)first);
+        const int top = 123 - ((int)count - 1) * STEP / 2;
+        for (uint8_t i = 0; i < count; ++i) text(canvas, LampFonts::body(), lines[first + i], 120, top + i * STEP, T::TEXT_PRIMARY);
+
+        if (pages > 1) for (uint8_t i = 0; i < pages; ++i) {
+            Gfx::disc(canvas, 120.0f + ((float)i - (pages - 1) * 0.5f) * 10.0f, 177.0f, i == page ? 2.8f : 1.8f, i == page ? T::ACCENT_WARM : T::BORDER_ACTIVE);
         }
-        if (s_last_hash[slot] != h) {
-            s_last_hash[slot] = h;
-            s_start_time[slot] = now;
+        text(canvas, LampFonts::small(), "Торкнись кришки", 120, 197, T::TEXT_SECONDARY);
+    }
+
+    // Платівка без обкладинки: темний диск і теракотове «яблуко»
+    inline void drawDefaultVinyl(LGFX_Sprite& vinyl) {
+        vinyl.fillScreen(TFT_BLACK);
+        vinyl.fillCircle(68, 68, 67, Gfx::pack(20, 17, 15));
+        for (int r = 32; r < 66; r += 3) vinyl.drawCircle(68, 68, r, (r % 9 == 2) ? Gfx::pack(52, 46, 41) : Gfx::pack(32, 28, 25));
+        vinyl.fillSmoothCircle(68, 68, 27, T::ACCENT_WARM);
+        vinyl.fillSmoothCircle(68, 68, 19, Gfx::pack(206, 108, 80));
+        vinyl.fillSmoothRoundRect(76, 47, 14, 5, 2, T::TEXT_PRIMARY);     // мітка, за якою видно обертання
+        vinyl.fillSmoothCircle(68, 68, 4, Gfx::pack(20, 17, 15));
+    }
+
+    constexpr float VINYL_X = 119.5f;
+    constexpr float VINYL_Y = 82.0f;
+
+    struct CoverColors { float c[3][3]; };
+
+    // Кольори обкладинки: 3 тони, що плавно перетікають між треками
+    inline const CoverColors& coverColors(AppState& state, uint32_t now, bool& settled) {
+        static const CoverColors GRAPHITE = {{{54, 48, 44}, {38, 34, 32}, {78, 66, 54}}};
+        static CoverColors s_target = GRAPHITE, s_cur = GRAPHITE;
+        const SpotifyTrackInfo& sp = state.spotify;
+
+        if (sp.ambi_r || sp.ambi_g || sp.ambi_b) {
+            const float p[3] = {(float)sp.ambi_r, (float)sp.ambi_g, (float)sp.ambi_b};
+            const float q[3] = {(float)sp.ambi2_r, (float)sp.ambi2_g, (float)sp.ambi2_b};
+            const float a[3] = {(float)sp.ambi3_r, (float)sp.ambi3_g, (float)sp.ambi3_b};
+            const bool has2 = q[0] + q[1] + q[2] > 0, has3 = a[0] + a[1] + a[2] > 0;
+            for (int i = 0; i < 3; ++i) {
+                s_target.c[0][i] = p[i];
+                s_target.c[1][i] = has2 ? q[i] : p[i] * 0.7f;
+                s_target.c[2][i] = has3 ? a[i] : p[i] * 0.85f;
+            }
+        } else if (!sp.isSwitchingOptimistic(now) && sp.track_id[0] == '\0') {
+            s_target = GRAPHITE;
         }
 
-        uint32_t elapsed = now - s_start_time[slot];
-        uint32_t cycle_t = elapsed % total_cycle_ms;
-        float offset = 0.0f;
+        settled = true;
+        for (int k = 0; k < 3; ++k) for (int i = 0; i < 3; ++i) {
+            float& v = s_cur.c[k][i];
+            v += (s_target.c[k][i] - v) * 0.10f;
+            if (fabsf(s_target.c[k][i] - v) < 0.8f) v = s_target.c[k][i];
+            else settled = false;
+        }
+        return s_cur;
+    }
 
-        if (cycle_t < pause_start_ms) {
-            offset = 0.0f;
-        } else if (cycle_t < (pause_start_ms + scroll_duration_ms)) {
-            // Суворо лінійна, рівномірна швидкість (пікселі за секунду) без ривків!
-            float progress = (float)(cycle_t - pause_start_ms) / (float)scroll_duration_ms;
-            offset = progress * (float)overflow;
-        } else if (cycle_t < (pause_start_ms + scroll_duration_ms + pause_end_ms)) {
-            offset = (float)overflow;
+    // Темна обкладинка не повинна робити індикатори невидимими
+    inline uint16_t vivid(const float (&c)[3], float min_peak, float lift = 0.0f) {
+        const float peak = max(1.0f, max(c[0], max(c[1], c[2])));
+        const float k = max(1.0f, min_peak / peak);
+        auto f = [&](float v) { v *= k; return (uint8_t)constrain(v + (255.0f - v) * lift, 0.0f, 255.0f); };
+        return Gfx::pack(f(c[0]), f(c[1]), f(c[2]));
+    }
+
+    // Аура обкладинки: три кольори, розведені по полю з м'яким затемненням під текстом.
+    // Ваги рахуються один раз у PSRAM; фон перемальовується лише коли змінюється колір.
+    inline void drawCoverAura(LGFX_Sprite& canvas, LGFX_Sprite& bgSprite, AppState& state, const CoverColors& col, bool settled) {
+        struct Cell { uint8_t w1, w2, w3; int8_t dither; };
+        static Cell* s_lut = nullptr;
+        if (!s_lut) {
+            s_lut = (Cell*)ps_malloc(240 * 240 * sizeof(Cell));
+            if (s_lut) {
+                static const uint8_t BAYER[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+                for (int y = 0; y < 240; ++y) for (int x = 0; x < 240; ++x) {
+                    Cell& c = s_lut[y * 240 + x];
+                    const float dx = (float)x - VINYL_X, dy = (float)y - VINYL_Y, sy = (float)y - Gfx::CY;
+                    if (dx * dx + sy * sy >= 14500.0f) { c = {0, 0, 0, 0}; continue; }
+                    const float fade = constrain((sqrtf(dx * dx + dy * dy) - 66.0f) / 88.0f, 0.0f, 1.0f);
+                    float halo = 0.84f - fade * 0.46f;
+                    if (y > 148) {                                         // тінь під назвою й виконавцем
+                        const float ty = constrain((float)(y - 148) / 30.0f, 0.0f, 1.0f);
+                        halo *= 1.0f - 0.52f * ty * ty * (3.0f - 2.0f * ty);
+                    }
+                    const float u = (float)x / 239.0f, v = (float)y / 239.0f * 0.45f;
+                    c.w1 = (uint8_t)((1.0f - u) * (1.0f - v) * halo * 255.0f);
+                    c.w2 = (uint8_t)(u * (1.0f - v) * halo * 255.0f);
+                    c.w3 = (uint8_t)(v * halo * 255.0f);
+                    c.dither = (int8_t)(((int)BAYER[y & 3][x & 3] - 8) >> 1);
+                }
+            }
+        }
+
+        static uint8_t s_last[9] = {0};
+        static bool s_ready = false;
+        uint8_t cur[9];
+        int delta = 0;
+        for (int i = 0; i < 9; ++i) {
+            cur[i] = (uint8_t)constrain(col.c[i / 3][i % 3], 0.0f, 255.0f);
+            delta += abs((int)cur[i] - (int)s_last[i]);
+        }
+        uint16_t* px = (uint16_t*)bgSprite.getBuffer();
+        if (px && s_lut && (!s_ready || delta >= 4 || (settled && delta > 0) || state.spotify_bg_dirty)) {
+            s_ready = true;
+            state.spotify_bg_dirty = false;
+            memcpy(s_last, cur, sizeof(cur));
+            for (int i = 0; i < 57600; ++i) {
+                const Cell& c = s_lut[i];
+                if ((c.w1 | c.w2 | c.w3) == 0) { px[i] = 0; continue; }
+                const int r = ((cur[0] * c.w1 + cur[3] * c.w2 + cur[6] * c.w3) >> 8) + c.dither;
+                const int g = ((cur[1] * c.w1 + cur[4] * c.w2 + cur[7] * c.w3) >> 8) + (c.dither >> 1);
+                const int b = ((cur[2] * c.w1 + cur[5] * c.w2 + cur[8] * c.w3) >> 8) + c.dither;
+                px[i] = __builtin_bswap16(Gfx::pack((uint8_t)constrain(r, 0, 255), (uint8_t)constrain(g, 0, 255), (uint8_t)constrain(b, 0, 255)));
+            }
+        }
+        bgSprite.pushSprite(&canvas, 0, 0);
+    }
+
+    // Промені еквалайзера навколо платівки. Унизу, де назва треку, їх немає.
+    inline void drawEqualizer(LGFX_Sprite& canvas, const SpotifyTrackInfo& sp, uint16_t low, uint16_t high, uint32_t now) {
+        constexpr int BARS = 60;
+        constexpr float R0 = 77.0f, R1 = 90.0f;
+        static Gfx::Mask s_mask;
+        static float s_env[BARS];
+        if (!s_mask.px) {
+            Gfx::buildMask(s_mask, 4200, [](float x, float y, Gfx::MaskPx& q) {
+                const float dx = x - VINYL_X, dy = y - VINYL_Y, d2 = dx * dx + dy * dy;
+                if (d2 < (R0 - 1) * (R0 - 1) || d2 > (R1 + 1) * (R1 + 1)) return false;
+                const float r = sqrtf(d2), a = Gfx::clockAngle(dx, dy) * BARS;
+                const int i = (int)(a + 0.5f);
+                q.alpha = Gfx::coverage(0.5f + 1.25f - fabsf(a - (float)i) * (6.2831853f / BARS) * r);
+                q.tag = (uint16_t)(i % BARS);
+                q.radial = (uint8_t)constrain((r - R0) * 16.0f, 0.0f, 255.0f);
+                return true;
+            });
+            for (int i = 0; i < BARS; ++i) {
+                const float off = fabsf((float)i / BARS - 0.5f);           // 0 = рівно внизу
+                s_env[i] = constrain((off - 0.14f) / 0.10f, 0.0f, 1.0f);
+            }
+        }
+        uint16_t* buf = (uint16_t*)canvas.getBuffer();
+        if (!buf || !s_mask.px) return;
+
+        const float speed = (sp.bpm >= 60 && sp.bpm <= 200) ? sp.bpm / 120.0f : 1.0f;
+        const float energy = sp.energy > 0 ? 0.55f + (float)sp.energy * 0.0055f : 0.85f;
+        const float t = (float)(now % 6283185UL) * 0.001f;
+        int16_t len[BARS];
+        uint16_t col[BARS];
+        for (int i = 0; i < BARS; ++i) {
+            const float rad = (float)i * (6.2831853f / BARS);
+            float v = 0.12f;
+            if (sp.playing) {
+                const float w = sinf(rad * 3.0f + t * 7.0f * speed) * 0.5f + sinf(rad * 7.0f - t * 4.3f * speed) * 0.3f + sinf(rad * 11.0f + t * 9.1f) * 0.2f;
+                v = constrain((w + 1.0f) * 0.5f * energy, 0.1f, 1.0f);
+            }
+            len[i] = s_env[i] <= 0.0f ? -32 : (int16_t)(v * s_env[i] * (R1 - R0) * 16.0f);
+            col[i] = Gfx::mix(low, high, (uint8_t)(v * 255.0f));
+        }
+        const uint8_t strength = sp.playing ? 255 : 110;
+        for (uint16_t i = 0; i < s_mask.count; ++i) {
+            const Gfx::MaskPx& q = s_mask.px[i];
+            const int k = constrain((int)len[q.tag] - (int)q.radial + 8, 0, 16);
+            if (k) Gfx::blend(buf + q.idx, col[q.tag], (uint8_t)((q.alpha * k * strength) >> 12));
+        }
+    }
+
+    // Тонарм справді обертається навколо своєї осі: кут рахується з радіуса доріжки
+    inline void drawTonearm(LGFX_Sprite& canvas, float engaged, float track_frac, uint16_t accent) {
+        constexpr float PX = 197.0f, PY = 45.0f, LEN = 77.0f;
+        constexpr float DX = VINYL_X - PX, DY = VINYL_Y - PY;
+        const float dist2 = DX * DX + DY * DY;
+        const float to_center = atan2f(DY, DX);
+        const float groove = 65.0f - track_frac * 11.0f;   // доріжки між краєм диска й обкладинкою
+        const float on = to_center - acosf(constrain((dist2 + LEN * LEN - groove * groove) / (2.0f * sqrtf(dist2) * LEN), -1.0f, 1.0f));
+        constexpr float PARKED = 1.47f;
+        const float a = PARKED + (on - PARKED) * engaged;
+        const float c = cosf(a), s = sinf(a);
+        const float hx = PX + c * (LEN - 13.0f), hy = PY + s * (LEN - 13.0f);
+        const float nx = hx + cosf(a + 0.42f) * 13.0f, ny = hy + sinf(a + 0.42f) * 13.0f;
+        const uint16_t steel = Gfx::pack(214, 206, 196), dark = Gfx::pack(38, 34, 31);
+
+        Gfx::line(canvas, PX + 2, PY + 4, hx + 2, hy + 4, 3.0f, 3.0f, T::BG_PRIMARY, 90);
+        Gfx::line(canvas, PX, PY, PX - c * 15.0f, PY - s * 15.0f, 7.0f, 9.0f, dark);
+        Gfx::line(canvas, PX, PY, hx, hy, 3.2f, 2.6f, steel);
+        Gfx::line(canvas, hx, hy, nx, ny, 5.0f, 7.0f, accent);
+        Gfx::disc(canvas, PX, PY, 8.5f, dark);
+        Gfx::circle(canvas, PX, PY, 7.5f, 1.6f, steel);
+        Gfx::disc(canvas, PX, PY, 2.4f, steel);
+    }
+
+    /**
+     * Перехід між обкладинкою на весь екран і платівкою.
+     * Нова пісня: обкладинка розкривається, кілька секунд тримається і лягає на диск. У вигляді «Обкладинка» лишається відкритою.
+     */
+    struct CoverStage {
+        static constexpr uint32_t HOLD_MS = 4300, OPEN_MS = 560, CLOSE_MS = 820;
+        const uint16_t* full = nullptr;      // 240×240; nullptr, поки обкладинки цієї пісні немає
+        const uint16_t* half = nullptr;      // 120×120
+        uint32_t intro_ms = 0;               // коли почали показувати нову пісню
+        float    open = 0.0f;                // 0: платівка, 1: обкладинка на весь екран
+
+        void introduce(uint32_t now) { intro_ms = now ? now : 1; }
+
+        void step(uint32_t now, bool stay_open, bool playing) {
+            const bool intro = intro_ms && playing && now - intro_ms < HOLD_MS;
+            if (!intro) intro_ms = 0;
+            const bool want = full && (stay_open || intro);
+            if (want != target) {
+                target = want;
+                from = open;
+                moved_ms = now;
+            }
+            if (!full) open = 0.0f;
+            else {
+                const float t = constrain((float)(now - moved_ms) / (float)(target ? OPEN_MS : CLOSE_MS), 0.0f, 1.0f);
+                const float k = t < 0.5f ? 4.0f * t * t * t : 1.0f - powf(2.0f - 2.0f * t, 3.0f) * 0.5f;
+                open = from + ((target ? 1.0f : 0.0f) - from) * k;
+            }
+        }
+
+        bool moving() const { return open > 0.0f && open < 1.0f; }
+
+    private:
+        bool     target = false;
+        float    from = 0.0f;
+        uint32_t moved_ms = 0;
+    };
+
+    // Тінь під назвою: колір самої обкладинки, а не сіра плашка
+    inline void drawCoverShade(LGFX_Sprite& canvas, uint16_t tint, float strength) {
+        static const uint8_t BAYER[4][4] = {{0, 4, 1, 5}, {6, 2, 7, 3}, {1, 5, 0, 4}, {7, 3, 6, 2}};
+        uint16_t* buf = (uint16_t*)canvas.getBuffer();
+        if (!buf) return;
+        for (int y = 92; y < Gfx::W; ++y) {
+            const float t = constrain((float)(y - 92) / 78.0f, 0.0f, 1.0f);
+            const int a = (int)(t * t * (3.0f - 2.0f * t) * strength * 226.0f);
+            const int dy = y - 120, chord = (int)sqrtf(max(0.0f, 14400.0f - (float)(dy * dy)));
+            for (int x = max(0, 120 - chord); x < min(Gfx::W, 120 + chord); ++x) {
+                Gfx::blend(buf + y * Gfx::W + x, tint, (uint8_t)max(0, a - 4 + BAYER[y & 3][x & 3]));
+            }
+        }
+    }
+
+    // Обкладинка розміром від наклейки на платівці (open = 0) до всього екрана (open = 1)
+    inline void drawCover(LGFX_Sprite& canvas, const CoverStage& stage, const CoverColors& col) {
+        if (stage.open >= 1.0f) {
+            memcpy(canvas.getBuffer(), stage.full, (size_t)Gfx::W * Gfx::W * 2);
         } else {
-            uint32_t return_t = cycle_t - (pause_start_ms + scroll_duration_ms + pause_end_ms);
-            float progress = (float)return_t / (float)return_duration_ms;
-            offset = (1.0f - progress) * (float)overflow;
+            const float r = 54.0f + 66.0f * stage.open;
+            const float cy = VINYL_Y + (Gfx::CY - VINYL_Y) * stage.open;
+            Gfx::circle(canvas, VINYL_X, cy + 2.0f, r + 1.5f, 5.0f, T::BG_PRIMARY, 110);
+            if (r > 84.0f) Gfx::spinDisc(canvas, stage.full, 240, VINYL_X, cy, r, 0.0f);
+            else Gfx::spinDisc(canvas, stage.half, 120, VINYL_X, cy, r, 0.0f);
         }
-
-        int clip_x = center_x - (max_w / 2);
-        int base_x = clip_x - (int)offset;
-
-        canvas.setClipRect(clip_x, y - 12, max_w, 24);
-        canvas.setTextDatum(textdatum_t::middle_left);
-        canvas.drawString(text, base_x, y);
-        canvas.clearClipRect();
-        canvas.setTextDatum(textdatum_t::middle_center);
+        const float (&c)[3] = col.c[0];
+        drawCoverShade(canvas, Gfx::pack((uint8_t)(c[0] * 0.15f), (uint8_t)(c[1] * 0.15f), (uint8_t)(c[2] * 0.15f)), stage.open);
     }
 
-    inline void drawSmartHub(
-        LGFX_Sprite& canvas,
-        LGFX_Sprite& vinylSprite,
-        LGFX_Sprite& bgSprite,
-        AppState& state,
-        float& vinyl_angle,
-        uint32_t now
-    ) {
-        // --- ПРІОРИТЕТ 1: Непрочитане повідомлення Telegram ---
-        if (state.tg_unread) {
-            drawPerimeterTicks(canvas);
+    inline void drawPauseMark(LGFX_Sprite& canvas, float cy) {
+        Gfx::disc(canvas, VINYL_X, cy, 21.0f, T::BG_PRIMARY, 175);
+        Gfx::roundRect(canvas, 111, cy - 9.0f, 6, 19, 2.0f, T::TEXT_PRIMARY);
+        Gfx::roundRect(canvas, 123, cy - 9.0f, 6, 19, 2.0f, T::TEXT_PRIMARY);
+    }
 
-            char sender[36], msg[128], msg_time[8];
-            state.getTelegramData(sender, sizeof(sender), msg, sizeof(msg), msg_time, sizeof(msg_time));
+    inline void drawVinylDeck(LGFX_Sprite& canvas, LGFX_Sprite& vinylSprite, LGFX_Sprite& bgSprite, AppState& state, float& vinyl_angle, uint32_t now, CoverStage& stage) {
+        static const Gfx::Ring s_progress(VINYL_X, VINYL_Y, 72.0f, 3.4f);
+        static const Gfx::Ring s_edge(VINYL_X, VINYL_Y, 68.0f, 3.0f);
+        static const Gfx::Ring s_bridge(Gfx::CX, Gfx::CY, 116.5f, 4.5f);
+        static const Gfx::Ring s_rim(Gfx::CX, Gfx::CY, 117.0f, 3.4f);
 
-            // Пульсуючий обідок повідомлення
-            uint8_t pulse = 160 + (int)(sinf((float)now * 0.006f) * 80.0f);
-            uint16_t border_col = canvas.color565(pulse, pulse / 2, pulse / 3);
+        const SpotifyTrackInfo& sp = state.spotify;
+        stage.step(now, state.spotify_view == 1, sp.playing);
+        const bool covered = stage.open >= 1.0f;
+        const bool playing = sp.playing && stage.open <= 0.0f;      // голка чекає, поки платівка ляже на диск
+        const bool switching = sp.isSwitchingOptimistic(now);
+        const bool has_track = sp.track_id[0] != '\0' || sp.title[0] != '\0';
 
-            canvas.fillRoundRect(22, 28, 196, 148, 10, HallmarkTheme::BG_SURFACE);
-            canvas.drawRoundRect(22, 28, 196, 148, 10, border_col);
+        bool settled = false;
+        const CoverColors& col = coverColors(state, now, settled);
+        const uint16_t accent = vivid(col.c[0], 205.0f, 0.12f);
+        const uint16_t accent2 = vivid(col.c[1], 215.0f, 0.2f);
+        const uint16_t pastel = vivid(col.c[0], 190.0f, 0.48f);
 
-            canvas.setFont(&UkrainianFont12Bold);
-            canvas.setTextColor(HallmarkTheme::ACCENT_COOL);
-            char s_line[64];
-            snprintf(s_line, sizeof(s_line), "@%s", sender);
-            canvas.drawString(s_line, 80, 46);
+        if (!covered) {
+            drawCoverAura(canvas, bgSprite, state, col, settled);
+            drawEqualizer(canvas, sp, accent, accent2, now);
+        }
 
-            canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-            canvas.drawString(msg_time[0] != '\0' ? msg_time : "--:--", 182, 46);
-            canvas.drawFastHLine(30, 60, 180, HallmarkTheme::BORDER_HAIRLINE);
+        // Платівка: обертання за реальним часом, без ривків при пропуску кадрів
+        static uint32_t s_last_rot_ms = 0;
+        uint32_t dt = s_last_rot_ms ? now - s_last_rot_ms : 33;
+        s_last_rot_ms = now;
+        if (dt > 100) dt = 33;
+        if (playing) vinyl_angle = fmodf(vinyl_angle + (switching ? 320.0f : 108.0f) * (float)dt / 1000.0f, 360.0f);
+        else if (stage.open > 0.0f) vinyl_angle = 0.0f;             // обкладинка лягає рівно
 
-            drawPaginatedUtf8Message(canvas, msg, now, 96, 82, 104, 19);
+        if (!covered) {
+            Gfx::spinDisc(canvas, (const uint16_t*)vinylSprite.getBuffer(), Config::VINYL_DIAMETER, VINYL_X, VINYL_Y, 68.0f, vinyl_angle);
+            s_edge.fill(canvas, Gfx::pack(14, 12, 11));
+        }
 
-            canvas.setFont(&UkrainianFont12Bold);
-            canvas.setTextColor(HallmarkTheme::ACCENT_WARM);
-            canvas.drawString("Нове | Торкнись кришки", 120, 148);
+        // Прогрес треку
+        const uint32_t pos = state.getLocalSpotifyProgressMs();
+        const float frac = sp.duration_ms > 0 ? constrain((float)pos / (float)sp.duration_ms, 0.0f, 1.0f) : 0.0f;
+        if (!covered) s_progress.fill(canvas, T::BG_PRIMARY, 120);
+        if (!covered && has_track && frac > 0.0f) {
+            s_progress.progress(canvas, frac, accent);
+            float x, y;
+            s_progress.point(frac, x, y);
+            Gfx::disc(canvas, x, y, 4.6f, accent);
+            Gfx::disc(canvas, x, y, 2.4f, T::TEXT_PRIMARY);
+        }
+
+        // Тонарм опускається за 420 мс і паркується за 360 мс
+        static float s_arm = 0.0f, s_arm_from = 0.0f;
+        static uint32_t s_arm_ms = 0;
+        static bool s_arm_target = false;
+        if (s_arm_target != playing) {
+            s_arm_target = playing;
+            s_arm_from = s_arm;
+            s_arm_ms = now;
+        }
+        const float at = constrain((float)(now - s_arm_ms) / (playing ? 420.0f : 360.0f), 0.0f, 1.0f);
+        s_arm = s_arm_from + ((playing ? 1.0f : 0.0f) - s_arm_from) * at * at * (3.0f - 2.0f * at);
+        state.tonearm_moving = at < 1.0f;
+        if (!covered) drawTonearm(canvas, s_arm, frac, accent);
+
+        if (stage.open > 0.0f) {
+            drawCover(canvas, stage, col);
+            if (covered) {
+                if (!sp.playing || switching) Gfx::dim(canvas, 17);
+                s_rim.fill(canvas, T::BG_PRIMARY, 110);
+                s_rim.progress(canvas, frac, accent);
+            }
+        }
+        if (has_track && !sp.playing) drawPauseMark(canvas, VINYL_Y);
+
+        // Назва, виконавець, час
+        char title[sizeof(sp.title)], artist[sizeof(sp.artist)];
+        portENTER_CRITICAL(&state.mux);
+        memcpy(title, state.spotify.title, sizeof(title));
+        memcpy(artist, state.spotify.artist, sizeof(artist));
+        portEXIT_CRITICAL(&state.mux);
+        title[sizeof(title) - 1] = artist[sizeof(artist) - 1] = '\0';
+
+        if (switching) {
+            text(canvas, LampFonts::title(), "Наступний трек…", 120, 173, T::TEXT_PRIMARY);
+        } else if (has_track) {
+            drawSmoothMarquee(canvas, title, 120, 172, 196, T::TEXT_PRIMARY, LampFonts::title(), now, 0, 30.0f);
+            drawSmoothMarquee(canvas, artist, 120, 193, 176, pastel, LampFonts::small(), now, 1, 26.0f);
+            char tm[24];
+            const uint32_t p = pos / 1000UL, d = sp.duration_ms / 1000UL;
+            snprintf(tm, sizeof(tm), "%u:%02u / %u:%02u", (unsigned)(p / 60), (unsigned)(p % 60), (unsigned)(d / 60), (unsigned)(d % 60));
+            text(canvas, LampFonts::small(), tm, 120, 210, T::TEXT_SECONDARY);
+        } else if (state.sp_linked) {
+            text(canvas, LampFonts::title(), "Зараз тихо", 120, 172, T::TEXT_PRIMARY);
+            text(canvas, LampFonts::small(), "Торкнись кришки: Play", 120, 194, pastel);
+        } else {
+            text(canvas, LampFonts::title(), "Додай музику", 120, 172, T::TEXT_PRIMARY);
+            text(canvas, LampFonts::small(), "Spotify у веб-студії", 120, 194, pastel);
+        }
+
+        // «Світловий міст»: нижня кромка ніби переливається у стрічку під лампою
+        if (covered) return;
+        const float bass = playing ? 0.72f + 0.28f * sinf((float)now * 0.008f * ((sp.bpm >= 60 && sp.bpm <= 200) ? sp.bpm / 120.0f : 1.0f)) : 0.35f;
+        s_bridge.glow(canvas, 0.5f, 0.17f, accent, (uint8_t)(bass * 255.0f));
+    }
+
+    inline void drawSmartHub(LGFX_Sprite& canvas, LGFX_Sprite& vinylSprite, LGFX_Sprite& bgSprite, AppState& state, float& vinyl_angle, uint32_t now, CoverStage& stage) {
+        if (state.tg_unread) drawTelegram(canvas, state, now);
+        else drawVinylDeck(canvas, vinylSprite, bgSprite, state, vinyl_angle, now, stage);
+    }
+
+    // ======================================================================== Таймер
+
+    inline void drawTimer(LGFX_Sprite& canvas, AppState& state, uint32_t now) {
+        static const Gfx::Ring s_ring(Gfx::CX, Gfx::CY, 110.0f, 7.0f);
+        const uint16_t accent = T::ACCENT_WARM;
+        const float pulse = (sinf((float)now * 0.004f) + 1.0f) * 0.5f;
+
+        if (state.timer_done) {
+            Gfx::aura(canvas, {(uint8_t)(52 + 40 * pulse), (uint8_t)(34 + 22 * pulse), (uint8_t)(25 + 14 * pulse)}, {6, 5, 4});
+            s_ring.fill(canvas, accent, (uint8_t)(130 + 125 * pulse));
+            char buf[24];
+            snprintf(buf, sizeof(buf), "%u хв минуло", (unsigned)(state.timer_total_ms / 60000UL));
+            text(canvas, LampFonts::title(), "Готово!", 120, 104, T::TEXT_PRIMARY);
+            text(canvas, LampFonts::body(), buf, 120, 134, T::ACCENT_AMBER);
+            text(canvas, LampFonts::small(), "Торкнись, щоб закрити", 120, 168, T::TEXT_SECONDARY);
             return;
         }
 
-        // --- ПРІОРИТЕТ 2: Spotify (Hallmark Luxury Vinyl Deck — 30 FPS) ---
-        // Екран 3 завжди залишається Spotify Deck (навіть при паузі чи без пісні)
-        bool has_spotify_deck = true;
-        if (has_spotify_deck) {
-            // Преміальний «Теплий графіт» за замовчуванням (Warm Graphite)
-            static constexpr float GRAPHITE_R = 54.0f;
-            static constexpr float GRAPHITE_G = 48.0f;
-            static constexpr float GRAPHITE_B = 44.0f;
-            static constexpr float GRAPHITE_R2 = 38.0f;
-            static constexpr float GRAPHITE_G2 = 34.0f;
-            static constexpr float GRAPHITE_B2 = 32.0f;
-            static constexpr float GRAPHITE_R3 = 78.0f;
-            static constexpr float GRAPHITE_G3 = 66.0f;
-            static constexpr float GRAPHITE_B3 = 54.0f;
+        const bool active = state.timer_active, paused = active && state.timer_paused;
+        const uint32_t total = (active ? state.timer_total_ms / 1000UL : state.timer_min * 60UL);
+        const uint32_t left = active ? state.timerLeftSeconds() : total;   // до запуску видно обрану тривалість
 
-            static float s_lerp_r = GRAPHITE_R, s_lerp_g = GRAPHITE_G, s_lerp_b = GRAPHITE_B;
-            static float s_lerp_r2 = GRAPHITE_R2, s_lerp_g2 = GRAPHITE_G2, s_lerp_b2 = GRAPHITE_B2;
-            static float s_lerp_r3 = GRAPHITE_R3, s_lerp_g3 = GRAPHITE_G3, s_lerp_b3 = GRAPHITE_B3;
+        Gfx::aura(canvas, {46, 30, 23}, {5, 4, 3});
+        s_ring.fill(canvas, T::BORDER_HAIRLINE, 150);
+        const uint8_t blink = paused ? (uint8_t)(120 + 100 * pulse) : 255;
+        s_ring.progress(canvas, total ? (float)left / (float)total : 0.0f, Gfx::mix(T::BORDER_HAIRLINE, accent, blink));
+        text(canvas, LampFonts::body(), paused ? "Пауза" : (left >= 6000 ? "Таймер, год:хв" : "Таймер"), 120, 56, active ? accent : T::TEXT_SECONDARY);
 
-            // Під час перемикання треків (isSwitchingOptimistic) утримуємо попередній колір,
-            // не скидаючи в дефолт, доки не надійдуть нові дані обкладинки
-            static float s_hold_target_r = GRAPHITE_R;
-            static float s_hold_target_g = GRAPHITE_G;
-            static float s_hold_target_b = GRAPHITE_B;
-            static float s_hold_target_r2 = GRAPHITE_R2;
-            static float s_hold_target_g2 = GRAPHITE_G2;
-            static float s_hold_target_b2 = GRAPHITE_B2;
-            static float s_hold_target_r3 = GRAPHITE_R3;
-            static float s_hold_target_g3 = GRAPHITE_G3;
-            static float s_hold_target_b3 = GRAPHITE_B3;
-
-            bool has_cover_colors = (state.spotify.ambi_r > 0 || state.spotify.ambi_g > 0 || state.spotify.ambi_b > 0);
-            if (has_cover_colors) {
-                s_hold_target_r = (float)state.spotify.ambi_r;
-                s_hold_target_g = (float)state.spotify.ambi_g;
-                s_hold_target_b = (float)state.spotify.ambi_b;
-
-                s_hold_target_r2 = (state.spotify.ambi2_r > 0 || state.spotify.ambi2_g > 0 || state.spotify.ambi2_b > 0) ? (float)state.spotify.ambi2_r : (s_hold_target_r * 0.7f);
-                s_hold_target_g2 = (state.spotify.ambi2_r > 0 || state.spotify.ambi2_g > 0 || state.spotify.ambi2_b > 0) ? (float)state.spotify.ambi2_g : (s_hold_target_g * 0.7f);
-                s_hold_target_b2 = (state.spotify.ambi2_r > 0 || state.spotify.ambi2_g > 0 || state.spotify.ambi2_b > 0) ? (float)state.spotify.ambi2_b : (s_hold_target_b * 0.7f);
-
-                s_hold_target_r3 = (state.spotify.ambi3_r > 0 || state.spotify.ambi3_g > 0 || state.spotify.ambi3_b > 0) ? (float)state.spotify.ambi3_r : (s_hold_target_r * 0.85f);
-                s_hold_target_g3 = (state.spotify.ambi3_r > 0 || state.spotify.ambi3_g > 0 || state.spotify.ambi3_b > 0) ? (float)state.spotify.ambi3_g : (s_hold_target_g * 0.85f);
-                s_hold_target_b3 = (state.spotify.ambi3_r > 0 || state.spotify.ambi3_g > 0 || state.spotify.ambi3_b > 0) ? (float)state.spotify.ambi3_b : (s_hold_target_b * 0.85f);
-            } else if (!state.spotify.isSwitchingOptimistic(now) && state.spotify.track_id[0] == '\0') {
-                s_hold_target_r = GRAPHITE_R; s_hold_target_g = GRAPHITE_G; s_hold_target_b = GRAPHITE_B;
-                s_hold_target_r2 = GRAPHITE_R2; s_hold_target_g2 = GRAPHITE_G2; s_hold_target_b2 = GRAPHITE_B2;
-                s_hold_target_r3 = GRAPHITE_R3; s_hold_target_g3 = GRAPHITE_G3; s_hold_target_b3 = GRAPHITE_B3;
-            }
-
-            float target_r = s_hold_target_r;
-            float target_g = s_hold_target_g;
-            float target_b = s_hold_target_b;
-            float target_r2 = s_hold_target_r2;
-            float target_g2 = s_hold_target_g2;
-            float target_b2 = s_hold_target_b2;
-            float target_r3 = s_hold_target_r3;
-            float target_g3 = s_hold_target_g3;
-            float target_b3 = s_hold_target_b3;
-
-            // Спокійна аналогова інтерполяція кольору (0.10) без різких стрибків
-            s_lerp_r += (target_r - s_lerp_r) * 0.10f;
-            s_lerp_g += (target_g - s_lerp_g) * 0.10f;
-            s_lerp_b += (target_b - s_lerp_b) * 0.10f;
-
-            s_lerp_r2 += (target_r2 - s_lerp_r2) * 0.10f;
-            s_lerp_g2 += (target_g2 - s_lerp_g2) * 0.10f;
-            s_lerp_b2 += (target_b2 - s_lerp_b2) * 0.10f;
-
-            s_lerp_r3 += (target_r3 - s_lerp_r3) * 0.10f;
-            s_lerp_g3 += (target_g3 - s_lerp_g3) * 0.10f;
-            s_lerp_b3 += (target_b3 - s_lerp_b3) * 0.10f;
-
-            // Точне осідання на цільових кольорах (snap < 0.8) без «застрягання»
-            if (fabsf(target_r - s_lerp_r) < 0.8f) s_lerp_r = target_r;
-            if (fabsf(target_g - s_lerp_g) < 0.8f) s_lerp_g = target_g;
-            if (fabsf(target_b - s_lerp_b) < 0.8f) s_lerp_b = target_b;
-            if (fabsf(target_r2 - s_lerp_r2) < 0.8f) s_lerp_r2 = target_r2;
-            if (fabsf(target_g2 - s_lerp_g2) < 0.8f) s_lerp_g2 = target_g2;
-            if (fabsf(target_b2 - s_lerp_b2) < 0.8f) s_lerp_b2 = target_b2;
-            if (fabsf(target_r3 - s_lerp_r3) < 0.8f) s_lerp_r3 = target_r3;
-            if (fabsf(target_g3 - s_lerp_g3) < 0.8f) s_lerp_g3 = target_g3;
-            if (fabsf(target_b3 - s_lerp_b3) < 0.8f) s_lerp_b3 = target_b3;
-
-            uint8_t cur_r = (uint8_t)constrain(s_lerp_r, 0.0f, 255.0f);
-            uint8_t cur_g = (uint8_t)constrain(s_lerp_g, 0.0f, 255.0f);
-            uint8_t cur_b = (uint8_t)constrain(s_lerp_b, 0.0f, 255.0f);
-
-            uint8_t cur_r2 = (uint8_t)constrain(s_lerp_r2, 0.0f, 255.0f);
-            uint8_t cur_g2 = (uint8_t)constrain(s_lerp_g2, 0.0f, 255.0f);
-            uint8_t cur_b2 = (uint8_t)constrain(s_lerp_b2, 0.0f, 255.0f);
-
-            uint8_t cur_r3 = (uint8_t)constrain(s_lerp_r3, 0.0f, 255.0f);
-            uint8_t cur_g3 = (uint8_t)constrain(s_lerp_g3, 0.0f, 255.0f);
-            uint8_t cur_b3 = (uint8_t)constrain(s_lerp_b3, 0.0f, 255.0f);
-
-            uint16_t primary_col = canvas.color565(cur_r, cur_g, cur_b);
-            uint16_t secondary_col = (cur_r2 > 25 || cur_g2 > 25 || cur_b2 > 25) ? canvas.color565(cur_r2, cur_g2, cur_b2) : primary_col;
-
-            if (state.spotify_bg_style == 1) {
-                // Стиль 1: «Глибокий чорний» (Obsidian Dark v6.8)
-                uint16_t bg_base_col = canvas.color565((uint8_t)(cur_r * 0.12f), (uint8_t)(cur_g * 0.12f), (uint8_t)(cur_b * 0.12f));
-                canvas.fillScreen(bg_base_col);
-                for (int ring = 8; ring >= 1; ring--) {
-                    int r_px = 68 + ring * 7;
-                    float frac = 0.12f + (float)(9 - ring) * 0.045f;
-                    uint8_t rr = (uint8_t)constrain((cur_r * 0.72f + cur_r2 * 0.28f) * frac, 0.0f, 255.0f);
-                    uint8_t gg = (uint8_t)constrain((cur_g * 0.72f + cur_g2 * 0.28f) * frac, 0.0f, 255.0f);
-                    uint8_t bb = (uint8_t)constrain((cur_b * 0.72f + cur_b2 * 0.28f) * frac, 0.0f, 255.0f);
-                    canvas.fillCircle(120, 84, r_px, canvas.color565(rr, gg, bb));
-                }
-            } else {
-                // Стиль 0: «Кольорова аура» (Full Cover Aura v6.9 — Precomputed PSRAM LUT)
-                // Таблиця ореолу (sqrtf + 3-кольорові ваги + м'яке віньєтування під текстом + Bayer 4x4)
-                // обчислюється ОДИН РАЗ у PSRAM при старті (0 sqrtf у рендер-циклі, < 1 мс на оновлення, 0 ризику WDT!).
-                // Запис у bgSprite виконується із явною перестановкою байтів __builtin_bswap16 (big-endian swap565 LovyanGFX),
-                // що назавжди виключає кольоровий шум та спотворення каналів.
-                struct HaloLutCell {
-                    uint8_t w1;
-                    uint8_t w2;
-                    uint8_t w3;
-                    int8_t  dither;
-                };
-                static HaloLutCell* s_halo_lut = nullptr;
-                if (!s_halo_lut) {
-                    s_halo_lut = (HaloLutCell*)ps_malloc(240 * 240 * sizeof(HaloLutCell));
-                    if (s_halo_lut) {
-                        static const uint8_t BAYER_4X4[4][4] = {
-                            {  0,  8,  2, 10 },
-                            { 12,  4, 14,  6 },
-                            {  3, 11,  1,  9 },
-                            { 15,  7, 13,  5 }
-                        };
-                        for (int y = 0; y < 240; y++) {
-                            int dy_scr = y - 120;
-                            int dy2_scr = dy_scr * dy_scr;
-                            int v_dy = y - 84;
-                            int v_dy2 = v_dy * v_dy;
-                            float v_ratio = (float)y * (1.0f / 239.0f);
-
-                            // М'яка напівпрозора тіньова підкладка під текстом (Y = 152..198) без різких чорних рамок
-                            float text_scrim_y = 0.0f;
-                            if (y >= 152 && y <= 198) {
-                                float ty = (float)(y - 152) / 46.0f;
-                                text_scrim_y = sinf(ty * 3.14159265f);
-                            }
-
-                            for (int x = 0; x < 240; x++) {
-                                int idx = y * 240 + x;
-                                int dx = x - 120;
-                                int r2_scr = dx * dx + dy2_scr;
-                                int v_r2 = dx * dx + v_dy2;
-
-                                if (r2_scr >= 14400 || v_r2 <= 4225) {
-                                    s_halo_lut[idx] = { 0, 0, 0, 0 };
-                                    continue;
-                                }
-
-                                float v_dist = sqrtf((float)v_r2);
-                                float fade = constrain((v_dist - 66.0f) * (1.0f / 88.0f), 0.0f, 1.0f);
-                                // Насичений оксамитовий ореол: від 82% яскравості біля платівки до 42% на краях екрана
-                                float halo = 0.82f - fade * 0.40f;
-
-                                if (text_scrim_y > 0.0f && x >= 16 && x <= 224) {
-                                    float tx = (float)(x - 16) / 208.0f;
-                                    float text_scrim_x = sinf(tx * 3.14159265f);
-                                    halo *= (1.0f - 0.46f * text_scrim_y * text_scrim_x);
-                                }
-
-                                float u = (float)x * (1.0f / 239.0f);
-                                float f1 = (1.0f - u) * (1.0f - v_ratio * 0.45f);
-                                float f2 = u * (1.0f - v_ratio * 0.45f);
-                                float f3 = v_ratio * 0.45f;
-
-                                s_halo_lut[idx].w1 = (uint8_t)constrain(f1 * halo * 255.0f, 0.0f, 255.0f);
-                                s_halo_lut[idx].w2 = (uint8_t)constrain(f2 * halo * 255.0f, 0.0f, 255.0f);
-                                s_halo_lut[idx].w3 = (uint8_t)constrain(f3 * halo * 255.0f, 0.0f, 255.0f);
-                                s_halo_lut[idx].dither = (int8_t)(((int)BAYER_4X4[y & 3][x & 3] - 8) >> 1);
-                            }
-                        }
-                    }
-                }
-
-                static uint8_t s_last_r = 0, s_last_g = 0, s_last_b = 0;
-                static uint8_t s_last_r2 = 0, s_last_g2 = 0, s_last_b2 = 0;
-                static uint8_t s_last_r3 = 0, s_last_g3 = 0, s_last_b3 = 0;
-                static bool s_bg_inited = false;
-
-                int color_delta = abs((int)cur_r - (int)s_last_r) + abs((int)cur_g - (int)s_last_g) + abs((int)cur_b - (int)s_last_b) +
-                                  abs((int)cur_r2 - (int)s_last_r2) + abs((int)cur_g2 - (int)s_last_g2) + abs((int)cur_b2 - (int)s_last_b2) +
-                                  abs((int)cur_r3 - (int)s_last_r3) + abs((int)cur_g3 - (int)s_last_g3) + abs((int)cur_b3 - (int)s_last_b3);
-
-                bool lerp_settled = (s_lerp_r == target_r && s_lerp_g == target_g && s_lerp_b == target_b &&
-                                     s_lerp_r2 == target_r2 && s_lerp_g2 == target_g2 && s_lerp_b2 == target_b2 &&
-                                     s_lerp_r3 == target_r3 && s_lerp_g3 == target_g3 && s_lerp_b3 == target_b3);
-
-                if (!s_bg_inited || color_delta >= 4 || (lerp_settled && color_delta > 0) || state.spotify_bg_dirty) {
-                    s_bg_inited = true;
-                    state.spotify_bg_dirty = false;
-                    s_last_r = cur_r; s_last_g = cur_g; s_last_b = cur_b;
-                    s_last_r2 = cur_r2; s_last_g2 = cur_g2; s_last_b2 = cur_b2;
-                    s_last_r3 = cur_r3; s_last_g3 = cur_g3; s_last_b3 = cur_b3;
-
-                    uint16_t* p_buf = (uint16_t*)bgSprite.getBuffer();
-                    if (p_buf && s_halo_lut) {
-                        for (int i = 0; i < 57600; i++) {
-                            const HaloLutCell& c = s_halo_lut[i];
-                            if ((c.w1 | c.w2 | c.w3) == 0) {
-                                p_buf[i] = 0x0000;
-                                continue;
-                            }
-                            int d = c.dither;
-                            int rb = (((int)cur_r * c.w1 + (int)cur_r2 * c.w2 + (int)cur_r3 * c.w3) >> 8) + d;
-                            int gb = (((int)cur_g * c.w1 + (int)cur_g2 * c.w2 + (int)cur_g3 * c.w3) >> 8) + (d >> 1);
-                            int bb = (((int)cur_b * c.w1 + (int)cur_b2 * c.w2 + (int)cur_b3 * c.w3) >> 8) + d;
-
-                            uint8_t r8 = (rb < 0) ? 0 : ((rb > 255) ? 255 : (uint8_t)rb);
-                            uint8_t g8 = (gb < 0) ? 0 : ((gb > 255) ? 255 : (uint8_t)gb);
-                            uint8_t b8 = (bb < 0) ? 0 : ((bb > 255) ? 255 : (uint8_t)bb);
-
-                            uint16_t rgb565 = ((r8 & 0xF8) << 8) | ((g8 & 0xFC) << 3) | (b8 >> 3);
-                            p_buf[i] = __builtin_bswap16(rgb565);
-                        }
-                    }
-                }
-                bgSprite.pushSprite(&canvas, 0, 0);
-            }
-
-            // 1. Динамічний орбітальний спектро-еквалайзер (40 радіальних барів навколо платівки)
-            // Попередньо обчислена тригонометрична таблиця (LUT) для нульового навантаження на CPU
-            struct EqTrigPoint { float cos_a; float sin_a; float rad; };
-            static constexpr EqTrigPoint EQ_LUT[40] = {
-                { 1.000000f,  0.000000f, 0.000000f }, { 0.987688f,  0.156434f, 0.157080f },
-                { 0.951057f,  0.309017f, 0.314159f }, { 0.891007f,  0.453990f, 0.471239f },
-                { 0.809017f,  0.587785f, 0.628319f }, { 0.707107f,  0.707107f, 0.785398f },
-                { 0.587785f,  0.809017f, 0.942478f }, { 0.453990f,  0.891007f, 1.099557f },
-                { 0.309017f,  0.951057f, 1.256637f }, { 0.156434f,  0.987688f, 1.413717f },
-                { 0.000000f,  1.000000f, 1.570796f }, {-0.156434f,  0.987688f, 1.727876f },
-                {-0.309017f,  0.951057f, 1.884956f }, {-0.453990f,  0.891007f, 2.042035f },
-                {-0.587785f,  0.809017f, 2.199115f }, {-0.707107f,  0.707107f, 2.356194f },
-                {-0.809017f,  0.587785f, 2.513274f }, {-0.891007f,  0.453990f, 2.670354f },
-                {-0.951057f,  0.309017f, 2.827433f }, {-0.987688f,  0.156434f, 2.984513f },
-                {-1.000000f,  0.000000f, 3.141593f }, {-0.987688f, -0.156434f, 3.298672f },
-                {-0.951057f, -0.309017f, 3.455752f }, {-0.891007f, -0.453990f, 3.612832f },
-                {-0.809017f, -0.587785f, 3.769911f }, {-0.707107f, -0.707107f, 3.926991f },
-                {-0.587785f, -0.809017f, 4.084070f }, {-0.453990f, -0.891007f, 4.241150f },
-                {-0.309017f, -0.951057f, 4.398230f }, {-0.156434f, -0.987688f, 4.555309f },
-                { 0.000000f, -1.000000f, 4.712389f }, { 0.156434f, -0.987688f, 4.869469f },
-                { 0.309017f, -0.951057f, 5.026548f }, { 0.453990f, -0.891007f, 5.183628f },
-                { 0.587785f, -0.809017f, 5.340708f }, { 0.707107f, -0.707107f, 5.497787f },
-                { 0.809017f, -0.587785f, 5.654867f }, { 0.891007f, -0.453990f, 5.811946f },
-                { 0.951057f, -0.309017f, 5.969026f }, { 0.987688f, -0.156434f, 6.126106f }
-            };
-
-            float bpm_speed = (state.spotify.bpm >= 60 && state.spotify.bpm <= 200) ? (state.spotify.bpm / 120.0f) : 1.0f;
-            float energy_boost = (state.spotify.energy > 0) ? (0.6f + (float)state.spotify.energy * 0.008f) : 1.0f;
-
-            uint16_t dim_primary = canvas.color565((uint8_t)(cur_r * 0.22f), (uint8_t)(cur_g * 0.22f), (uint8_t)(cur_b * 0.22f));
-
-            for (int i = 0; i < 40; i++) {
-                float cos_a = EQ_LUT[i].cos_a;
-                float sin_a = EQ_LUT[i].sin_a;
-                float rad = EQ_LUT[i].rad;
-
-                float wave1 = sinf(rad * 3.0f + (float)now * 0.007f * bpm_speed);
-                float wave2 = cosf(rad * 5.0f - (float)now * 0.005f);
-                float intensity = constrain((wave1 * 0.55f + wave2 * 0.45f + 1.0f) * 0.5f, 0.0f, 1.0f);
-
-                int bar_len = state.spotify.playing ? (int)(intensity * 7.5f * energy_boost) + 2 : 1;
-                bar_len = constrain(bar_len, 1, 10);
-
-                int r_in = 74;
-                int r_out = r_in + bar_len;
-
-                int x1 = 120 + (int)(cos_a * (float)r_in);
-                int y1 = 84  + (int)(sin_a * (float)r_in);
-                int x2 = 120 + (int)(cos_a * (float)r_out);
-                int y2 = 84  + (int)(sin_a * (float)r_out);
-
-                uint16_t b_col;
-                if (!state.spotify.playing) {
-                    b_col = dim_primary;
-                } else if (intensity > 0.62f) {
-                    b_col = secondary_col;
-                } else {
-                    b_col = primary_col;
-                }
-
-                canvas.drawLine(x1, y1, x2, y2, b_col);
-            }
-
-            // 2. Обертання вінілової платівки 136x136 px у центрі (X = 120, Y = 84)
-            // Плавне обертання за фізичним часом (dt): ~108 град/с (~18 RPM feel, без стробування та без ривків)
-            static uint32_t s_last_rot_ms = 0;
-            uint32_t dt_ms = (s_last_rot_ms == 0) ? 33 : (now - s_last_rot_ms);
-            s_last_rot_ms = now;
-            if (dt_ms > 100) dt_ms = 33;
-
-            if (state.spotify.playing) {
-                float rot_speed = state.spotify.isSwitchingOptimistic(now) ? 320.0f : 108.0f;
-                vinyl_angle += rot_speed * ((float)dt_ms / 1000.0f);
-                if (vinyl_angle >= 360.0f) vinyl_angle -= 360.0f;
-            }
-
-            // Швидкий pushRotateZoom (цілочисельний раструвальник) замість важкого pushRotateZoomWithAA
-            // Непрозора підкладка вінілу: 100% захист від просвічування або накривання фоном!
-            canvas.fillCircle(120, 84, 67, canvas.color565(14, 16, 22));
-            canvas.drawCircle(120, 84, 68, canvas.color565((uint8_t)(cur_r * 0.45f), (uint8_t)(cur_g * 0.45f), (uint8_t)(cur_b * 0.45f)));
-            vinylSprite.pushRotateZoom(&canvas, 120, 84, vinyl_angle, 1.0f, 1.0f, (uint16_t)0x0000);
-
-            // 3. Кругова дуга прогресу треку навколо вінілу (R = 72..70 на X = 120, Y = 84)
-            uint32_t cur_prog = state.getLocalSpotifyProgressMs();
-            float prog_frac = (state.spotify.duration_ms > 0) ? ((float)cur_prog / (float)state.spotify.duration_ms) : 0.0f;
-            prog_frac = constrain(prog_frac, 0.0f, 1.0f);
-
-            canvas.drawArc(120, 84, 72, 70, 0, 360, dim_primary);
-            int prog_deg = (int)(prog_frac * 360.0f);
-            if (prog_deg > 0) {
-                canvas.drawArc(120, 84, 72, 70, 270, 270 + prog_deg, primary_col);
-                float rad = (270.0f + (float)prog_deg) * 0.0174532925f;
-                int dot_x = 120 + (int)(cosf(rad) * 71.0f);
-                int dot_y = 84  + (int)(sinf(rad) * 71.0f);
-                canvas.fillCircle(dot_x, dot_y, 3, primary_col);
-                canvas.fillCircle(dot_x, dot_y, 1, TFT_WHITE);
-            }
-
-            // 4. Механічний тонарм програвача (Hi-Fi Precision Tonearm)
-            // Точна часова анімація з Quad Ease-Out:
-            // - При зупинці: мікро-пауза 100 мс (захист від тремтіння), потім граціозне паркування рівно за 260 мс (без нескінченного «хвоста»!)
-            // - При старті: делікатне опускання на платівку рівно за 320 мс
-            static float s_arm_pos = 0.0f;
-            static float s_arm_start = 0.0f;
-            static uint32_t s_anim_start_ms = 0;
-            static uint32_t s_anim_dur_ms = 260;
-            static bool s_last_playing_target = false;
-            static uint32_t s_pause_event_ms = 0;
-
-            if (s_last_playing_target != state.spotify.playing) {
-                if (!state.spotify.playing) {
-                    s_pause_event_ms = now;
-                }
-                s_last_playing_target = state.spotify.playing;
-                s_arm_start = s_arm_pos;
-                s_anim_start_ms = now;
-                s_anim_dur_ms = state.spotify.playing ? 320 : 260;
-            }
-
-            float target_val = state.spotify.playing ? 1.0f : 0.0f;
-            if (!state.spotify.playing && (now - s_pause_event_ms < 100)) {
-                s_anim_start_ms = now;
-            } else {
-                uint32_t elapsed = (now >= s_anim_start_ms) ? (now - s_anim_start_ms) : 0;
-                if (elapsed >= s_anim_dur_ms) {
-                    s_arm_pos = target_val;
-                } else {
-                    float t = (float)elapsed / (float)s_anim_dur_ms;
-                    float ease = t * (2.0f - t); // Quad Ease-Out
-                    s_arm_pos = s_arm_start + (target_val - s_arm_start) * ease;
-                }
-            }
-            float s_arm_lerp = s_arm_pos;
-            state.tonearm_moving = (s_arm_pos > 0.005f && s_arm_pos < 0.995f) || (now - s_pause_event_ms < 380);
-
-            if (s_arm_lerp > 0.02f) {
-                int pivot_x = 208, pivot_y = 30;
-                float groove_r = 64.0f - prog_frac * 28.0f;
-                float needle_angle_rad = 0.58f; // ~33 градуси вниз-вправо від центру вінілу
-                float on_x = 120.0f + cosf(needle_angle_rad) * groove_r;
-                float on_y = 84.0f  + sinf(needle_angle_rad) * groove_r;
-
-                float rest_x = 204.0f, rest_y = 68.0f;
-                float rest_elbow_x = 212.0f, rest_elbow_y = 48.0f;
-                float on_elbow_x = 188.0f, on_elbow_y = 54.0f;
-
-                int cur_arm_x = (int)(rest_x + (on_x - rest_x) * s_arm_lerp);
-                int cur_arm_y = (int)(rest_y + (on_y - rest_y) * s_arm_lerp);
-                int cur_elb_x = (int)(rest_elbow_x + (on_elbow_x - rest_elbow_x) * s_arm_lerp);
-                int cur_elb_y = (int)(rest_elbow_y + (on_elbow_y - rest_elbow_y) * s_arm_lerp);
-
-                canvas.fillCircle(pivot_x, pivot_y, 4, canvas.color565(75, 85, 99));
-                canvas.drawCircle(pivot_x, pivot_y, 4, canvas.color565(156, 163, 175));
-                canvas.drawLine(pivot_x, pivot_y, cur_elb_x, cur_elb_y, canvas.color565(156, 163, 175));
-                canvas.drawLine(cur_elb_x, cur_elb_y, cur_arm_x, cur_arm_y, canvas.color565(209, 213, 219));
-                canvas.fillRect(cur_arm_x - 2, cur_arm_y - 2, 5, 5, primary_col);
-                canvas.drawPixel(cur_arm_x, cur_arm_y, TFT_WHITE);
-            }
-
-            // 5. Елегантний індикатор паузи ⏸ на вінілі при зупинці (миттєво при 0 ms)
-            if (!state.spotify.playing) {
-                canvas.fillRoundRect(102, 72, 36, 24, 8, canvas.color565(15, 18, 26));
-                canvas.drawRoundRect(102, 72, 36, 24, 8, primary_col);
-                canvas.fillRect(112, 78, 4, 12, TFT_WHITE);
-                canvas.fillRect(124, 78, 4, 12, TFT_WHITE);
-            }
-
-            if (state.spotify_bg_style == 1) {
-                // Scrim Card для стилю «Глибокий чорний» (Obsidian Dark v6.8)
-                uint16_t scrim_bg = canvas.color565(
-                    (uint8_t)constrain(12 + cur_r * 0.08f, 0.0f, 255.0f),
-                    (uint8_t)constrain(14 + cur_g * 0.08f, 0.0f, 255.0f),
-                    (uint8_t)constrain(20 + cur_b * 0.08f, 0.0f, 255.0f)
-                );
-                uint16_t scrim_border = canvas.color565(
-                    (uint8_t)constrain(28 + cur_r * 0.22f, 0.0f, 255.0f),
-                    (uint8_t)constrain(32 + cur_g * 0.22f, 0.0f, 255.0f),
-                    (uint8_t)constrain(42 + cur_b * 0.22f, 0.0f, 255.0f)
-                );
-                canvas.fillRoundRect(16, 154, 208, 44, 10, scrim_bg);
-                canvas.drawRoundRect(16, 154, 208, 44, 10, scrim_border);
-            }
-
-            // 3. Потокобезпечний знімок назви та виконавця (spinlock < 0.5 мкс)
-            char snap_title[sizeof(state.spotify.title)];
-            char snap_artist[sizeof(state.spotify.artist)];
-            portENTER_CRITICAL(&state.mux);
-            strncpy(snap_title, state.spotify.title, sizeof(snap_title) - 1);
-            snap_title[sizeof(snap_title) - 1] = '\0';
-            strncpy(snap_artist, state.spotify.artist, sizeof(snap_artist) - 1);
-            snap_artist[sizeof(snap_artist) - 1] = '\0';
-            portEXIT_CRITICAL(&state.mux);
-
-            // Рядок 1 (Y = 168): Назва пісні (UkrainianFont16Bold, чистий білий #FFFFFF, плавний лінійний marquee)
-            const char* title_str = state.spotify.isSwitchingOptimistic(now) ? ">> Перемикання..." : (snap_title[0] != '\0' ? snap_title : "Spotify Ready");
-            drawSmoothMarquee(canvas, title_str, 120, 168, 196, TFT_WHITE, &UkrainianFont16Bold, now, 2200, 1500, 28.0f);
-
-            // 4. Рядок 2 (Y = 188): Виключно виконавець
-            uint8_t pastel_r = (uint8_t)((cur_r * 55 + 255 * 45) / 100);
-            uint8_t pastel_g = (uint8_t)((cur_g * 55 + 255 * 45) / 100);
-            uint8_t pastel_b = (uint8_t)((cur_b * 55 + 255 * 45) / 100);
-            uint16_t pastel_col = canvas.color565(pastel_r, pastel_g, pastel_b);
-
-            const char* artist_str = (snap_artist[0] != '\0') ? snap_artist : "Торкнись кришки — Play";
-            drawSmoothMarquee(canvas, artist_str, 120, 188, 194, pastel_col, &UkrainianFont12Bold, now, 2200, 1500, 26.0f);
-
-            // 5. Рядок 3 (Y = 208): Кристально чистий таймер MM:SS / MM:SS на стильному бейджі
-            uint32_t prog_sec = cur_prog / 1000UL;
-            uint32_t dur_sec = state.spotify.duration_ms / 1000UL;
-            char timer_buf[24];
-            snprintf(timer_buf, sizeof(timer_buf), "%02u:%02u  /  %02u:%02u",
-                     (unsigned)(prog_sec / 60), (unsigned)(prog_sec % 60),
-                     (unsigned)(dur_sec / 60), (unsigned)(dur_sec % 60));
-
-            uint16_t pill_bg = canvas.color565((uint8_t)(cur_r * 0.16f), (uint8_t)(cur_g * 0.16f), (uint8_t)(cur_b * 0.16f));
-            uint16_t pill_border = canvas.color565((uint8_t)(cur_r * 0.35f), (uint8_t)(cur_g * 0.35f), (uint8_t)(cur_b * 0.35f));
-            canvas.fillRoundRect(56, 200, 128, 16, 8, pill_bg);
-            canvas.drawRoundRect(56, 200, 128, 16, 8, pill_border);
-
-            canvas.setFont(&UkrainianFont12Bold);
-            canvas.setTextDatum(textdatum_t::middle_center);
-            canvas.setTextColor(TFT_WHITE);
-            canvas.drawString(timer_buf, 120, 208);
-
-            // 6. Нижня кромка (Y = 230..239): Оптичний міст (Optical Bridge)
-            float bass_pulse = 1.0f + 0.15f * sinf((float)now * 0.008f * bpm_speed);
-            uint8_t ob_r = (uint8_t)constrain(cur_r * bass_pulse, 0.0f, 255.0f);
-            uint8_t ob_g = (uint8_t)constrain(cur_g * bass_pulse, 0.0f, 255.0f);
-            uint8_t ob_b = (uint8_t)constrain(cur_b * bass_pulse, 0.0f, 255.0f);
-            uint16_t ob_col = canvas.color565(ob_r, ob_g, ob_b);
-            uint16_t ob_dim = canvas.color565((uint8_t)(ob_r * 0.35f), (uint8_t)(ob_g * 0.35f), (uint8_t)(ob_b * 0.35f));
-            canvas.drawArc(120, 120, 119, 117, 50, 130, ob_col);
-            canvas.drawArc(120, 120, 117, 115, 50, 130, ob_dim);
-            return;
+        char buf[12];
+        if (left >= 6000) {      // сто хвилин і більше: години й хвилини
+            snprintf(buf, sizeof(buf), "%u:%02u", (unsigned)(left / 3600), (unsigned)(left / 60 % 60));
+            text(canvas, LampFonts::clock(), buf, 120, 99, T::TEXT_PRIMARY);
+        } else {
+            // Двокрапка стоїть на місці, хвилини притиснуті до неї справа, секунди зліва: відлік не «ходить»
+            canvas.setFont(LampFonts::clock());
+            const int colon = canvas.textWidth(":") / 2;
+            text(canvas, LampFonts::clock(), ":", 120, 99, T::TEXT_PRIMARY);
+            snprintf(buf, sizeof(buf), "%02u", (unsigned)(left / 60));
+            text(canvas, LampFonts::clock(), buf, 120 - colon, 99, T::TEXT_PRIMARY, textdatum_t::middle_right);
+            snprintf(buf, sizeof(buf), "%02u", (unsigned)(left % 60));
+            text(canvas, LampFonts::clock(), buf, 120 + colon, 99, T::TEXT_PRIMARY, textdatum_t::middle_left);
         }
 
-        if (state.cal_active && state.cal_is_soon && !state.tg_unread && !has_spotify_deck) {
-            drawPerimeterTicks(canvas);
+        // Три підказки відповідають трьом фізичним кнопкам
+        chevron(canvas, 36.0f, 150.0f, -1, T::TEXT_SECONDARY);
+        text(canvas, LampFonts::small(), active ? "−1 хв" : "−5 хв", 62, 149, T::TEXT_SECONDARY);
+        Gfx::pill(canvas, 88, 136, 64, 28, accent, accent);
+        text(canvas, LampFonts::small(), !active ? "Старт" : (paused ? "Далі" : "Пауза"), 120, 149, Gfx::pack(34, 20, 14));
+        text(canvas, LampFonts::small(), active ? "+1 хв" : "+5 хв", 178, 149, T::TEXT_SECONDARY);
+        chevron(canvas, 204.0f, 150.0f, 1, T::TEXT_SECONDARY);
 
-            canvas.fillRoundRect(22, 28, 196, 148, 10, HallmarkTheme::BG_SURFACE);
-            canvas.drawRoundRect(22, 28, 196, 148, 10, HallmarkTheme::ACCENT_AMBER);
-
-            canvas.setFont(&UkrainianFont12Bold);
-            canvas.setTextColor(HallmarkTheme::ACCENT_AMBER);
-            canvas.drawString("КАЛЕНДАР НАСТІ", 80, 46);
-
-            canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-            canvas.drawString(state.cal_time[0] != '\0' ? state.cal_time : "--:--", 182, 46);
-            canvas.drawFastHLine(30, 60, 180, HallmarkTheme::BORDER_HAIRLINE);
-
-            canvas.setFont(&UkrainianFont14);
-            canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-            canvas.drawString(state.cal_summary, 120, 96);
-
-            canvas.setFont(&UkrainianFont12Bold);
-            canvas.setTextColor(HallmarkTheme::ACCENT_COOL);
-            canvas.drawString("Скоро початок (<= 15 хв)", 120, 148);
-            return;
-        }
-
-        // --- ПРІОРИТЕТ 3: Історія повідомлень (Inbox Hub — 4 FPS) ---
-        drawPerimeterTicks(canvas);
-
-        char sender[36], msg[128], msg_time[8];
-        state.getTelegramData(sender, sizeof(sender), msg, sizeof(msg), msg_time, sizeof(msg_time));
-
-        canvas.fillRoundRect(22, 28, 196, 148, 10, HallmarkTheme::BG_SURFACE);
-        canvas.drawRoundRect(22, 28, 196, 148, 10, HallmarkTheme::BORDER_HAIRLINE);
-
-        // Індикатор актуальності хмарної синхронізації
-        uint32_t sync_age = (state.last_cloud_sync_ms > 0) ? (now - state.last_cloud_sync_ms) : 999999;
-        uint16_t sync_col = (sync_age < 15000) ? HallmarkTheme::ACCENT_SUCCESS : ((sync_age < 45000) ? HallmarkTheme::ACCENT_WARM : HallmarkTheme::ACCENT_DANGER);
-        canvas.fillCircle(34, 46, 3, sync_col);
-
-        canvas.setFont(&UkrainianFont12Bold);
-        canvas.setTextColor(HallmarkTheme::ACCENT_COOL);
-        char s_line[64];
-        snprintf(s_line, sizeof(s_line), "@%s", sender);
-        canvas.drawString(s_line, 80, 46);
-
-        canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-        canvas.drawString(msg_time[0] != '\0' ? msg_time : "--:--", 182, 46);
-        canvas.drawFastHLine(30, 60, 180, HallmarkTheme::BORDER_HAIRLINE);
-
-        drawPaginatedUtf8Message(canvas, msg, now, 96, 82, 104, 19);
-
-        canvas.setFont(&UkrainianFont12Bold);
-        canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-        char pg_buf[32];
-        snprintf(pg_buf, sizeof(pg_buf), "%u / %u | R: Історія", state.inbox_view_idx + 1, state.inbox_count);
-        canvas.drawString(pg_buf, 120, 148);
+        text(canvas, LampFonts::small(), "Утримуй ліву: вихід", 120, 188, T::TEXT_SECONDARY);
     }
 
-    // ВІКНО: SCREEN_POMODORO (10 FPS)
-    inline void drawPomodoro(LGFX_Sprite& canvas, AppState& state, uint32_t now) {
-        drawPerimeterTicks(canvas);
+    // ======================================================================== Привітання
 
-        uint16_t rem_sec = state.getPomoRemainingSeconds();
-        uint16_t tot_sec = state.pomo_is_break ? ((uint16_t)state.pomo_break_duration_min * 60) : ((uint16_t)state.pomo_duration_min * 60);
-        float prog = (tot_sec > 0) ? ((float)rem_sec / (float)tot_sec) : 0.0f;
-        prog = constrain(prog, 0.0f, 1.0f);
-
-        // Хорологічна дуга зворотного відліку
-        uint16_t arc_col = state.pomo_is_break ? HallmarkTheme::ACCENT_SUCCESS : HallmarkTheme::ACCENT_WARM;
-        int deg_end = (int)(prog * 360.0f);
-        canvas.drawArc(120, 120, 108, 104, 0, 360, HallmarkTheme::BORDER_HAIRLINE);
-        if (deg_end > 0) {
-            canvas.drawArc(120, 120, 108, 104, 270, 270 + deg_end, arc_col);
-        }
-
-        // Заголовок
-        canvas.setFont(&UkrainianFont12Bold);
-        canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-        canvas.drawString("POMODORO FOCUS", 120, 36);
-
-        // Статус-бейдж (компактна капсула зверху таймера)
-        const char* st_txt = "НАЛАШТУВАННЯ (◄/►)";
-        uint16_t badge_col = HallmarkTheme::BORDER_HAIRLINE;
-        uint16_t text_col = HallmarkTheme::TEXT_SECONDARY;
-        if (state.pomo_active) {
-            if (state.pomo_paused) {
-                st_txt = "ПАУЗА | ТОРКНИСЬ КРИШКИ";
-                badge_col = HallmarkTheme::ACCENT_COOL;
-                text_col = HallmarkTheme::ACCENT_COOL;
-            } else if (state.pomo_is_break) {
-                st_txt = "ПЕРЕРВА | СМАРАГД";
-                badge_col = HallmarkTheme::ACCENT_SUCCESS;
-                text_col = HallmarkTheme::ACCENT_SUCCESS;
-            } else {
-                st_txt = "ФОКУС | БУРШТИН";
-                badge_col = HallmarkTheme::ACCENT_WARM;
-                text_col = HallmarkTheme::ACCENT_WARM;
-            }
-        }
-
-        canvas.fillRoundRect(36, 52, 168, 20, 10, HallmarkTheme::BG_SURFACE);
-        canvas.drawRoundRect(36, 52, 168, 20, 10, badge_col);
-        canvas.setFont(&UkrainianFont12Bold);
-        canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.setTextColor(text_col);
-        canvas.drawString(st_txt, 120, 62);
-
-        // Великі цифри таймера — строго в геометричному центрі циферблата (Y = 108)
-        canvas.setFont(&fonts::FreeSansBold24pt7b);
-        canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-        char t_buf[16];
-        uint16_t m = rem_sec / 60;
-        uint16_t s = rem_sec % 60;
-        snprintf(t_buf, sizeof(t_buf), "%02u:%02u", m, s);
-        canvas.drawString(t_buf, 120, 108);
-
-        // Капсули керування над кнопками (гармонійно врівноважені знизу)
-        const char* l_lbl = state.pomo_active ? "◄ -1м" : "◄ -5м";
-        canvas.fillRoundRect(22, 143, 58, 22, 11, HallmarkTheme::BG_SURFACE);
-        canvas.drawRoundRect(22, 143, 58, 22, 11, HallmarkTheme::BORDER_HAIRLINE);
-        canvas.setFont(&UkrainianFont12Bold);
-        canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-        canvas.drawString(l_lbl, 51, 154);
-
-        const char* t_lbl = !state.pomo_active ? "СТАРТ" : (state.pomo_paused ? "ДАЛІ" : "ПАУЗА");
-        canvas.fillRoundRect(88, 143, 64, 22, 11, HallmarkTheme::BG_SURFACE);
-        canvas.drawRoundRect(88, 143, 64, 22, 11, arc_col);
-        canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.setTextColor(arc_col);
-        canvas.drawString(t_lbl, 120, 154);
-
-        const char* r_lbl = state.pomo_active ? "+1м ►" : "+5м ►";
-        canvas.fillRoundRect(160, 143, 58, 22, 11, HallmarkTheme::BG_SURFACE);
-        canvas.drawRoundRect(160, 143, 58, 22, 11, HallmarkTheme::BORDER_HAIRLINE);
-        canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-        canvas.drawString(r_lbl, 189, 154);
-
-        canvas.setFont(&UkrainianFont12Bold);
-        canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-        canvas.drawString("Утримуй ◄ для виходу", 120, 188);
-    }
-
-    // СИСТЕМНИЙ СТАН: SYS_BIRTHDAY_CELEBRATE (Святкова картка привітання Насті)
     inline void drawBirthdayCelebrate(LGFX_Sprite& canvas, AppState& state, uint32_t now) {
-        drawPerimeterTicks(canvas);
-
-        uint8_t pulse = 180 + (int)(sinf((float)now * 0.005f) * 70.0f);
-        uint16_t gold_col = canvas.color565(pulse, (pulse * 3) / 4, pulse / 3);
-
-        canvas.drawArc(120, 120, 114, 111, 0, 360, gold_col);
-        canvas.drawArc(120, 120, 107, 106, 0, 360, HallmarkTheme::ACCENT_WARM);
-
-        canvas.fillRoundRect(22, 28, 196, 174, 14, HallmarkTheme::BG_SURFACE);
-        canvas.drawRoundRect(22, 28, 196, 174, 14, gold_col);
-
-        canvas.fillCircle(120, 52, 16, HallmarkTheme::BG_PRIMARY);
-        canvas.drawCircle(120, 52, 16, gold_col);
-        canvas.setFont(&UkrainianFont12Bold);
-        canvas.setTextColor(gold_col);
-        canvas.drawString("B-DAY", 120, 52);
-
-        canvas.setFont(&UkrainianFont12Bold);
-        canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-        canvas.drawString("З ДНЕМ НАРОДЖЕННЯ,", 120, 78);
-
-        canvas.setFont(&UkrainianFont16Bold);
-        canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-        canvas.drawString("НАСТЮ!", 120, 104);
-
-        canvas.setFont(&UkrainianFont14);
-        canvas.setTextColor(gold_col);
-        canvas.drawString("05.11 | Твій особливий день", 120, 130);
-
-        canvas.setFont(&UkrainianFont14);
-        canvas.setTextColor(HallmarkTheme::TEXT_SECONDARY);
-        canvas.drawString("Тепла, затишку та посмішок", 120, 150);
-
-        canvas.fillRoundRect(70, 168, 100, 24, 12, HallmarkTheme::BG_PRIMARY);
-        canvas.drawRoundRect(70, 168, 100, 24, 12, gold_col);
-        canvas.setTextColor(gold_col);
-        canvas.drawString("ДЯКУЮ", 120, 180);
+        Gfx::aura(canvas, {74, 44, 30}, {8, 5, 4});
+        // Конфеті повільно падає по колу; позиції детерміновані, тож пам'ять не потрібна
+        static const uint16_t COLORS[5] = {T::ACCENT_AMBER, T::ACCENT_WARM, T::ACCENT_COOL, T::ACCENT_SUCCESS, T::TEXT_PRIMARY};
+        for (uint32_t i = 0; i < 34; ++i) {
+            const uint32_t h = i * 2654435761UL;
+            const float x = (float)(h % 236) + sinf((float)now * 0.0015f + (float)i) * 7.0f;
+            const float y = (float)(((h >> 9) + now / (22 + (h >> 5) % 14)) % 260) - 10.0f;
+            const float a = (float)now * 0.003f + (float)i;
+            const float in_text = (y > 84.0f && y < 176.0f && x > 34.0f && x < 206.0f) ? 0.22f : 1.0f;
+            Gfx::line(canvas, x - cosf(a) * 3.2f, y - sinf(a) * 3.2f, x + cosf(a) * 3.2f, y + sinf(a) * 3.2f, 3.0f, 3.0f, COLORS[i % 5], (uint8_t)(230.0f * in_text));
+        }
+        char name[sizeof(state.birthday_name) + 1];
+        snprintf(name, sizeof(name), "%s!", state.birthday_name);
+        text(canvas, LampFonts::body(), state.birthday_name[0] ? "З днем народження," : "З днем", 120, 88, T::TEXT_PRIMARY);
+        text(canvas, LampFonts::title(), state.birthday_name[0] ? name : "народження!", 120, 118, T::ACCENT_AMBER);
+        text(canvas, LampFonts::small(), "Тепла, затишку й усмішок", 120, 148, T::TEXT_PRIMARY);
+        text(canvas, LampFonts::small(), "Торкнись, щоб закрити", 120, 192, T::TEXT_SECONDARY);
     }
 
-    // ІНДИКАТОР СТОРІНОК (Y = 222): 3 акуратні крапки (активна: pill 12x4 px бурштин)
+    // ======================================================================== Оверлеї
+
     inline void drawPageIndicator(LGFX_Sprite& canvas, AppState& state) {
         if (state.screen_mode >= MAIN_SCREEN_COUNT) return;
-        // На екрані Spotify ховаємо крапки пагінації через 2 с, щоб не захаращувати світловий міст дна
-        if (state.screen_mode == SCREEN_SMART_HUB && state.last_screen_switch_ms > 0 && (millis() - state.last_screen_switch_ms > 2000UL)) {
-            return;
-        }
-        const int dot_xs[3] = {100, 120, 140};
-        for (int i = 0; i < 3; ++i) {
-            if (state.screen_mode == i) {
-                canvas.fillSmoothRoundRect(dot_xs[i] - 6, 220, 12, 4, 2, HallmarkTheme::ACCENT_AMBER);
-            } else {
-                canvas.fillSmoothCircle(dot_xs[i], 222, 2, HallmarkTheme::TICK_NORMAL);
-            }
+        // Крапки потрібні лише одразу після перемикання; далі екран чистий
+        if (millis() - state.last_screen_switch_ms > 2500UL) return;
+        for (int i = 0; i < MAIN_SCREEN_COUNT; ++i) {
+            const float x = 119.5f + (i - 1) * 14.0f;
+            if (state.screen_mode == i) Gfx::line(canvas, x - 3.0f, 226.0f, x + 3.0f, 226.0f, 4.4f, 4.4f, T::TEXT_PRIMARY);
+            else Gfx::disc(canvas, x, 226.0f, 2.2f, T::TEXT_PRIMARY, 110);
         }
     }
 
-    // HUD TOAST (Luxury OSD Overlay - 1.5s non-blocking Swiss capsule)
     inline void drawHudToast(LGFX_Sprite& canvas, AppState& state, uint32_t now) {
         if (!state.isHudActive(now)) return;
+        const int32_t rem = (int32_t)(state.hud_until_ms - now);
+        const int y = 93 + (rem < 200 ? (200 - rem) / 6 : 0);
 
-        int32_t rem = (int32_t)(state.hud_until_ms - now);
-        int offset_y = 0;
-        if (rem < 200) {
-            offset_y = (200 - rem) / 6; // Плавне опускання вниз при зникненні
-        }
+        char title[sizeof(state.hud_title)], sub[sizeof(state.hud_subtitle)];
+        portENTER_CRITICAL(&state.mux);
+        memcpy(title, state.hud_title, sizeof(title));
+        memcpy(sub, state.hud_subtitle, sizeof(sub));
+        portEXIT_CRITICAL(&state.mux);
 
-        int x = 22;
-        int y = 146 + offset_y;
-        int w = 196;
-        int h = 46;
-        int r = 16;
-
-        canvas.fillSmoothRoundRect(x, y, w, h, r, HallmarkTheme::BG_SURFACE);
-        canvas.drawRoundRect(x, y, w, h, r, HallmarkTheme::BORDER_ACTIVE);
-
-        canvas.setTextDatum(textdatum_t::middle_center);
-        canvas.setFont(&UkrainianFont14);
-        canvas.setTextColor(HallmarkTheme::ACCENT_WARM);
-        canvas.drawString(state.hud_title, 120, y + 15);
-
-        if (state.hud_subtitle[0] != '\0') {
-            canvas.setFont(&UkrainianFont12Bold);
-            canvas.setTextColor(HallmarkTheme::TEXT_PRIMARY);
-            canvas.drawString(state.hud_subtitle, 120, y + 32);
+        Gfx::dim(canvas, 12);
+        Gfx::roundRect(canvas, 25, y - 1, 190, 56, 19.0f, T::BORDER_HAIRLINE);
+        Gfx::roundRect(canvas, 26, y, 188, 54, 18.0f, T::BG_SURFACE);
+        if (sub[0]) {
+            textFit(canvas, LampFonts::small(), title, 120, y + 16, 164, T::TEXT_SECONDARY);
+            textFit(canvas, LampFonts::body(), sub, 120, y + 36, 168, T::TEXT_PRIMARY);
         } else {
-            int bar_w = 120;
-            int bar_h = 4;
-            int bar_x = 120 - bar_w / 2;
-            int bar_y = y + 31;
-            canvas.fillRoundRect(bar_x, bar_y, bar_w, bar_h, 2, HallmarkTheme::BORDER_HAIRLINE);
-            int fill_w = (bar_w * state.manual_brt_pct) / 100;
-            if (fill_w > bar_w) fill_w = bar_w;
-            if (fill_w > 0) {
-                canvas.fillRoundRect(bar_x, bar_y, fill_w, bar_h, 2, HallmarkTheme::ACCENT_WARM);
-            }
+            textFit(canvas, LampFonts::body(), title, 120, y + 26, 168, T::TEXT_PRIMARY);
         }
     }
 }

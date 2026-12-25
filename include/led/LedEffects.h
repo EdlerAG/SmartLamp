@@ -244,33 +244,9 @@ namespace LedEffects {
                 }
                 break;
             }
-            case NOTIFY_FIRE: {
+            case NOTIFY_READ: {
                 for (uint16_t i = 0; i < active_leds; i++) {
                     stageBuf.set(i, norm_p * 255.0f, norm_p * 60.0f, 0.0f, 0.0f);
-                }
-                break;
-            }
-            case NOTIFY_LIGHTNING: {
-                for (uint16_t i = 0; i < active_leds; i++) {
-                    stageBuf.set(i, norm_p * 200.0f, norm_p * 220.0f, norm_p * 255.0f, norm_p * 80.0f);
-                }
-                break;
-            }
-            case NOTIFY_CAT: {
-                for (uint16_t i = 0; i < active_leds; i++) {
-                    stageBuf.set(i, norm_p * 255.0f, norm_p * 120.0f, norm_p * 180.0f, 0.0f);
-                }
-                break;
-            }
-            case NOTIFY_UFO: {
-                for (uint16_t i = 0; i < active_leds; i++) {
-                    stageBuf.set(i, norm_p * 50.0f, norm_p * 255.0f, norm_p * 50.0f, 0.0f);
-                }
-                break;
-            }
-            case NOTIFY_CROWN: {
-                for (uint16_t i = 0; i < active_leds; i++) {
-                    stageBuf.set(i, norm_p * 255.0f, norm_p * 200.0f, 0.0f, norm_p * 40.0f);
                 }
                 break;
             }
@@ -297,7 +273,7 @@ namespace LedEffects {
         uint8_t ambi3_r = 250, uint8_t ambi3_g = 204, uint8_t ambi3_b = 21,
         const SpotifyTrackInfo* sp = nullptr,
         uint8_t custom_r = 255, uint8_t custom_g = 180, uint8_t custom_b = 80, uint8_t custom_w = 120,
-        uint8_t screen_mode = 0, float screen_temp = 22.5f, float screen_pomo_prog = 0.0f, float screen_pres_diff = 0.0f,
+        uint8_t screen_mode = 0, float screen_temp = 22.5f, float screen_pres_diff = 0.0f,
         float max_allowed_ma = 2200.0f,
         const LedLayoutConfig& layout = LedLayoutConfig(),
         bool audio_playing = false,
@@ -550,6 +526,7 @@ namespace LedEffects {
                 break;
             }
 
+            case MODE_CUSTOM:
             default: {
                 for (int i = 0; i < total_cnt; i++) {
                     stageBuf.set(i, (float)custom_r, (float)custom_g, (float)custom_b, (float)custom_w);

@@ -105,36 +105,45 @@ public:
         }
     }
 
-    String getOrCreateClaimSecret() {
+    // Ключ браузерів, яким уже показали код. Скидання налаштувань його стирає
+    String portalKey() {
         ensureMutexes();
         RecursiveLock lk(nvs_mutex);
         Preferences p;
+        String key;
         if (p.begin("box_state", false)) {
-            String secret = p.getString("claim_secret", "");
-            if (secret.length() < 8) {
-                static const char chars[] = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz";
-                char buf[13];
-                for (int i = 0; i < 12; i++) {
-                    buf[i] = chars[esp_random() % (sizeof(chars) - 1)];
-                }
-                buf[12] = '\0';
-                secret = String(buf);
-                p.putString("claim_secret", secret);
+            key = p.getString("portal_key", "");
+            if (key.length() != 32) {
+                char buf[33];
+                for (int i = 0; i < 4; ++i) snprintf(buf + i * 8, 9, "%08lx", (unsigned long)esp_random());
+                key = buf;
+                p.putString("portal_key", key);
             }
             p.end();
-            return secret;
         }
-        return "MAGICBOXDEMO";
+        return key;
     }
 
-    void resetClaimSecret() {
+    // Власний ключ лампи, який видав сервер. Поки його немає, лампа представляється загальним ключем
+    String lampKey() {
+        ensureMutexes();
+        RecursiveLock lk(nvs_mutex);
+        Preferences p;
+        String key;
+        if (p.begin("box_state", true)) {
+            if (p.isKey("lamp_key")) key = p.getString("lamp_key", "");
+            p.end();
+        }
+        return key;
+    }
+
+    void saveLampKey(const String& key) {
         ensureMutexes();
         RecursiveLock lk(nvs_mutex);
         Preferences p;
         if (p.begin("box_state", false)) {
-            p.remove("claim_secret");
-            p.remove("wiz_step");
-            p.putBool("onboarded", false);
+            if (key.length()) p.putString("lamp_key", key);
+            else if (p.isKey("lamp_key")) p.remove("lamp_key");
             p.end();
         }
     }
@@ -327,8 +336,9 @@ public:
             if (p.isKey("scr_ang")) state.screen_angle   = (p.getShort("scr_ang", 0) % 360 + 360) % 360;
             if (p.isKey("scr_mod")) state.screen_mode    = p.getUChar("scr_mod", SCREEN_CLIMATE) % MAIN_SCREEN_COUNT;
             if (p.isKey("sp_lnk"))  state.sp_linked      = p.getBool("sp_lnk", false);
-            if (p.isKey("sp_bg"))   state.spotify_bg_style = p.getUChar("sp_bg", 0) % 2;
+            if (p.isKey("sp_view")) state.spotify_view = p.getUChar("sp_view", 0) % 2;
             if (p.isKey("cl_bg"))   state.climate_bg_style = p.getUChar("cl_bg", 0) % 2;
+            if (p.isKey("an_spd"))  state.anim_speed     = constrain(p.getUChar("an_spd", 50), (uint8_t)1, (uint8_t)100);
             if (p.isKey("c_r"))     state.custom_r       = p.getUChar("c_r", 255);
             if (p.isKey("c_g"))     state.custom_g       = p.getUChar("c_g", 180);
             if (p.isKey("c_b"))     state.custom_b       = p.getUChar("c_b", 80);
@@ -343,10 +353,8 @@ public:
             if (p.isKey("h_off")) state.humidity_offset = p.getFloat("h_off", 0.0f);
             if (p.isKey("p_off")) state.pressure_offset = p.getFloat("p_off", 0.0f);
 
-            String tok = p.isKey("tg_tok") ? p.getString("tg_tok") : String(Config::DEFAULT_TG_TOKEN);
-            String adm = p.isKey("tg_adm") ? p.getString("tg_adm") : String(Config::DEFAULT_ADMIN_ID);
-            String grl = p.isKey("tg_grl") ? p.getString("tg_grl") : String(Config::DEFAULT_GIRL_ID);
-            state.setTelegramConfig(tok.c_str(), adm.c_str(), grl.c_str());
+            // Токен бота живе лише на сервері: стираємо копію, яку зберігали старі версії
+            for (const char* old : {"tg_tok", "tg_adm", "tg_grl"}) if (p.isKey(old)) p.remove(old);
 
             String o_url = p.isKey("or_url") ? p.getString("or_url") : String(Config::ORACLE_SERVER_URL);
             String o_key = p.isKey("or_key") ? p.getString("or_key") : String(Config::ORACLE_API_KEY);
@@ -400,27 +408,6 @@ public:
         }
     }
 
-    void saveTelegramConfig(AppState& state, const String& tok, const String& adm, const String& grl) {
-        char cur_tok[64], cur_adm[20], cur_grl[20];
-        state.getTelegramConfig(cur_tok, sizeof(cur_tok), cur_adm, sizeof(cur_adm), cur_grl, sizeof(cur_grl));
-
-        const char* final_tok = (tok.length() > 10) ? tok.c_str() : cur_tok;
-        const char* final_adm = (adm.length() > 0)  ? adm.c_str() : cur_adm;
-        const char* final_grl = (grl.length() > 0)  ? grl.c_str() : cur_grl;
-
-        state.setTelegramConfig(final_tok, final_adm, final_grl);
-
-        ensureMutexes();
-        RecursiveLock lk(nvs_mutex);
-        Preferences p;
-        if (p.begin("box_state", false)) {
-            p.putString("tg_tok", final_tok);
-            p.putString("tg_adm", final_adm);
-            p.putString("tg_grl", final_grl);
-            p.end();
-        }
-    }
-
     void saveOracleConfig(AppState& state, const String& url, const String& key) {
         char cur_url[128], cur_key[64];
         state.getOracleConfig(cur_url, sizeof(cur_url), cur_key, sizeof(cur_key));
@@ -437,6 +424,7 @@ public:
         if (p.begin("box_state", false)) {
             p.putString("or_url", final_url);
             p.putString("or_key", final_key);
+            if (p.isKey("lamp_key")) p.remove("lamp_key");      // ключ видав попередній сервер
             p.end();
         }
     }
@@ -449,21 +437,6 @@ public:
         if (state.audio_settings_dirty && (millis() - state.audio_settings_change_ms >= 600)) {
             state.audio_settings_dirty = false;
             saveAudioSettings(state.audio_volume, state.audio_muted, state.touch_beep_enabled, state.touch_click_profile);
-        }
-
-        if (state.tg_config_dirty) {
-            state.tg_config_dirty = false;
-            char tok[64], adm[20], grl[20];
-            state.getTelegramConfig(tok, sizeof(tok), adm, sizeof(adm), grl, sizeof(grl));
-            ensureMutexes();
-            RecursiveLock lk(nvs_mutex);
-            Preferences p;
-            if (p.begin("box_state", false)) {
-                p.putString("tg_tok", tok);
-                p.putString("tg_adm", adm);
-                p.putString("tg_grl", grl);
-                p.end();
-            }
         }
 
         if (state.cloud_config_dirty) {
@@ -503,8 +476,9 @@ public:
                 p.putUChar("m_pct", state.manual_brt_pct);
                 p.putUChar("scr_mod", state.screen_mode % MAIN_SCREEN_COUNT);
                 p.putBool("sp_lnk", state.sp_linked);
-                p.putUChar("sp_bg", state.spotify_bg_style);
+                p.putUChar("sp_view", state.spotify_view);
                 p.putUChar("cl_bg", state.climate_bg_style);
+                p.putUChar("an_spd", state.anim_speed);
                 p.putUChar("c_r", state.custom_r);
                 p.putUChar("c_g", state.custom_g);
                 p.putUChar("c_b", state.custom_b);

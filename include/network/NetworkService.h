@@ -2,6 +2,7 @@
 #include "core/IService.h"
 #include "Config.h"
 #include "core/AppState.h"
+#include "core/DeviceId.h"
 #include "core/BootSafetyGuard.h"
 #include "core/StorageService.h"
 #include "network/WifiScanner.h"
@@ -18,6 +19,7 @@ private:
         CONNECTING,
         CONNECTED,
         AP_PORTAL,
+        JOINING,        // пробуємо мережу, яку щойно обрали на сторінці лампи
         BLACKOUT_ECO,
         BLACKOUT_PROBE
     };
@@ -35,6 +37,33 @@ private:
     uint32_t last_rtc_tick   = 0;
     uint32_t drop_start_ms   = 0;
     bool     modem_sleep_now = false;
+    uint32_t hotspot_off_at  = 0;                    // після вдалого підключення сторінка ще має показати «Готово»
+    std::atomic<uint8_t> refused{0}, missing{0};     // скільки разів роутер відхилив пароль або мережа не знайшлася
+    std::atomic<bool>    ask_again{false};
+
+    /** Чому не вдалося під'єднатися, знає лише подія Wi-Fi: WiFi.status() не відрізняє пароль від решти. */
+    void onWifiLost(uint8_t reason) {
+        switch (reason) {
+            case WIFI_REASON_AUTH_EXPIRE:
+            case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+            case WIFI_REASON_HANDSHAKE_TIMEOUT:
+            case WIFI_REASON_MIC_FAILURE: refused++; break;
+            // Після цієї відмови бібліотека вдруге не пробує, а роутер інколи відмовляє й випадково
+            case WIFI_REASON_AUTH_FAIL: refused++; ask_again = true; break;
+            case WIFI_REASON_NO_AP_FOUND: missing++; break;
+            default: break;
+        }
+    }
+
+    static bool hasAddress() {
+        return WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress(0, 0, 0, 0) && WiFi.gatewayIP() != IPAddress(0, 0, 0, 0);
+    }
+
+    WifiJoin whyNot() const {
+        return refused ? WifiJoin::WRONG_PASSWORD : missing ? WifiJoin::NOT_FOUND : WifiJoin::NO_ANSWER;
+    }
+
+    bool inWizard() const { return state.sys_ui_state == SystemUiState::SYS_ONBOARDING_WIZARD; }
 
     void waitForTlsIdle() {
         uint32_t start = millis();
@@ -51,6 +80,7 @@ private:
         WiFi.setSleep(false);
         modem_sleep_now = false;
         WiFi.setTxPower(WIFI_POWER_19_5dBm);
+        refused = missing = 0;
         WiFi.begin(saved_ssid.c_str(), saved_pass.c_str());
 
         portal.begin();
@@ -76,7 +106,14 @@ private:
         WiFi.mode(WIFI_AP_STA);
         WiFi.setSleep(false);
         WiFi.setTxPower(WIFI_POWER_19_5dBm);
-        WiFi.softAP(Config::AP_SSID, NULL, 6, 0, 4);
+        // Пароль видно лише на екрані лампи: домашній Wi-Fi не вводять через відкриту мережу
+        // і до перезапуску не змінюється, щоб телефон під'єднувався знову сам
+        if (state.ap_password[0] == '\0') {
+            static const char ABC[] = "abcdefghjkmnpqrstuvwxyz23456789";
+            for (int i = 0; i < 8; ++i) state.ap_password[i] = ABC[esp_random() % (sizeof(ABC) - 1)];
+            state.ap_password[8] = '\0';
+        }
+        WiFi.softAP(DeviceId::hotspot(), state.ap_password, 6, 0, 4);
         vTaskDelay(pdMS_TO_TICKS(25));
 
         dnsServer.setTTL(0);
@@ -84,22 +121,86 @@ private:
         dnsServer.start(53, "*", WiFi.softAPIP());
         portal.begin();
 
+        hotspot_off_at       = 0;
         state_timer_ms       = millis();
         state.ap_mode_active = true;
         state.ap_clients     = 0;
         state.wifi_sleeping  = false;
-        state.setNetworkInfo(Config::AP_SSID, WiFi.softAPIP().toString().c_str());
+        state.setNetworkInfo(DeviceId::hotspot(), WiFi.softAPIP().toString().c_str());
         if (!state.onboarded) {
             state.sys_ui_state = SystemUiState::SYS_ONBOARDING_WIZARD;
             if (state.onboarding_step == OnboardingStep::WIZ_STEP_WELCOME_SOUND && BootSafetyGuard::isForceApRecovery()) {
                 state.onboarding_step = OnboardingStep::WIZ_STEP_WIFI_AP;
             }
         } else {
-            // Для вже налаштованої шкатулки одразу показуємо QR-екран MagicBox-AP / 192.168.4.1 (без кроку SOUND?)
+            // Вже налаштована лампа одразу показує код своєї мережі
             state.sys_ui_state = SystemUiState::SYS_NETWORK_DIAG;
         }
         state.registerActivity();
         net_mode = NetMode::AP_PORTAL;
+    }
+
+    void closeHotspot() {
+        hotspot_off_at = 0;
+        dnsServer.stop();
+        WiFi.softAPdisconnect(true);
+        state.ap_mode_active = false;
+        state.ap_clients     = 0;
+    }
+
+    /** Пробує обрану мережу. Точка доступу лампи працює далі, тож сторінка на телефоні покаже результат. */
+    void startJoin() {
+        for (const uint32_t t0 = millis(); millis() - t0 < 350; vTaskDelay(pdMS_TO_TICKS(10))) portal.handle();
+        if (!state.ap_mode_active) {
+            waitForTlsIdle();
+            WiFi.mode(WIFI_STA);
+        }
+        state.wifi_connected = false;
+        state.wifi_join      = WifiJoin::TRYING;
+        if (inWizard()) state.onboarding_step = OnboardingStep::WIZ_STEP_CONNECTING;
+        WiFi.persistent(false);
+        WiFi.disconnect(false);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        refused = missing = 0;
+        ask_again = false;
+        WiFi.begin(portal.wanted.ssid.c_str(), portal.wanted.pass.c_str());
+        state.ui_force_dirty = true;
+        state.registerActivity();
+        state_timer_ms = millis();
+        net_mode = NetMode::JOINING;
+    }
+
+    void updateJoin() {
+        if (hasAddress()) {
+            // Мережу запам'ятовуємо лише тоді, коли вона справді підійшла: помилка не зітре робочу
+            saved_ssid = portal.wanted.ssid;
+            saved_pass = portal.wanted.pass;
+            storage.saveWifiCredentials(saved_ssid, saved_pass);
+            state.has_saved_wifi = true;
+            state.wifi_join = WifiJoin::OK;
+            const bool hotspot = state.ap_mode_active;
+            onWifiConnected();
+            if (hotspot) hotspot_off_at = millis() + 7000;
+            else state.showHudToast("Wi-Fi змінено", saved_ssid.c_str());
+            return;
+        }
+        if (refused < 2 && missing < 3 && millis() - state_timer_ms < 20000) {
+            if (ask_again.exchange(false)) WiFi.begin(portal.wanted.ssid.c_str(), portal.wanted.pass.c_str());
+            return;
+        }
+
+        state.wifi_join = whyNot();
+        WiFi.disconnect(false);
+        state.ui_force_dirty = true;
+        state.registerActivity();
+        if (state.ap_mode_active) {
+            if (inWizard()) state.onboarding_step = OnboardingStep::WIZ_STEP_WIFI_AP;
+            state_timer_ms = millis();
+            net_mode = NetMode::AP_PORTAL;
+        } else {
+            state.showHudToast("Wi-Fi не змінено", state.wifi_join == WifiJoin::WRONG_PASSWORD ? "Пароль не підійшов" : "Мережа не відповіла");
+            startStaConnection();
+        }
     }
 
     void onWifiConnected() {
@@ -113,8 +214,8 @@ private:
                       WiFi.RSSI());
         state.registerNetActivity();
 
+        state.wifi_joined_ms = millis();
         state.wifi_connected = true;
-        state.ap_mode_active = false;
         state.wifi_sleeping  = false;
         state.wifi_rssi      = WiFi.RSSI();
         state.setNetworkInfo(saved_ssid.c_str(), WiFi.localIP().toString().c_str());
@@ -189,6 +290,9 @@ public:
         // loadUserSettings(state) викликається один раз на Core 1 у main.cpp до старту задач
         storage.loadWifiCredentials(saved_ssid, saved_pass);
         state.has_saved_wifi = (saved_ssid.length() > 0);
+        WiFi.onEvent([this](arduino_event_id_t, arduino_event_info_t info) {
+            onWifiLost(info.wifi_sta_disconnected.reason);
+        }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
         configTzTime(Config::TZ_INFO, Config::NTP_SERVER);
 
         if (BootSafetyGuard::isForceApRecovery()) {
@@ -206,28 +310,13 @@ public:
         updateInternalRtcClock();
 
         if (state.cmd_start_ap.exchange(false)) {
+            state.wifi_join = WifiJoin::NONE;      // стара помилка нової спроби не стосується
             enterApPortalMode();
         }
 
-        // Плавне підключення до нового домашнього Wi-Fi без жорсткого ESP.restart()
-        if (state.cmd_connect_wifi.exchange(false)) {
-            uint32_t flush_start = millis();
-            while (millis() - flush_start < 350) {
-                portal.handle();
-                vTaskDelay(pdMS_TO_TICKS(10));
-            }
-            dnsServer.stop();
-            WiFi.softAPdisconnect(true);
-            storage.loadWifiCredentials(saved_ssid, saved_pass);
-            state.has_saved_wifi = (saved_ssid.length() > 0);
-            if (saved_ssid.length() > 0) {
-                if (state.sys_ui_state == SystemUiState::SYS_ONBOARDING_WIZARD) {
-                    state.onboarding_step = OnboardingStep::WIZ_STEP_CONNECTING;
-                    state.ui_force_dirty = true;
-                }
-                startStaConnection();
-            }
-        }
+        if (state.cmd_connect_wifi.exchange(false)) startJoin();
+        if (hotspot_off_at && ((int32_t)(millis() - hotspot_off_at) >= 0 || portal.join_seen)) closeHotspot();
+        if (state.ap_mode_active) dnsServer.processNextRequest();
 
         if (net_mode != NetMode::BLACKOUT_ECO && net_mode != NetMode::BLACKOUT_PROBE) {
             portal.handle();
@@ -235,40 +324,39 @@ public:
 
         switch (net_mode) {
             case NetMode::AP_PORTAL: {
-                dnsServer.processNextRequest();
                 uint8_t clients = WiFi.softAPgetStationNum();
                 if (clients != state.ap_clients) {
                     state.ap_clients = clients;
-                    state.triggerLedNotification(NOTIFY_CYAN_WAVE, false);
+                    state.triggerLedNotification(NOTIFY_CYAN_WAVE);
                 }
                 // Не вимикаємо AP за таймаутом у майстрі першого запуску, Failsafe або Force-AP Recovery
-                bool in_wizard = (state.sys_ui_state == SystemUiState::SYS_ONBOARDING_WIZARD);
                 bool in_rescue = BootSafetyGuard::isFailsafeMode() || BootSafetyGuard::isForceApRecovery();
-                if (clients > 0 || in_wizard || in_rescue) {
+                if (clients > 0 || inWizard() || in_rescue) {
                     state_timer_ms = millis();
                 } else if (millis() - state_timer_ms >= Config::AP_PORTAL_TIMEOUT_MS) {
                     enterBlackoutEcoMode();
                 }
                 break;
             }
-            case NetMode::CONNECTING: {
-                bool in_wizard = (state.sys_ui_state == SystemUiState::SYS_ONBOARDING_WIZARD);
-                uint32_t timeout_ms = in_wizard ? 20000UL : Config::WIFI_BOOT_TIMEOUT_MS;
-                if (WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress(0, 0, 0, 0) && WiFi.gatewayIP() != IPAddress(0, 0, 0, 0)) {
+            case NetMode::JOINING:
+                updateJoin();
+                break;
+            case NetMode::CONNECTING:
+                if (hasAddress()) {
                     onWifiConnected();
-                } else if (millis() - state_timer_ms >= timeout_ms) {
-                    if (in_wizard) {
-                        // Невірний пароль або недоступна мережа під час першого запуску -> повертаємося до AP!
+                } else if (millis() - state_timer_ms >= (inWizard() ? 20000UL : Config::WIFI_BOOT_TIMEOUT_MS)) {
+                    if (inWizard()) {
+                        state.wifi_join = whyNot();
                         state.onboarding_step = OnboardingStep::WIZ_STEP_WIFI_AP;
-                        state.showHudToast("Wi-Fi помилка", "Перевірте пароль", 2800);
                         enterApPortalMode();
                     } else {
+                        // Немає світла або лампу перевезли: працюємо далі без мережі й кажемо, як обрати іншу
+                        state.showHudToast("Не бачу Wi-Fi", "Обрати інший: тримай обидва боки", 6000);
                         state.had_blackout_drop = true;
                         enterBlackoutEcoMode();
                     }
                 }
                 break;
-            }
             case NetMode::CONNECTED:
                 if (WiFi.status() == WL_CONNECTED) {
                     scanner.checkAsyncScan();
@@ -304,7 +392,7 @@ public:
                 }
                 break;
             case NetMode::BLACKOUT_PROBE:
-                if (WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress(0, 0, 0, 0) && WiFi.gatewayIP() != IPAddress(0, 0, 0, 0)) onWifiConnected();
+                if (hasAddress()) onWifiConnected();
                 else if (millis() - state_timer_ms >= 15000) enterBlackoutEcoMode();
                 break;
             default:

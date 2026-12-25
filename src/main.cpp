@@ -135,9 +135,10 @@ void handleOnboardingButton(EventType ev_type) {
                 break;
 
             case OnboardingStep::WIZ_STEP_CONNECTING:
-                if (appState.oracle_online) {
-                    appState.onboarding_step = OnboardingStep::WIZ_STEP_TG_BOT;
-                    storageService.setOnboardingStep((uint8_t)OnboardingStep::WIZ_STEP_TG_BOT);
+                // Сервер мовчить: лампою можна користуватися й без нього
+                if (appState.wifi_connected && millis() - appState.wifi_joined_ms > Config::SERVER_SILENT_MS) {
+                    appState.onboarding_step = OnboardingStep::WIZ_STEP_DONE;
+                    storageService.setOnboardingStep((uint8_t)OnboardingStep::WIZ_STEP_DONE);
                 }
                 break;
 
@@ -183,8 +184,8 @@ void processEvents() {
             appState.sys_ui_state = SystemUiState::SYS_NETWORK_DIAG;
             appState.cmd_start_ap = true;
             audioService.playBootChord();
-            appState.triggerLedNotification(NOTIFY_CYAN_WAVE, true);
-            appState.showHudToast("Emergency AP", "MagicBox-AP Ready");
+            appState.triggerLedNotification(NOTIFY_CYAN_WAVE);
+            appState.showHudToast("Аварійна точка Wi-Fi", "Пароль на екрані");
             appState.registerActivity();
             continue;
         }
@@ -215,6 +216,13 @@ void processEvents() {
             continue;
         }
 
+        // Таймер додзвонив: перша ж кнопка закриває його й нічого більше не змінює
+        if (appState.timer_done && ev.type <= EventType::BTN_RIGHT_LONG) {
+            appState.timerStop();
+            appState.triggerScreenSlide(SCREEN_CLIMATE, -1);
+            continue;
+        }
+
         switch (ev.type) {
             case EventType::BTN_LEFT_SHORT:
                 if (appState.anim_frames_count > 0 && appState.media_expire_ms > 0) {
@@ -222,13 +230,9 @@ void processEvents() {
                 }
                 if (appState.sys_ui_state == SystemUiState::SYS_NETWORK_DIAG) {
                     appState.sys_ui_state = SystemUiState::SYS_NORMAL;
-                } else if (appState.screen_mode == SCREEN_POMODORO) {
-                    if (appState.pomo_active) {
-                        appState.pomoAdjustMinutes(-1);
-                    } else {
-                        appState.triggerScreenSlide(SCREEN_CLIMATE, -1);
-                        appState.markSettingsDirty();
-                    }
+                } else if (appState.screen_mode == SCREEN_TIMER) {
+                    // Дзеркально до правої кнопки; вихід з екрана: утримування лівої
+                    appState.timerAdjust(-1);
                 } else {
                     uint8_t next_mode = (appState.screen_mode + 1) % MAIN_SCREEN_COUNT;
                     appState.triggerScreenSlide(next_mode, 1);
@@ -241,15 +245,15 @@ void processEvents() {
             case EventType::BTN_LEFT_LONG:
                 if (appState.screen_mode == SCREEN_SMART_HUB) {
                     CommandRouter::setLightMode(appState, (appState.light_mode == MODE_SPOTIFY_AMBI) ? MODE_WARM_COZY : MODE_SPOTIFY_AMBI);
-                } else if (appState.screen_mode == SCREEN_POMODORO) {
+                } else if (appState.screen_mode == SCREEN_TIMER) {
                     appState.triggerScreenSlide(SCREEN_CLIMATE, -1);
                     appState.markSettingsDirty();
                 } else if (appState.screen_mode == SCREEN_CLIMATE) {
                     appState.night_mode_enabled = !appState.night_mode_enabled;
-                    appState.showHudToast("Night Mode", appState.night_mode_enabled ? "Auto (23-07)" : "Disabled");
+                    appState.showHudToast("Нічний режим", appState.night_mode_enabled ? "З 23:00 до 07:00" : "Вимкнено");
                     appState.markSettingsDirty();
                 } else {
-                    appState.triggerScreenSlide(SCREEN_POMODORO, 1);
+                    appState.triggerScreenSlide(SCREEN_TIMER, 1);
                     appState.markSettingsDirty();
                 }
                 appState.registerActivity();
@@ -259,17 +263,16 @@ void processEvents() {
                 if (appState.sys_ui_state == SystemUiState::SYS_NETWORK_DIAG) {
                     appState.cmd_start_ap = true;
                     audioService.playBootChord();
-                    appState.triggerLedNotification(NOTIFY_CYAN_WAVE, true);
+                    appState.triggerLedNotification(NOTIFY_CYAN_WAVE);
                     continue;
-                } else if (appState.screen_mode == SCREEN_POMODORO) {
-                    // Дотик до сенсорної кришки вмикає Старт / Паузу Pomodoro
-                    appState.pomoToggleStartPause();
+                } else if (appState.screen_mode == SCREEN_TIMER) {
+                    appState.timerStartPause();
                 } else if (appState.screen_mode == SCREEN_SMART_HUB) {
                     if (appState.tg_unread) {
                         // Дотик до кришки позначає вхідне повідомлення прочитаним
                         appState.tg_unread = false;
                         appState.cmd_send_tg_ack = true;
-                        appState.triggerLedNotification(NOTIFY_FIRE, false);
+                        appState.triggerLedNotification(NOTIFY_READ);
                     } else if (appState.spotify.playing || appState.spotify.track_id[0] != '\0' || appState.sp_linked) {
                         // Миттєвий локальний відгук Play / Pause для Spotify (0 ms, без перекриття вінілу плашкою HUD)
                         appState.toggleSpotifyPlayPause(millis());
@@ -286,23 +289,22 @@ void processEvents() {
                 break;
 
             case EventType::BTN_TOP_LONG:
-                if (appState.screen_mode == SCREEN_POMODORO) {
-                    // Тривалий дотик до кришки скидає таймер Pomodoro
-                    appState.pomoStop();
+                if (appState.screen_mode == SCREEN_TIMER) {
+                    appState.timerStop();
                 } else if (appState.light_mode != MODE_LIGHT_OFF) {
                     // Якщо світло ввімкнено — вимикаємо його; якщо вже вимкнено — тривале утримання вмикає/вимикає DND «Не турбувати»
                     CommandRouter::togglePower(appState);
                 } else {
                     appState.setDnd(!appState.dnd_mode);
+                    appState.showHudToast("Не турбувати", appState.dnd_mode ? "Увімкнено" : "Вимкнено");
                 }
                 break;
 
             case EventType::BTN_RIGHT_SHORT:
                 if (appState.sys_ui_state == SystemUiState::SYS_NETWORK_DIAG) {
                     appState.sys_ui_state = SystemUiState::SYS_NORMAL;
-                } else if (appState.screen_mode == SCREEN_POMODORO) {
-                    // На екрані Pomodoro права кнопка збільшує час (+5 хв у режимі налаштування, +1 хв під час бігу)
-                    appState.pomoAdjustMinutes(appState.pomo_active ? 1 : 5);
+                } else if (appState.screen_mode == SCREEN_TIMER) {
+                    appState.timerAdjust(1);
                 } else if (appState.screen_mode == SCREEN_LIVING_GIF) {
                     // Перемикання оверлею годинника поверх заставки
                     appState.saver_show_clock = !appState.saver_show_clock;
@@ -324,14 +326,14 @@ void processEvents() {
                 break;
 
             case EventType::BTN_RIGHT_LONG:
-                if (appState.screen_mode == SCREEN_POMODORO) {
-                    appState.pomoStop();
+                if (appState.screen_mode == SCREEN_TIMER) {
+                    appState.timerStop();
                 } else if (appState.screen_mode == SCREEN_SMART_HUB && (appState.spotify.playing || appState.spotify.track_id[0] != '\0')) {
                     appState.cmd_spotify_action = 2;
                 } else if (appState.screen_mode == SCREEN_CLIMATE) {
                     appState.cycleTouchClickProfile();
-                    const char* prof_names[] = {"Apple Tock", "Wood Tap", "Soft Pop"};
-                    appState.showHudToast("Click Sound", prof_names[appState.touch_click_profile]);
+                    const char* prof_names[] = {"Механічний", "Дерев'яний", "М'який"};
+                    appState.showHudToast("Звук дотику", prof_names[appState.touch_click_profile]);
                     audioService.playClickSample(appState.touch_click_profile, 1);
                 }
                 appState.registerActivity();
@@ -385,7 +387,7 @@ void setup() {
         storageService.initFs();
         storageService.loadUserSettings(appState);
         oracleService.setStorageService(&storageService);
-        appState.cmd_start_ap = true; // Завжди піднімаємо MagicBox-AP для локального /update порятунку
+        appState.cmd_start_ap = true; // Завжди піднімаємо точку доступу для локального /update порятунку
 
         core0LocalServices.add(&networkService);
         core0CloudServices.add(&oracleService);

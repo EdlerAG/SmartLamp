@@ -270,13 +270,6 @@ private:
         if (now - last_anim_ms < min_interval && !mode_changed && !force) return;
         last_anim_ms = now;
 
-        // Context screen parameters for Smart AmbiLight fallback
-        float pomo_prog = 0.0f;
-        if (state.pomo_active && state.pomo_duration_min > 0) {
-            float frac = (float)state.getPomoRemainingSeconds() / (float)(state.pomo_duration_min * 60);
-            pomo_prog = state.pomo_is_break ? -frac : frac;
-        }
-
         LedEffects::renderDynamicMode(
             strip,
             state.light_mode,
@@ -290,7 +283,6 @@ private:
             state.custom_r, state.custom_g, state.custom_b, state.custom_w,
             state.screen_mode,
             state.temperature,
-            pomo_prog,
             state.pressure_diff,
             (float)state.led_layout.max_current_ma_div10 * 10.0f,
             state.led_layout,

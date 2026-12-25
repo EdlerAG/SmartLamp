@@ -5,6 +5,7 @@
 #include "core/AppState.h"
 #include "core/BootSafetyGuard.h"
 #include "core/CommandRouter.h"
+#include "core/DeviceId.h"
 #include "core/StorageService.h"
 #include "ui/DisplayService.h"
 #include "cloud/CloudOtaService.h"
@@ -33,26 +34,33 @@ private:
     HTTPClient       http;
     String           base_server_url = "";
     String           sync_endpoint   = "";
-    String           api_key         = "";
+    String           api_key         = "";      // чим представляємось зараз
+    String           lamp_key        = "";      // власний ключ, якщо сервер уже видав
 
     esp_websocket_client_handle_t ws_client = nullptr;
     String           ws_url = "";
+    String           ws_headers = "";
     std::atomic<bool> ws_connected{false};
     std::atomic<bool> rx_binary_in_progress{false};
     uint32_t         last_ws_send_ms = 0;
 
     // Lock-free SPSC PSRAM staging-буфери для передачі WS-пакетів з prio-5 задачі в Core0Cloud
-    char*             ws_rx_text_buf = nullptr;
-    char*             ws_rx_work_buf = nullptr;
-    size_t            ws_rx_text_len = 0;
-    std::atomic<bool> ws_rx_text_ready{false};
+    // Черга на 4 пакети: команда, що прийшла під час завантаження гіфки, більше не губиться
+    static constexpr uint32_t WS_RX_SLOTS = 4;
+    char*                 ws_rx_slots = nullptr;
+    size_t                ws_rx_len[WS_RX_SLOTS] = {0};
+    std::atomic<uint32_t> ws_rx_head{0};        // пише лише задача WebSocket
+    std::atomic<uint32_t> ws_rx_tail{0};        // пише лише Core0Cloud
+    bool                  ws_rx_dropping = false;
 
     uint8_t*          ws_vinyl_stage_buf = nullptr;
-    size_t            ws_vinyl_stage_len = 0;
     std::atomic<bool> ws_vinyl_stage_ready{false};
 
     uint32_t          vinyl_ws_req_sent_ms = 0;
     uint32_t          last_vinyl_auto_retry_ms = 0;
+    char              cover_track[36] = "";
+    uint8_t           cover_tries     = 0;
+    uint32_t          cover_try_ms    = 0;
 
     static void ws_event_handler(void *handler_args, esp_event_base_t base, int32_t event_id, void *event_data) {
         OracleCloudService* self = (OracleCloudService*)handler_args;
@@ -76,34 +84,36 @@ private:
                 self->state.cloud_sync_ok_cnt++;
                 const bool is_text = (data->op_code == 1) || (data->op_code == 0 && !self->rx_binary_in_progress.load());
                 const bool is_bin  = (data->op_code == 2) || (data->op_code == 0 && self->rx_binary_in_progress.load());
-                if (is_text && self->ws_rx_text_buf) {
-                    size_t off = (data->payload_offset >= 0) ? (size_t)data->payload_offset : 0;
-                    size_t dlen = (size_t)data->data_len;
-                    size_t total = (data->payload_len > 0) ? (size_t)data->payload_len : (off + dlen);
-                    if (off + dlen < WS_TEXT_BUF_MAX && !self->ws_rx_text_ready.load(std::memory_order_acquire)) {
-                        memcpy(self->ws_rx_text_buf + off, data->data_ptr, dlen);
+                if (is_text && self->ws_rx_slots) {
+                    const size_t off = (data->payload_offset >= 0) ? (size_t)data->payload_offset : 0;
+                    const size_t dlen = (size_t)data->data_len;
+                    const size_t total = (data->payload_len > 0) ? (size_t)data->payload_len : (off + dlen);
+                    const uint32_t head = self->ws_rx_head.load(std::memory_order_relaxed);
+                    if (off == 0) {
+                        const bool full = head - self->ws_rx_tail.load(std::memory_order_acquire) >= WS_RX_SLOTS;
+                        self->ws_rx_dropping = full || total >= WS_TEXT_BUF_MAX;
+                        if (self->ws_rx_dropping) Serial.printf("[OracleCloud] WS text dropped (%u B, %s)\n", (unsigned)total, full ? "queue full" : "too big");
+                    }
+                    if (!self->ws_rx_dropping && off + dlen < WS_TEXT_BUF_MAX) {
+                        memcpy(self->ws_rx_slots + (head % WS_RX_SLOTS) * WS_TEXT_BUF_MAX + off, data->data_ptr, dlen);
                         if (off + dlen >= total) {
-                            self->ws_rx_text_buf[off + dlen] = '\0';
-                            self->ws_rx_text_len = off + dlen;
-                            self->ws_rx_text_ready.store(true, std::memory_order_release);
+                            self->ws_rx_len[head % WS_RX_SLOTS] = off + dlen;
+                            self->ws_rx_head.store(head + 1, std::memory_order_release);
                         }
                     }
                 } else if (is_bin && self->ws_vinyl_stage_buf) {
                     if (!self->ws_vinyl_stage_ready.load(std::memory_order_acquire)) {
                         size_t off = (data->payload_offset >= 0) ? (size_t)data->payload_offset : 0;
                         size_t dlen = (size_t)data->data_len;
-                        size_t total_payload = off + dlen;
-                        if (total_payload <= Config::BUNDLE_BYTES_RGB565) {
+                        // Сервер до v8.2 додавав у кінці 2 КБ розмитого тла: вони вже не потрібні
+                        if (off < Config::VINYL_BYTES_RGB565) {
                             self->rx_binary_in_progress.store(true);
                             self->state.spotify_vinyl_loading = true;
-                            memcpy(self->ws_vinyl_stage_buf + off, data->data_ptr, dlen);
-                            bool done_bundle = (total_payload >= Config::BUNDLE_BYTES_RGB565);
-                            bool done_vinyl  = (total_payload >= Config::VINYL_BYTES_RGB565 && (size_t)data->payload_len == Config::VINYL_BYTES_RGB565);
-                            if (done_bundle || done_vinyl) {
-                                self->ws_vinyl_stage_len = total_payload;
-                                self->rx_binary_in_progress.store(false);
-                                self->ws_vinyl_stage_ready.store(true, std::memory_order_release);
-                            }
+                            memcpy(self->ws_vinyl_stage_buf + off, data->data_ptr, min(dlen, Config::VINYL_BYTES_RGB565 - off));
+                        }
+                        if (off + dlen >= (size_t)data->payload_len) {
+                            self->rx_binary_in_progress.store(false);
+                            if (off + dlen >= Config::VINYL_BYTES_RGB565) self->ws_vinyl_stage_ready.store(true, std::memory_order_release);
                         }
                     }
                 }
@@ -129,10 +139,13 @@ private:
         }
         while (host_path.endsWith("/")) host_path.remove(host_path.length() - 1);
 
-        ws_url = proto + host_path + "/ws/box?key=" + api_key;
+        // Ключ іде заголовком: адреси з ключем осідають у журналах проксі
+        ws_url = proto + host_path + "/ws/box";
+        ws_headers = "X-Device-Key: " + api_key + "\r\nX-Lamp-Id: " + DeviceId::chip() + "\r\n";
 
         esp_websocket_client_config_t ws_cfg = {};
         ws_cfg.uri = ws_url.c_str();
+        ws_cfg.headers = ws_headers.c_str();
         ws_cfg.task_prio = 5;
         ws_cfg.task_stack = (proto == "wss://") ? 8192 : 6144;
         ws_cfg.buffer_size = 4096;
@@ -147,7 +160,7 @@ private:
             ws_cfg.cert_pem = SMARTLAMP_ROOT_CA_PEM;
         }
 
-        Serial.printf("[OracleCloud] ⚡️ Connecting WS: %s\n", ws_url.c_str());
+        Serial.printf("[OracleCloud] Connecting WS: %s%s/ws/box\n", proto.c_str(), host_path.c_str());  // без ключа у журналі
 
         ws_client = esp_websocket_client_init(&ws_cfg);
         if (ws_client) {
@@ -165,6 +178,7 @@ private:
 
         api_key = String(k_buf);
         api_key.trim();
+        if (lamp_key.length()) api_key = lamp_key;
 
         if (base.length() < 10 || base.indexOf("127.0.0.1") != -1 ||
             base.indexOf("localhost") != -1 || base.indexOf("YOUR_ORACLE_IP") != -1) {
@@ -181,6 +195,82 @@ private:
             base_server_url = base;
             sync_endpoint   = base + "/api/v5/box/sync";
         }
+    }
+
+    // Ключ лампи бачить лише власний сервер, навіть якщо команда веде на чужу адресу
+    bool isOwnUrl(const String& url) const {
+        const size_t n = base_server_url.length();
+        return n > 0 && url.startsWith(base_server_url) && (url.length() == n || url[n] == '/');
+    }
+
+    // Хто ми: ключ і номер чипа
+    void introduce(HTTPClient& req) {
+        req.addHeader("X-Device-Key", api_key);
+        req.addHeader("X-Lamp-Id", DeviceId::chip());
+    }
+
+    void adoptLampKey(const String& key) {
+        lamp_key = key;
+        if (storage_srv) storage_srv->saveLampKey(key);
+        refreshConfig();
+        state.cmd_reload_cloud_ws = true;
+    }
+
+    // Завантажує url і віддає відповідь у read(HTTPClient&), який повертає true, якщо все дійшло
+    template <typename Read>
+    bool download(const String& url, uint32_t timeout_ms, Read read) {
+        HTTPClient req;
+        WiFiClient plain;
+        WiFiClientSecure tls;
+        state.tls_in_flight = true;
+        bool ok = openDownload(req, plain, tls, url, timeout_ms);
+        if (ok) {
+            ok = read(req);
+            req.end();
+        }
+        state.tls_in_flight = false;
+        return ok;
+    }
+
+    // GET із перевіркою сертифіката. true: сервер відповів 200, тіло можна читати
+    bool openDownload(HTTPClient& req, WiFiClient& plain, WiFiClientSecure& tls, const String& url, uint32_t timeout_ms) {
+        req.setConnectTimeout(4000);
+        req.setTimeout(timeout_ms);
+        const bool secure = url.startsWith("https://");
+        if (secure) {
+            tls.setCACert(SMARTLAMP_ROOT_CA_PEM);
+            tls.setNoDelay(true);
+        } else {
+            plain.setNoDelay(true);
+        }
+        esp_task_wdt_reset();
+        if (!(secure ? req.begin(tls, url) : req.begin(plain, url))) return false;
+        if (isOwnUrl(url)) introduce(req);
+        const int code = req.GET();
+        esp_task_wdt_reset();
+        if (code == HTTP_CODE_OK) return true;
+        req.end();
+        return false;
+    }
+
+    // Читає рівно want байтів або здається за limit_ms
+    static bool readExactly(HTTPClient& req, uint8_t* dst, size_t want, uint32_t limit_ms) {
+        WiFiClient* stream = req.getStreamPtr();
+        const uint32_t started = millis();
+        size_t have = 0;
+        while (have < want && millis() - started < limit_ms) {
+            esp_task_wdt_reset();
+            const int avail = stream->available();
+            if (avail > 0) {
+                const int got = stream->read(dst + have, min((size_t)avail, want - have));
+                if (got > 0) have += (size_t)got;
+            } else if (!req.connected()) {
+                break;
+            } else {
+                vTaskDelay(pdMS_TO_TICKS(1));
+            }
+        }
+        return have == want;
     }
 
     String normalizeMediaUrl(const String& raw_url) const {
@@ -201,65 +291,15 @@ private:
 
     bool downloadRgb565ToCanvas(const String& raw_url) {
         if (!state.psram_anim_buf || !state.wifi_connected) return false;
-        String url = normalizeMediaUrl(raw_url);
-
-        state.canvas_loading = true;
-
-        HTTPClient img_http;
-        WiFiClient img_client;
-        WiFiClientSecure img_sec;
-
-        img_http.setConnectTimeout(3500);
-        img_http.setTimeout(6000);
-
-        state.tls_in_flight = true;
-        bool begun = false;
-        if (url.startsWith("https://")) {
-            img_sec.setInsecure();
-            img_sec.setNoDelay(true);
-            begun = img_http.begin(img_sec, url);
-        } else {
-            img_client.setNoDelay(true);
-            begun = img_http.begin(img_client, url);
-        }
-
-        if (!begun) {
-            state.tls_in_flight = false;
-            state.canvas_loading = false;
-            return false;
-        }
-        if (api_key.length() > 0) img_http.addHeader("X-Device-Key", api_key);
-
-        int code = img_http.GET();
-        int content_len = img_http.getSize();
-        if (code != HTTP_CODE_OK || (content_len > 0 && content_len != 115200)) {
-            img_http.end();
-            state.tls_in_flight = false;
-            state.canvas_loading = false;
-            return false;
-        }
-
-        WiFiClient* stream = img_http.getStreamPtr();
-        size_t total_read = 0;
-        uint32_t start_ms = millis();
+        constexpr size_t FRAME = Config::FRAME_BYTES_RGB565;
         uint8_t* target_ptr = state.psram_anim_buf + sizeof(MbxHeader);
+        state.canvas_loading = true;
+        const bool got = download(normalizeMediaUrl(raw_url), 6000, [&](HTTPClient& req) {
+            const int len = req.getSize();
+            return (len <= 0 || len == (int)FRAME) && readExactly(req, target_ptr, FRAME, 6000);
+        });
 
-        while (img_http.connected() && total_read < 115200 && (millis() - start_ms < 6000)) {
-            esp_task_wdt_reset();
-            size_t avail = stream->available();
-            if (avail > 0) {
-                size_t to_read = min(avail, (size_t)(115200 - total_read));
-                int r = stream->readBytes(target_ptr + total_read, to_read);
-                if (r > 0) total_read += r;
-            } else {
-                vTaskDelay(pdMS_TO_TICKS(1));
-            }
-        }
-
-        img_http.end();
-        state.tls_in_flight = false;
-
-        if (total_read == 115200) {
+        if (got) {
             MbxHeader* hdr = (MbxHeader*)state.psram_anim_buf;
             memcpy(hdr->magic, "MBX5", 4);
             hdr->version = 5;
@@ -299,69 +339,16 @@ private:
 
     bool downloadMbxAnimation(const String& raw_url) {
         if (!state.psram_anim_buf || !state.wifi_connected) return false;
-        String url = normalizeMediaUrl(raw_url);
-
-        // Блокуємо рендер із psram_anim_buf на час завантаження, щоб уникнути
-        // розриву кадрів та накладання попередньої анімації на нову
+        // Поки файл завантажується, Core 1 не малює з psram_anim_buf: інакше кадри накладалися б
         state.canvas_loading = true;
-
-        HTTPClient mbx_http;
-        WiFiClient m_client;
-        WiFiClientSecure m_sec;
-
-        mbx_http.setConnectTimeout(5000);
-        mbx_http.setTimeout(10000);
-        esp_task_wdt_reset();
-
-        state.tls_in_flight = true;
-        bool begun = url.startsWith("https://")
-                     ? (m_sec.setInsecure(), m_sec.setNoDelay(true), mbx_http.begin(m_sec, url))
-                     : (m_client.setNoDelay(true), mbx_http.begin(m_client, url));
-
-        if (!begun) {
-            state.tls_in_flight = false;
-            state.canvas_loading = false;
-            return false;
-        }
-        if (api_key.length() > 0) mbx_http.addHeader("X-Device-Key", api_key);
-
-        int code = mbx_http.GET();
-        if (code != HTTP_CODE_OK) {
-            mbx_http.end();
-            state.tls_in_flight = false;
-            state.canvas_loading = false;
-            return false;
-        }
-
-        int content_len = mbx_http.getSize();
-        size_t max_buf = sizeof(MbxHeader) + Config::MBX_MAX_FRAMES * Config::FRAME_BYTES_RGB565;
-        if (content_len > (int)max_buf) {
-            mbx_http.end();
-            state.tls_in_flight = false;
-            state.canvas_loading = false;
-            return false;
-        }
-
-        WiFiClient* stream = mbx_http.getStreamPtr();
         size_t total_read = 0;
-        uint32_t start_ms = millis();
-        size_t target_len = (content_len > 0) ? (size_t)content_len : max_buf;
-
-        while (mbx_http.connected() && total_read < target_len && (millis() - start_ms < 45000)) {
-            esp_task_wdt_reset();
-            size_t avail = stream->available();
-            if (avail > 0) {
-                size_t to_read = min(avail, target_len - total_read);
-                int r = stream->read(state.psram_anim_buf + total_read, to_read);
-                if (r > 0) total_read += r;
-            } else {
-                vTaskDelay(pdMS_TO_TICKS(1));
-            }
-            if (content_len > 0 && total_read >= (size_t)content_len) break;
-        }
-
-        mbx_http.end();
-        state.tls_in_flight = false;
+        download(normalizeMediaUrl(raw_url), 10000, [&](HTTPClient& req) {
+            const int len = req.getSize();
+            constexpr size_t MAX_LEN = sizeof(MbxHeader) + Config::MBX_MAX_FRAMES * Config::FRAME_BYTES_RGB565;
+            if (len < (int)sizeof(MbxHeader) || len > (int)MAX_LEN) return false;
+            if (readExactly(req, state.psram_anim_buf, (size_t)len, 45000)) total_read = (size_t)len;
+            return total_read > 0;
+        });
 
         if (total_read >= sizeof(MbxHeader)) {
             MbxHeader* hdr = (MbxHeader*)state.psram_anim_buf;
@@ -426,85 +413,45 @@ private:
     }
 
     void commitVinylStage(const uint8_t* stage, size_t len) {
-        if (!display_srv || !stage || len < Config::VINYL_BYTES_RGB565) return;
-        // Передаємо буфер на Core 1 через lock-free staging — vinylSprite чіпає ЛИШЕ Core 1!
-        if (!display_srv->stageVinylFromCore0(stage, len)) {
-            state.spotify_vinyl_loading = false;
-            return;
-        }
-        state.spotify_vinyl_needed = false;
+        // vinylSprite змінює лише Core 1, тому віддаємо платівку через проміжний буфер
+        if (display_srv && stage && len >= Config::VINYL_BYTES_RGB565 && display_srv->stageVinylFromCore0(stage)) state.spotify_vinyl_needed = false;
         state.spotify_vinyl_loading = false;
     }
 
+    String trackUrl(const char* path) const { return base_server_url + path + "?t=" + state.spotify.track_id; }
+
     bool downloadSpotifyVinylArt() {
-        if (!display_srv || !state.wifi_connected || base_server_url.length() == 0) return false;
-        String t_param = "";
-        if (state.spotify.track_id[0] != '\0') {
-            t_param = "?t=" + String(state.spotify.track_id);
+        if (!display_srv || !ws_vinyl_stage_buf || !state.wifi_connected || base_server_url.length() == 0) return false;
+        const bool got = download(trackUrl("/api/v5/spotify/vinyl.rgb565"), 5000, [&](HTTPClient& req) {
+            return readExactly(req, ws_vinyl_stage_buf, Config::VINYL_BYTES_RGB565, 5000);
+        });
+        if (got) commitVinylStage(ws_vinyl_stage_buf, Config::VINYL_BYTES_RGB565);
+        return got;
+    }
+
+    // Обкладинку на весь екран беремо, лише коли на неї дивляться: це 115 КБ на кожну пісню
+    void loadSpotifyCover() {
+        if (!state.spotify_cover_wanted || !display_srv || state.audio_playing || base_server_url.length() == 0) return;
+        char track[sizeof(state.spotify.track_id)];
+        memcpy(track, state.spotify.track_id, sizeof(track));
+        if (strcmp(track, cover_track) != 0) {
+            memcpy(cover_track, track, sizeof(track));
+            cover_tries = 0;
         }
-        String url = base_server_url + "/api/v5/spotify/vinyl.rgb565" + t_param;
-
-        HTTPClient v_http;
-        WiFiClient v_client;
-        WiFiClientSecure v_sec;
-
-        v_http.setConnectTimeout(3000);
-        v_http.setTimeout(5000);
-
-        state.tls_in_flight = true;
-        bool begun = url.startsWith("https://")
-                     ? (v_sec.setCACert(SMARTLAMP_ROOT_CA_PEM), v_sec.setNoDelay(true), v_http.begin(v_sec, url))
-                     : (v_client.setNoDelay(true), v_http.begin(v_client, url));
-
-        if (!begun) {
-            state.tls_in_flight = false;
-            return false;
+        if (track[0] == '\0' || cover_tries >= 3 || (cover_tries && millis() - cover_try_ms < 5000UL)) return;
+        CoverArt& cover = display_srv->getCover();
+        uint8_t* dst = cover.beginLoad();
+        if (!dst) return;
+        ++cover_tries;
+        cover_try_ms = millis();
+        const bool got = download(trackUrl("/api/v5/spotify/cover.rgb565"), 6000, [&](HTTPClient& req) {
+            return req.getSize() == (int)CoverArt::BYTES && readExactly(req, dst, CoverArt::BYTES, 6000);
+        });
+        // Поки вантажили, пісню могли перемкнути: стара обкладинка вже ні до чого
+        if (got && strcmp(track, state.spotify.track_id) == 0) {
+            state.spotify_cover_wanted = false;
+            cover.finishLoad(track);
         }
-        if (api_key.length() > 0) v_http.addHeader("X-Device-Key", api_key);
-
-        int code = v_http.GET();
-        int content_len = v_http.getSize();
-        if (code != HTTP_CODE_OK || (content_len > 0 && content_len != (int)Config::BUNDLE_BYTES_RGB565 && content_len != (int)Config::VINYL_BYTES_RGB565)) {
-            v_http.end();
-            state.tls_in_flight = false;
-            return false;
-        }
-
-        uint8_t* dst = ws_vinyl_stage_buf;
-        if (!dst) {
-            v_http.end();
-            state.tls_in_flight = false;
-            return false;
-        }
-
-        size_t target_len = (content_len == (int)Config::VINYL_BYTES_RGB565) ? Config::VINYL_BYTES_RGB565 : Config::BUNDLE_BYTES_RGB565;
-        WiFiClient* stream = v_http.getStreamPtr();
-        size_t total_read = 0;
-        uint32_t start_ms = millis();
-
-        while (v_http.connected() && total_read < target_len && (millis() - start_ms < 5000)) {
-            esp_task_wdt_reset();
-            size_t avail = stream->available();
-            if (avail > 0) {
-                size_t to_read = min(avail, target_len - total_read);
-                int r = stream->read(dst + total_read, to_read);
-                if (r > 0) total_read += (size_t)r;
-            } else {
-                if (content_len <= 0 && total_read == Config::VINYL_BYTES_RGB565 && (millis() - start_ms > 250)) {
-                    break;
-                }
-                vTaskDelay(pdMS_TO_TICKS(1));
-            }
-        }
-
-        v_http.end();
-        state.tls_in_flight = false;
-
-        if (total_read == Config::BUNDLE_BYTES_RGB565 || total_read == Config::VINYL_BYTES_RGB565) {
-            commitVinylStage(dst, total_read);
-            return true;
-        }
-        return false;
     }
 
     void flushOfflineTelemetry() {
@@ -521,7 +468,7 @@ private:
                                ? (now_ms - samples[i].sample_millis) / 1000UL
                                : 0;
             if (i > 0) json += ",";
-            char pt[72];
+            char pt[112];
             snprintf(pt, sizeof(pt), "{\"age_sec\":%u,\"t\":%.1f,\"h\":%.0f,\"p\":%.1f,\"l\":%u,\"m\":%u}",
                      (unsigned)age_sec, samples[i].temp, samples[i].hum,
                      samples[i].pres, (unsigned)samples[i].light, (unsigned)samples[i].mode);
@@ -549,12 +496,12 @@ private:
         b_http.setTimeout(7000);
 
         bool begun = b_url.startsWith("https://")
-                     ? (b_sec.setInsecure(), b_http.begin(b_sec, b_url))
+                     ? (b_sec.setCACert(SMARTLAMP_ROOT_CA_PEM), b_http.begin(b_sec, b_url))
                      : b_http.begin(b_client, b_url);
         if (!begun) return;
 
         b_http.addHeader("Content-Type", "application/json");
-        b_http.addHeader("X-Device-Key", api_key);
+        introduce(b_http);
 
         int code = b_http.POST((uint8_t*)json.c_str(), json.length());
         if (code == 200) {
@@ -571,6 +518,10 @@ private:
         JsonDocument doc;
         DeserializationError err = deserializeJson(doc, json_buf, buf_len);
         if (err) return;
+
+        const char* new_key = doc["lamp_key"] | "";
+        if (strlen(new_key) == 48 && lamp_key != new_key) adoptLampKey(new_key);
+        if (strcmp(doc["type"] | "", "lamp_key") == 0) return;
 
         state.oracle_manages_bot  = doc["bot_managed"] | false;
         state.has_more_cloud_cmds = doc["has_more"] | false;
@@ -591,6 +542,11 @@ private:
             state.setup_bitmask = doc["su"].as<uint8_t>();
         }
 
+        // Чий код показувати на екрані прив'язки. Порожньо: на цьому сервері бота немає
+        if (doc["bot"].is<const char*>()) {
+            strlcpy(state.bot_name, doc["bot"] | "", sizeof(state.bot_name));
+        }
+
         // Статус підключення Spotify від сервера (для майстра Onboarding та плеєра)
         if (doc["sp_linked"].is<bool>()) {
             bool sp = doc["sp_linked"].as<bool>();
@@ -600,11 +556,10 @@ private:
             }
         }
 
-        if (doc["sp_bg"].is<int>()) {
-            uint8_t bg_s = (uint8_t)constrain(doc["sp_bg"].as<int>(), 0, 1);
-            if (bg_s != state.spotify_bg_style) {
-                state.spotify_bg_style = bg_s;
-                state.spotify_bg_dirty = true;
+        if (doc["sp_view"].is<int>()) {
+            const uint8_t view = (uint8_t)constrain(doc["sp_view"].as<int>(), 0, 1);
+            if (view != state.spotify_view) {
+                state.spotify_view = view;
                 state.ui_force_dirty = true;
                 state.markSettingsDirty();
             }
@@ -619,7 +574,7 @@ private:
             }
         }
 
-        // Обробка тихих годин та режиму DND для Насті
+        // Обробка тихих годин та режиму DND
         if (doc["quiet_hours"].is<bool>()) {
             bool qh = doc["quiet_hours"].as<bool>();
             if (qh != state.quiet_hours_active) {
@@ -632,7 +587,7 @@ private:
             state.dnd_mode = dnd;
         }
 
-        // Обробка найближчої події Google Календаря Насті (Zero-Knowledge Smart Hub)
+        // Обробка найближчої події Google Календаря (Zero-Knowledge Smart Hub)
         if (doc["out_t"].is<float>()) {
             state.outdoor_temp = doc["out_t"].as<float>();
             state.ui_force_dirty = true;
@@ -641,7 +596,7 @@ private:
         if (doc["out_w"].is<const char*>()) {
             const char* raw_w = doc["out_w"].as<const char*>();
             if (raw_w && raw_w[0] != '\0') {
-                char dec_w[48];
+                char dec_w[sizeof(state.outdoor_desc)];
                 TgJsonUtils::decodeJsonString(raw_w, dec_w, sizeof(dec_w));
                 strncpy(state.outdoor_desc, dec_w, sizeof(state.outdoor_desc) - 1);
                 state.outdoor_desc[sizeof(state.outdoor_desc) - 1] = '\0';
@@ -654,11 +609,11 @@ private:
             const char* summary = cal["summary"] | "";
             const char* time_str = cal["time"] | (cal["start"] | "");
             bool is_soon = cal["is_soon"] | false;
-            char s_dec[36];
+            char s_dec[192];
             TgJsonUtils::decodeJsonString(summary, s_dec, sizeof(s_dec));
             state.setCalendarEvent(s_dec, time_str, is_soon);
             if (is_soon && !state.dnd_mode && state.light_mode != MODE_LIGHT_OFF) {
-                state.triggerLedNotification(NOTIFY_AMBILIGHT, false);
+                state.triggerLedNotification(NOTIFY_AMBILIGHT);
             }
         } else if (doc["cal_event"].is<nullptr_t>()) {
             state.clearCalendarEvent();
@@ -676,7 +631,7 @@ private:
             bool has_title = false;
             const char* title = sp["title"] | "";
             if (title && title[0] != '\0') {
-                char raw_dec[128];
+                char raw_dec[256];
                 TgJsonUtils::decodeJsonString(title, raw_dec, sizeof(raw_dec));
                 TextSanitizer::sanitize(raw_dec, clean_title, sizeof(clean_title));
                 has_title = true;
@@ -686,7 +641,7 @@ private:
             bool has_artist = false;
             const char* artist = sp["artist"] | "";
             if (artist && artist[0] != '\0') {
-                char raw_dec[96];
+                char raw_dec[192];
                 TgJsonUtils::decodeJsonString(artist, raw_dec, sizeof(raw_dec));
                 TextSanitizer::sanitize(raw_dec, clean_artist, sizeof(clean_artist));
                 has_artist = true;
@@ -694,9 +649,6 @@ private:
 
             bool has_mono = sp["is_mono"].is<bool>();
             bool new_mono = has_mono ? sp["is_mono"].as<bool>() : false;
-            bool has_bg_s = sp["bg_style"].is<int>();
-            uint8_t new_bg_s = has_bg_s ? (uint8_t)constrain(sp["bg_style"].as<int>(), 0, 1) : 0;
-
             bool has_prog = sp["progress_ms"].is<uint32_t>();
             uint32_t srv_prog = has_prog ? sp["progress_ms"].as<uint32_t>() : 0;
             bool has_dur = sp["duration_ms"].is<uint32_t>();
@@ -720,7 +672,6 @@ private:
             bool has_rgb2 = parseTriad("ambi2_rgb", rgb2);
             bool has_rgb3 = parseTriad("ambi3_rgb", rgb3);
 
-            bool bg_changed = false;
             uint32_t now_ms = millis();
 
             portENTER_CRITICAL(&state.mux);
@@ -752,12 +703,6 @@ private:
                 state.spotify.artist[sizeof(state.spotify.artist) - 1] = '\0';
             }
             if (has_mono) state.spotify.is_mono = new_mono;
-            if (has_bg_s && new_bg_s != state.spotify_bg_style) {
-                state.spotify_bg_style = new_bg_s;
-                state.spotify_bg_dirty = true;
-                state.ui_force_dirty = true;
-                bg_changed = true;
-            }
             if (has_prog) {
                 uint32_t elapsed = (state.spotify.last_sync_millis > 0) ? (uint32_t)(now_ms - state.spotify.last_sync_millis) : 0;
                 uint32_t local_prog = state.spotify.playing ? (state.spotify.last_server_progress_ms + elapsed) : state.spotify.last_server_progress_ms;
@@ -791,9 +736,6 @@ private:
             state.spotify.last_sync_ms = now_ms;
             portEXIT_CRITICAL(&state.mux);
 
-            if (bg_changed) {
-                state.markSettingsDirty();
-            }
         }
 
         if (!doc["has_cmd"].as<bool>()) return;
@@ -810,7 +752,7 @@ private:
             state.triggerCalibratePixel(px, 4000);
             char sub[32];
             snprintf(sub, sizeof(sub), "Світлодіод #%d", px);
-            state.showHudToast("🔧 LED Калібратор", sub, 1800);
+            state.showHudToast("Калібрування стрічки", sub, 1800);
         }
 
         if (doc["led_count"].is<int>() || doc["led_offset"].is<int>() || doc["led_reverse"].is<bool>() || doc["led_max_ma"].is<int>() ||
@@ -834,7 +776,7 @@ private:
             }
             state.led_layout.syncLegacy();
             state.led_layout_dirty = true;
-            state.showHudToast("🔧 Топологія LED", "Дно + Стінка оновлено", 1800);
+            state.showHudToast("Стрічка", "Розкладку оновлено", 1800);
         }
 
         if (doc["screen_angle"].is<int>()) {
@@ -858,8 +800,8 @@ private:
             state.climate_offsets_dirty = true;
             state.ui_force_dirty = true;
             char cal_toast[64];
-            snprintf(cal_toast, sizeof(cal_toast), "T:%.1f H:%.0f P:%.0f", state.temp_offset, state.humidity_offset, state.pressure_offset);
-            state.showHudToast("🌡 Калібрування", cal_toast, 2000);
+            snprintf(cal_toast, sizeof(cal_toast), "%+.1f°, %+.0f%%, %+.0f мм", state.temp_offset, state.humidity_offset, state.pressure_offset);
+            state.showHudToast("Поправки датчиків", cal_toast, 2000);
         }
 
         if (doc["set_screen"].is<int>()) {
@@ -939,42 +881,26 @@ private:
             state.saver_crc = 0;
             if (storage_srv) storage_srv->clearScreensaver();
             state.ui_force_dirty = true;
-            state.showHudToast("🕰 Заставка", "Маятник встановлено", 1800);
+            state.showHudToast("Заставка", "Класичний годинник", 1800);
         }
 
         // 4. Святкове привітання з днем народження
         if (doc["birthday_celebrate"].as<bool>()) {
+            strlcpy(state.birthday_name, doc["name"] | "", sizeof(state.birthday_name));
             state.triggerBirthdayCelebration(20000);
-            state.trig_reaction_synth = NOTIFY_CROWN;
+            state.trig_birthday_fanfare = true;
             state.light_mode = MODE_SUNSET_VIBE;
         }
 
-        // 5. Керування Pomodoro
-        if (doc["pomo_action"].is<const char*>()) {
-            const char* act = doc["pomo_action"] | "";
-            if (strcmp(act, "stop") == 0) {
-                state.pomoStop();
-            } else if (strcmp(act, "start") == 0) {
-                bool is_brk = doc["pomo_break"] | false;
-                int p_min = is_brk ? 5 : 25;
-                if (doc["pomo_min"].is<int>()) {
-                    p_min = doc["pomo_min"].as<int>();
-                } else if (doc["pomo_min"].is<const char*>()) {
-                    p_min = atoi(doc["pomo_min"].as<const char*>());
-                }
-                if (is_brk) {
-                    state.pomo_break_duration_min = (uint8_t)constrain(p_min, 1, 30);
-                    state.pomo_end_ms = millis() + (uint32_t)state.pomo_break_duration_min * 60000UL;
-                } else {
-                    state.pomo_duration_min = (uint8_t)constrain(p_min, 5, 90);
-                    state.pomo_end_ms = millis() + (uint32_t)state.pomo_duration_min * 60000UL;
-                }
-                state.screen_mode = SCREEN_POMODORO;
-                state.pomo_active = true;
-                state.pomo_paused = false;
-                state.pomo_is_break = is_brk;
-                state.light_mode = is_brk ? MODE_OCEAN_BREEZE : MODE_AMBER_EMBER;
-                state.ui_force_dirty = true;
+        // 5. Таймер: скільки хвилин відлічити; 0 зупиняє
+        if (doc["timer_min"].is<int>()) {
+            const int minutes = doc["timer_min"].as<int>();
+            if (minutes > 0) {
+                state.timerStart((uint8_t)min(minutes, (int)AppState::TIMER_MAX_MIN));
+                state.screen_mode = SCREEN_TIMER;
+            } else {
+                state.timerStop();
+                if (state.screen_mode == SCREEN_TIMER) state.screen_mode = SCREEN_CLIMATE;
             }
         }
 
@@ -1007,7 +933,7 @@ private:
                     state.cloud_config_dirty = true;
                     state.cmd_reload_cloud_ws = true;
                 }
-                state.showHudToast("☁️ Сервер оновлено", "Перепідключення...", 2000);
+                state.showHudToast("Сервер оновлено", "Перепідключаюся…", 2000);
             }
         }
 
@@ -1027,28 +953,11 @@ private:
             CommandRouter::setSleepTimer(state, slp);
         }
 
-        bool has_reaction = false;
-        if (!doc["react"].isNull()) {
-            uint8_t r = 0;
-            if (doc["react"].is<int>()) {
-                r = doc["react"].as<uint8_t>();
-            } else if (doc["react"].is<const char*>()) {
-                r = (uint8_t)atoi(doc["react"].as<const char*>());
-            }
-            if (r >= NOTIFY_FIRE && r <= NOTIFY_CROWN) {
-                const char* r_sender = doc["sender"] | "Telegram";
-                const char* r_msg = doc["msg"] | "";
-                CommandRouter::triggerReaction(state, (NotifyLedType)r, (r_msg && r_msg[0] != '\0') ? r_sender : nullptr, (r_msg && r_msg[0] != '\0') ? r_msg : nullptr);
-                state.trig_reaction_synth = r;
-                has_reaction = true;
-            }
-        }
-
-        if (!has_reaction && doc["msg"].is<const char*>()) {
+        if (doc["msg"].is<const char*>()) {
             const char* raw_msg = doc["msg"] | "";
             if (raw_msg && raw_msg[0] != '\0') {
                 const char* raw_sender = doc["sender"] | "Oracle AI";
-                char s_utf8[28], m_utf8[96];
+                char s_utf8[48], m_utf8[640];
                 TgJsonUtils::decodeJsonString(raw_sender, s_utf8, sizeof(s_utf8));
                 TgJsonUtils::decodeJsonString(raw_msg, m_utf8, sizeof(m_utf8));
                 CommandRouter::pushMessage(state, s_utf8, m_utf8);
@@ -1114,8 +1023,8 @@ public:
     }
 
     uint32_t getIntervalMs() const override {
-        if (ws_rx_text_ready.load() || ws_vinyl_stage_ready.load() ||
-            state.cmd_spotify_action != 0 || state.cmd_send_tg_ack || state.cmd_send_meme_ping != 0 || state.alarm_dismissed ||
+        if (ws_rx_head.load() != ws_rx_tail.load() || ws_vinyl_stage_ready.load() ||
+            state.cmd_spotify_action != 0 || state.cmd_send_tg_ack || state.alarm_dismissed ||
             state.spotify_vinyl_needed || state.hasPendingMedia() || state.hasPendingOta()) {
             return 25;
         }
@@ -1124,17 +1033,13 @@ public:
     }
 
     void init() override {
-        if (!ws_rx_text_buf) {
-            ws_rx_text_buf = (char*)ps_malloc(WS_TEXT_BUF_MAX);
-            if (!ws_rx_text_buf) ws_rx_text_buf = (char*)malloc(WS_TEXT_BUF_MAX);
-        }
-        if (!ws_rx_work_buf) {
-            ws_rx_work_buf = (char*)ps_malloc(WS_TEXT_BUF_MAX);
-            if (!ws_rx_work_buf) ws_rx_work_buf = (char*)malloc(WS_TEXT_BUF_MAX);
+        if (!ws_rx_slots) {
+            ws_rx_slots = (char*)ps_malloc(WS_RX_SLOTS * WS_TEXT_BUF_MAX);
         }
         if (!ws_vinyl_stage_buf) {
-            ws_vinyl_stage_buf = (uint8_t*)ps_malloc(Config::BUNDLE_BYTES_RGB565);
+            ws_vinyl_stage_buf = (uint8_t*)ps_malloc(Config::VINYL_BYTES_RGB565);
         }
+        if (storage_srv) lamp_key = storage_srv->lampKey();
         refreshConfig();
         net_client.setNoDelay(true);
         sec_client.setCACert(SMARTLAMP_ROOT_CA_PEM);
@@ -1148,17 +1053,13 @@ public:
         if (!state.wifi_connected || state.ap_mode_active || state.ota_in_progress) return;
 
         // 0. Lock-free SPSC обробка вхідних WS-повідомлень і вінілу виключно на потоці Core0Cloud (zero UAF / zero stack bloat)
-        if (ws_rx_text_ready.load(std::memory_order_acquire) && ws_rx_text_buf && ws_rx_work_buf) {
-            size_t local_len = min(ws_rx_text_len, WS_TEXT_BUF_MAX - 1);
-            memcpy(ws_rx_work_buf, ws_rx_text_buf, local_len);
-            ws_rx_work_buf[local_len] = '\0';
-            ws_rx_text_ready.store(false, std::memory_order_release);
-            if (local_len > 0) {
-                processServerResponse(ws_rx_work_buf, local_len);
-            }
+        for (uint32_t tail = ws_rx_tail.load(std::memory_order_relaxed); tail != ws_rx_head.load(std::memory_order_acquire); ) {
+            const uint32_t slot = tail % WS_RX_SLOTS;
+            processServerResponse(ws_rx_slots + slot * WS_TEXT_BUF_MAX, ws_rx_len[slot]);
+            ws_rx_tail.store(++tail, std::memory_order_release);
         }
         if (ws_vinyl_stage_ready.load(std::memory_order_acquire) && ws_vinyl_stage_buf) {
-            commitVinylStage(ws_vinyl_stage_buf, ws_vinyl_stage_len);
+            commitVinylStage(ws_vinyl_stage_buf, Config::VINYL_BYTES_RGB565);
             ws_vinyl_stage_ready.store(false, std::memory_order_release);
             vinyl_ws_req_sent_ms = 0;
         }
@@ -1179,7 +1080,8 @@ public:
                         ws_connected.store(false);
                     }
                     String err = "";
-                    bool ok = CloudOtaService::flashFromUrl(state, String(ota_url_buf), err, ota_sha_buf, api_key.c_str());
+                    const bool ok = CloudOtaService::flashFromUrl(state, ota_url_buf, err, ota_sha_buf, isOwnUrl(ota_url_buf) ? api_key.c_str() : nullptr);
+                    strncpy(state.ota_error, err.c_str(), sizeof(state.ota_error) - 1);
                     if (ok) {
                         if (ota_sha_buf[0] != '\0') {
                             BootSafetyGuard::setPendingOtaSha(ota_sha_buf);
@@ -1188,6 +1090,7 @@ public:
                         ESP.restart();
                     } else {
                         Serial.printf("[OracleCloud] ❌ OTA Failed: %s\n", err.c_str());
+                        state.showHudToast("Оновлення не встановлено", err.c_str(), 6000);
                         if (ws_client) {
                             esp_websocket_client_start(ws_client);
                         }
@@ -1253,12 +1156,14 @@ public:
             }
         }
 
+        loadSpotifyCover();
+
         // Захист від навантаження каналу під час I2S аудіо
-        if (state.audio_playing && !state.cmd_send_tg_ack && state.cmd_send_meme_ping == 0 && !state.has_more_cloud_cmds) {
+        if (state.audio_playing && !state.cmd_send_tg_ack && !state.has_more_cloud_cmds) {
             return;
         }
 
-        bool has_urgent_events = (state.cmd_spotify_action != 0 || state.cmd_send_tg_ack || state.cmd_send_meme_ping != 0 || state.alarm_dismissed || state.has_more_cloud_cmds || state.spotify.isSwitchingOptimistic(millis()) || state.spotify.isPlayPauseOptimistic(millis()));
+        bool has_urgent_events = (state.cmd_spotify_action != 0 || state.cmd_send_tg_ack || state.alarm_dismissed || state.has_more_cloud_cmds || state.spotify.isSwitchingOptimistic(millis()) || state.spotify.isPlayPauseOptimistic(millis()));
         uint32_t min_interval_ms = 4500;
         if (state.screen_mode == SCREEN_SMART_HUB) {
             min_interval_ms = 1500;
@@ -1271,16 +1176,14 @@ public:
         }
 
         // Формуємо JSON без передчасного очищення one-shot подій (очищуємо ЛИШЕ після успішної відправки!)
-        char status_json[1280];
+        static char status_json[1792];
         bool snap_ack = state.cmd_send_tg_ack;
-        uint8_t snap_ping = state.cmd_send_meme_ping;
         uint8_t snap_sp_act = state.cmd_spotify_action;
         bool snap_alarm_off = state.alarm_dismissed;
-        CommandRouter::buildStatusJson(state, status_json, sizeof(status_json), false);
+        CommandRouter::buildStatusJson(state, status_json, sizeof(status_json), true);
 
         auto clearDeliveredEvents = [&]() {
             if (snap_ack) state.cmd_send_tg_ack = false;
-            if (snap_ping != 0 && state.cmd_send_meme_ping == snap_ping) state.cmd_send_meme_ping = 0;
             if (snap_sp_act != 0 && state.cmd_spotify_action == snap_sp_act) state.cmd_spotify_action = 0;
             if (snap_alarm_off) state.alarm_dismissed = false;
         };
@@ -1321,7 +1224,7 @@ public:
 
         if (begun) {
             http.addHeader("Content-Type", "application/json");
-            http.addHeader("X-Device-Key", api_key);
+            introduce(http);
 
             int code = http.POST((uint8_t*)status_json, strlen(status_json));
             if (code == 200) {
@@ -1343,6 +1246,8 @@ public:
             state.has_more_cloud_cmds = false;
             state.cloud_sync_err_cnt++;
             http.end();
+            // Сервер забув наш ключ (відновлена база, лампу прибрали): знайомимось наново
+            if (code == 401 && lamp_key.length()) adoptLampKey("");
         } else {
             state.oracle_online       = false;
             state.oracle_manages_bot  = false;

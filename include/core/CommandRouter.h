@@ -1,6 +1,7 @@
 #pragma once
 #include <Arduino.h>
 #include "core/AppState.h"
+#include "cloud/OtaTrust.h"
 
 class CommandRouter {
 private:
@@ -16,9 +17,7 @@ private:
     }
 
     static void showLightToast(AppState& state, const char* title) {
-        char sub[32];
-        snprintf(sub, sizeof(sub), "%s • %u%%", getLightModeName(state.light_mode), state.getLedBrightnessPercent());
-        state.showHudToast(title, sub);
+        state.showHudToast(title, getLightModeName(state.light_mode));
     }
 
     static void applyBrightnessPreset(AppState& state, uint8_t idx) {
@@ -27,7 +26,7 @@ private:
         state.manual_brt_idx = idx % 4;
         state.manual_brt_pct = PCT_MAP[state.manual_brt_idx];
         state.markSettingsDirty();
-        state.showHudToast("🔆 Яскравість", getBrightnessPresetName(false, state.manual_brt_idx));
+        state.showHudToast("Яскравість", getBrightnessPresetName(state.manual_brt_idx));
     }
 
 public:
@@ -44,18 +43,18 @@ public:
             "⚡ Кібер-комета",
             "🌈 Веселка",
             "🌑 Вимкнено",
-            "🎵 Spotify AmbiLight"
+            "🎵 Spotify AmbiLight",
+            "🎨 Свій колір"
         };
         return names_ua[mode % TOTAL_LIGHT_MODES];
     }
 
-    static const char* getBrightnessPresetName(bool auto_brt, uint8_t idx) {
-        if (auto_brt) return "🤖 Авто (Фоторезистор)";
+    static const char* getBrightnessPresetName(uint8_t idx) {
         static const char* const b_names[4] = {
-            "🌙 15% (Нічник)",
-            "☕ 35% (М'яко)",
-            "✨ 65% (Комфорт)",
-            "☀️ 100% (Максимум)"
+            "15%, нічник",
+            "35%, м'яко",
+            "65%, комфортно",
+            "100%, максимум"
         };
         return b_names[idx % 4];
     }
@@ -66,23 +65,23 @@ public:
             state.sleep_timer_active = false;
         }
         state.markSettingsDirty();
-        showLightToast(state, "💡 Режим світла");
+        showLightToast(state, "Режим світла");
     }
 
     static void nextLightMode(AppState& state) {
         state.light_mode = (state.light_mode + 1) % TOTAL_LIGHT_MODES;
         state.markSettingsDirty();
-        showLightToast(state, "💡 Режим світла");
+        showLightToast(state, "Режим світла");
     }
 
     static void togglePower(AppState& state) {
         if (state.light_mode == MODE_LIGHT_OFF) {
             state.light_mode = MODE_WARM_COZY;
-            showLightToast(state, "💡 Світло увімкнено");
+            showLightToast(state, "Світло увімкнено");
         } else {
             state.light_mode = MODE_LIGHT_OFF;
             state.sleep_timer_active = false;
-            state.showHudToast("🌑 Світло вимкнено", "0%");
+            state.showHudToast("Світло вимкнено", "");
         }
         state.markSettingsDirty();
     }
@@ -92,15 +91,15 @@ public:
         state.ui_force_dirty = true;
         state.markSettingsDirty();
         char sub[32];
-        snprintf(sub, sizeof(sub), "Орієнтація: %d°", state.screen_angle);
-        state.showHudToast("🧭 Поворот екрана", sub);
+        snprintf(sub, sizeof(sub), "%d°", state.screen_angle);
+        state.showHudToast("Поворот екрана", sub);
     }
 
     static void setBrightnessPercent(AppState& state, uint8_t pct) {
         state.setBrightnessPercent(pct);
         char sub[32];
-        snprintf(sub, sizeof(sub), "Рівень: %u%%", pct);
-        state.showHudToast("🔆 Яскравість", sub);
+        snprintf(sub, sizeof(sub), "%u%%", pct);
+        state.showHudToast("Яскравість", sub);
     }
 
     static void setBrightnessPreset(AppState& state, bool /*auto_mode*/, uint8_t preset_idx = 2) {
@@ -114,30 +113,30 @@ public:
     static void setAnimSpeed(AppState& state, uint8_t spd) {
         state.setAnimSpeed(spd);
         char sub[32];
-        snprintf(sub, sizeof(sub), "Швидкість: %u%%", spd);
-        state.showHudToast("⚡ Швидкість", sub);
+        snprintf(sub, sizeof(sub), "%u%%", spd);
+        state.showHudToast("Швидкість анімації", sub);
     }
 
     static void setCustomRgbw(AppState& state, uint8_t r, uint8_t g, uint8_t b, uint8_t w) {
         state.setCustomRgbw(r, g, b, w);
-        state.showHudToast("🎨 Колір RGBW", "Оновлено вручну");
+        state.showHudToast("Режим світла", getLightModeName(MODE_CUSTOM));
     }
 
     static void setVolume(AppState& state, uint8_t vol) {
         state.setVolume(vol);
         char sub[32];
-        snprintf(sub, sizeof(sub), "Рівень: %u%%", (vol * 100) / 21);
-        state.showHudToast("🔊 Гучність", sub);
+        snprintf(sub, sizeof(sub), "%u%%", (vol * 100) / 21);
+        state.showHudToast("Гучність", sub);
     }
 
     static void setMute(AppState& state, bool muted) {
         state.setMute(muted);
         if (muted) {
-            state.showHudToast("🔇 Звук", "Вимкнено");
+            state.showHudToast("Звук", "Вимкнено");
         } else {
             char sub[32];
-            snprintf(sub, sizeof(sub), "Рівень: %u%%", (state.audio_volume * 100) / 21);
-            state.showHudToast("🔊 Звук", sub);
+            snprintf(sub, sizeof(sub), "%u%%", (state.audio_volume * 100) / 21);
+            state.showHudToast("Звук увімкнено", sub);
         }
     }
 
@@ -175,44 +174,27 @@ public:
         }
     }
 
-    static void triggerReaction(AppState& state, NotifyLedType type, const char* sender = nullptr, const char* label = nullptr) {
-        if (sender && label && label[0] != '\0') {
-            state.setTelegramData(sender, label);
-        }
-        state.triggerLedNotification(type, true);
-    }
-
     static void pushMessage(AppState& state, const char* sender, const char* text) {
         state.setTelegramData(sender, text);
         state.screen_mode = SCREEN_SMART_HUB;
         state.markSettingsDirty();
-        state.triggerLedNotification(NOTIFY_CYAN_WAVE, false);
+        state.triggerLedNotification(NOTIFY_CYAN_WAVE);
     }
 
-    static void buildStatusJson(AppState& state, char* out, size_t max_len, bool consume_events = false) {
+    static void buildStatusJson(AppState& state, char* out, size_t max_len, bool for_cloud) {
         char t_str[10];
         state.getTimeString(t_str, sizeof(t_str));
 
         bool ack_flag = false;
-        uint8_t ping_val = 0;
         int8_t sp_act = 0;
         bool alarm_off_flag = false;
 
         portENTER_CRITICAL(&state.mux);
         if (state.oracle_online && state.oracle_manages_bot) {
             ack_flag = state.cmd_send_tg_ack;
-            ping_val = state.cmd_send_meme_ping;
-            if (consume_events) {
-                state.cmd_send_tg_ack    = false;
-                state.cmd_send_meme_ping = 0;
-            }
         }
         sp_act = state.cmd_spotify_action;
         alarm_off_flag = state.alarm_dismissed;
-        if (consume_events) {
-            state.cmd_spotify_action = 0;
-            state.alarm_dismissed = false;
-        }
         portEXIT_CRITICAL(&state.mux);
 
         // Чесна передача тиску за прапорцем pressure_valid (не відкидаємо реальні 750.0 мм!)
@@ -223,7 +205,7 @@ public:
                  "\"m\":%d,\"m_name\":\"%s\","
                  "\"auto_b\":%s,\"b_idx\":%d,\"b_pct\":%d,"
                  "\"vol\":%u,\"muted\":%s,\"t_beep\":%s,\"t_prof\":%u,\"dnd\":%s,"
-                 "\"pomo\":%s,\"pomo_rem\":%u,\"pomo_brk\":%s,\"pomo_dur\":%u,"
+                 "\"tmr\":%s,\"tmr_s\":%u,\"tmr_p\":%s,\"tmr_m\":%u,"
                  "\"sleep_m\":%u,\"media_m\":%u,\"scr\":%d,\"rssi\":%d,\"time\":\"%s\","
                  "\"unread\":%s,\"inbox_cnt\":%u,\"oracle\":%s,"
                  "\"sp_act\":%d,\"sp_playing\":%s,"
@@ -231,28 +213,28 @@ public:
                  "\"rst\":\"%s\","
                  "\"claim\":\"%s\","
                  "\"alarm_off\":%s,"
-                 "\"ack\":%s,\"ping\":%u,"
+                 "\"ack\":%s,"
                  "\"ota\":%u,\"ota_pct\":%u,\"ws_rec\":%u,\"scr_ang\":%d,\"sav_f\":%u,\"anm_f\":%u,"
                  "\"cpu_mhz\":%u,\"chip_t\":%.1f,"
                  "\"stk_net\":%lu,\"stk_cld\":%lu,\"stk_led\":%lu,"
-                 "\"led_bot\":%u,\"led_bak\":%u,\"led_cnt\":%u,\"led_off\":%u,\"led_rev\":%s,\"led_ma\":%u,\"t_off\":%.1f,\"h_off\":%.0f,\"p_off\":%.0f,\"up\":%lu,\"ota_sha\":\"%s\"}",
+                 "\"led_bot\":%u,\"led_bak\":%u,\"led_cnt\":%u,\"led_off\":%u,\"led_rev\":%s,\"led_ma\":%u,\"spd\":%u,\"rgbw\":[%u,%u,%u,%u],\"t_off\":%.1f,\"h_off\":%.0f,\"p_off\":%.0f,\"up\":%lu,\"ota_sha\":\"%s\",\"ota_err\":\"%s\",\"sig\":%u,\"fps\":%u,\"f_ms\":%.1f,\"p_ms\":%.1f}",
                  Config::FW_VERSION,
                  state.temperature, state.humidity, send_p, state.pressure_diff, state.light_percent,
                  state.light_mode, getModeNameUa(state.light_mode),
                  state.auto_brt ? "true" : "false", state.manual_brt_idx, state.getLedBrightnessPercent(),
                  state.audio_volume, state.audio_muted ? "true" : "false", state.touch_beep_enabled ? "true" : "false", (unsigned int)state.touch_click_profile,
                  state.dnd_mode ? "true" : "false",
-                 state.pomo_active ? "true" : "false", state.getPomoRemainingSeconds(),
-                 state.pomo_is_break ? "true" : "false", (unsigned int)state.pomo_duration_min,
+                 state.timer_active ? "true" : "false", (unsigned)state.timerLeftSeconds(),
+                 state.timer_paused ? "true" : "false", (unsigned)state.timer_min,
                  state.getSleepTimerRemainingMin(), state.getMediaRemainingMin(), state.screen_mode, (int)state.wifi_rssi, t_str,
                  state.tg_unread ? "true" : "false", state.inbox_count,
                  state.oracle_online ? "true" : "false",
                  (int)sp_act, state.spotify.playing ? "true" : "false",
                  (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getFreePsram(),
                  state.reset_reason,
-                 state.claim_secret,
+                 for_cloud ? state.claim_secret : "",      // секрет прив'язки знає лише сервер
                  alarm_off_flag ? "true" : "false",
-                 ack_flag ? "true" : "false", ping_val,
+                 ack_flag ? "true" : "false",
                  state.ota_in_progress ? 1 : 0, (unsigned int)state.ota_progress.load(), (unsigned int)state.ws_reconnect_cnt,
                  (int)state.screen_angle, (unsigned int)state.saver_num_frames, (unsigned int)state.anim_frames_count,
                  (unsigned int)getCpuFrequencyMhz(), (float)state.chip_temp,
@@ -261,8 +243,11 @@ public:
                  (unsigned int)state.led_layout.totalCount(), (unsigned int)state.led_layout.bottom_offset,
                  state.led_layout.reversed ? "true" : "false",
                  (unsigned int)(state.led_layout.max_current_ma_div10 * 10),
+                 (unsigned int)state.anim_speed, (unsigned int)state.custom_r, (unsigned int)state.custom_g,
+                 (unsigned int)state.custom_b, (unsigned int)state.custom_w,
                   state.temp_offset, state.humidity_offset, state.pressure_offset,
-                  (unsigned long)(millis() / 1000UL), state.last_ota_sha256);
+                  (unsigned long)(millis() / 1000UL), state.last_ota_sha256, state.ota_error, OTA_SIGNATURE_REQUIRED ? 1u : 0u,
+                 (unsigned)state.frame_fps, state.frame_render_us10 / 100.0f, state.frame_push_us10 / 100.0f);
     }
 
     static void buildInboxJson(AppState& state, char* out, size_t max_len) {
@@ -270,14 +255,14 @@ public:
         if (pos >= max_len) pos = max_len > 0 ? max_len - 1 : 0;
         for (uint8_t i = 0; i < state.inbox_count; i++) {
             if (pos + 8 >= max_len) break;
-            char raw_s[36], raw_m[128], tm[8];
+            char raw_s[sizeof(InboxMessage::sender)], raw_m[sizeof(InboxMessage::text)], tm[8];
             portENTER_CRITICAL(&state.mux);
             strncpy(raw_s, state.inbox[i].sender, sizeof(raw_s) - 1); raw_s[sizeof(raw_s) - 1] = '\0';
             strncpy(raw_m, state.inbox[i].text, sizeof(raw_m) - 1);   raw_m[sizeof(raw_m) - 1] = '\0';
             strncpy(tm, state.inbox[i].time_received, sizeof(tm) - 1); tm[sizeof(tm) - 1] = '\0';
             portEXIT_CRITICAL(&state.mux);
 
-            char safe_s[36], safe_m[128];
+            char safe_s[sizeof(raw_s)], safe_m[sizeof(raw_m)];
             sanitizeJsonStr(raw_s, safe_s, sizeof(safe_s));
             sanitizeJsonStr(raw_m, safe_m, sizeof(safe_m));
 

@@ -286,7 +286,7 @@ public:
             }
         }
 
-        StandaloneOta::confirmBootValid();
+        esp_ota_mark_app_valid_cancel_rollback();
         Serial.printf("[BootSafetyGuard] Firmware confirmed stable (uptime=%ums)\n",
                       millis() - getBootMs());
     }

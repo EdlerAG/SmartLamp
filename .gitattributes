@@ -22,3 +22,6 @@
 *.elf binary
 *.rgb565 binary
 *.mbx binary
+*.gif binary
+*.ttf binary
+*.woff2 binary

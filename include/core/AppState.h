@@ -5,6 +5,7 @@
 #include <freertos/queue.h>
 #include "Config.h"
 #include "core/Types.h"
+#include "utils/TextSanitizer.h"
 
 struct LedLayoutConfig {
     uint16_t bottom_count         = Config::DEFAULT_BOTTOM_LEDS; // Зона 1: Дно (Underglow, за замовчуванням 36)
@@ -42,7 +43,11 @@ struct AppState {
     volatile uint32_t      onboarding_ready_ms  = 0;
     volatile uint32_t      diag_opened_ms       = 0;
     char                   claim_secret[16]     = "";
+    char                   ap_password[9]       = "";     // пароль точки доступу лампи, новий при кожному запуску
+    char                   portal_code[7]       = "";     // код для сторінки лампи в домашній мережі
+    volatile uint32_t      portal_code_until_ms = 0;
     volatile uint8_t       setup_bitmask        = 0;
+    char                   bot_name[36]         = "SmartLampEdlerAGBot";   // сервер надсилає справжнє ім'я
 
     // Кліматичні дані + тренд барометра + калібрувальні зміщення
     volatile float temperature     = 22.0f;
@@ -105,19 +110,16 @@ struct AppState {
 
     // Тактильний хорологічний HUD-тост на GC9A01 (1.8 с з авто-пробудженням дисплея)
     volatile uint32_t hud_until_ms    = 0;
-    char              hud_title[24]   = "";
-    char              hud_subtitle[32] = "";
+    char              hud_title[64]   = "";
+    char              hud_subtitle[96] = "";
 
     void showHudToast(const char* title, const char* subtitle, uint32_t duration_ms = 1500) {
+        char t[sizeof(hud_title)], s[sizeof(hud_subtitle)];
+        TextSanitizer::sanitize(title ? title : "", t, sizeof(t));
+        TextSanitizer::sanitize(subtitle ? subtitle : "", s, sizeof(s));
         portENTER_CRITICAL(&mux);
-        if (title) {
-            strncpy(hud_title, title, sizeof(hud_title) - 1);
-            hud_title[sizeof(hud_title) - 1] = '\0';
-        }
-        if (subtitle) {
-            strncpy(hud_subtitle, subtitle, sizeof(hud_subtitle) - 1);
-            hud_subtitle[sizeof(hud_subtitle) - 1] = '\0';
-        }
+        memcpy(hud_title, t, sizeof(t));
+        memcpy(hud_subtitle, s, sizeof(s));
         hud_until_ms = millis() + duration_ms;
         if (current_lcd_brt == 0) {
             current_lcd_brt = 120;
@@ -144,6 +146,7 @@ struct AppState {
         portENTER_CRITICAL(&mux);
         anim_speed = constrain(spd, (uint8_t)1, (uint8_t)100);
         portEXIT_CRITICAL(&mux);
+        markSettingsDirty();
     }
 
     void setCustomRgbw(uint8_t r, uint8_t g, uint8_t b, uint8_t w) {
@@ -152,7 +155,9 @@ struct AppState {
         custom_g = g;
         custom_b = b;
         custom_w = w;
+        light_mode = MODE_CUSTOM;
         portEXIT_CRITICAL(&mux);
+        markSettingsDirty();
     }
 
     // Таймер сну
@@ -241,10 +246,6 @@ struct AppState {
     volatile uint8_t  ambi3_b               = 54;
     volatile bool     ambi_active           = false;
 
-    // Резервний оверлей реакції
-    volatile uint8_t  screen_reaction_type  = NOTIFY_NONE;
-    volatile uint32_t screen_reaction_until = 0;
-
     // --- АВТОНОМНА «ЧОРНА СКРИНЬКА» ТЕЛЕМЕТРІЇ ПРИ БЛЕКАУТАХ (v5.5) ---
     struct OfflineSample {
         uint32_t sample_millis;
@@ -303,8 +304,6 @@ struct AppState {
     }
 
     // --- SPOTIFY VINYL HUB (v4.5) ---
-    uint16_t          spotify_blur_buf[1024]; // 32x32 RGB565 текстура розмитої обкладинки
-    volatile bool     spotify_blur_ready    = false;
     SpotifyTrackInfo  spotify;
     volatile int8_t   cmd_spotify_action    = 0; // 0: none, 1: next, 2: prev, 3: play_pause
     volatile bool     spotify_vinyl_needed  = false;
@@ -312,7 +311,11 @@ struct AppState {
     volatile bool     sp_linked             = false; // Офіційний Spotify акаунт прив'язано до сервера
     volatile bool     tonearm_moving        = false;
     volatile bool     spotify_bg_dirty      = true; // примусове перемалювання фону Spotify-деку
-    volatile uint8_t  spotify_bg_style      = 0;    // 0: Кольорова аура обкладинки (v6.9), 1: Глибокий чорний (v6.8)
+    volatile uint8_t  spotify_view          = 0;    // 0: платівка, 1: обкладинка на весь екран
+    std::atomic<bool> spotify_cover_wanted{false};  // екран показує пісню, а обкладинки ще немає
+    volatile uint16_t frame_render_us10     = 0;    // скільки триває малювання кадру, десятки мкс
+    volatile uint16_t frame_push_us10       = 0;    // передача кадру на дисплей, десятки мкс
+    volatile uint8_t  frame_fps             = 0;
 
     void copySpotify(SpotifyTrackInfo& dest) const {
         portENTER_CRITICAL(const_cast<portMUX_TYPE*>(&mux));
@@ -377,21 +380,22 @@ struct AppState {
     std::atomic<bool> dnd_mode{false};          // Режим "Не турбувати" (DND)
 
     // --- ОСОБИСТИЙ КАЛЕНДАР НАСТІ ТА ТИХІ ГОДИНИ (v5.0) ---
-    char              cal_summary[36]       = "";
-    char              cal_time[10]          = "";
+    char              cal_summary[96]       = "";
+    char              cal_time[20]          = "";   // «18:30» або «весь день»
     volatile bool     cal_is_soon           = false;
     volatile bool     cal_active            = false;
     std::atomic<bool> quiet_hours_active{false};
 
-    // --- POMODORO ФОКУС-ТАЙМЕР (v5.1 - v5.3) ---
-    volatile bool     pomo_active           = false;
-    volatile bool     pomo_paused           = false;
-    volatile uint8_t  pomo_duration_min     = 25;  // 5..90 хв (налаштовується кнопками ◄/►)
-    volatile uint8_t  pomo_break_duration_min = 5;
-    volatile uint32_t pomo_end_ms           = 0;
-    volatile uint32_t pomo_paused_rem_ms    = 0;
-    volatile uint32_t pomo_paused_at_ms     = 0;
-    volatile bool     pomo_is_break         = false; // false: фокус, true: перерва
+    // --- ТАЙМЕР ---
+    static constexpr uint8_t TIMER_MAX_MIN = 180;
+    volatile bool     timer_active        = false;
+    volatile bool     timer_paused        = false;
+    volatile bool     timer_done          = false;   // час вийшов, на екрані чекає «Готово»
+    volatile uint8_t  timer_min           = 25;      // обрана тривалість
+    volatile uint32_t timer_total_ms      = 0;       // повне коло на екрані
+    volatile uint32_t timer_end_ms        = 0;       // коли задзвонить; після дзвінка: коли задзвонив
+    volatile uint32_t timer_left_ms       = 0;       // скільки лишилось на паузі
+    volatile uint32_t timer_paused_at_ms  = 0;
 
     // --- РАНКОВИЙ БУДИЛЬНИК (v5.3 - v5.4) ---
     volatile bool     alarm_active          = false;
@@ -400,18 +404,18 @@ struct AppState {
 
     // --- ПРИВІТАННЯ З ДНЕМ НАРОДЖЕННЯ (v5.1) ---
     volatile bool     birthday_greeted          = false;
+    char              birthday_name[40]         = "";     // кого вітаємо, кличний відмінок
     volatile bool     birthday_celebrate_active = false;
     volatile uint32_t birthday_celebrate_end_ms = 0;
 
     // Процедурні тригери синтезатора (lock-free між ядрами)
     std::atomic<bool>    trig_boot_chord{false};
     std::atomic<bool>    trig_notify_bell{false};
-    std::atomic<uint8_t> trig_reaction_synth{0}; // 2..6
+    std::atomic<bool> trig_birthday_fanfare{false};
 
     // Відкладене збереження в NVS
     std::atomic<bool> settings_dirty{false};
     volatile uint32_t settings_change_ms = 0;
-    std::atomic<bool> tg_config_dirty{false};
     std::atomic<bool> cloud_config_dirty{false};
     std::atomic<bool> cmd_mark_onboarded{false};
 
@@ -424,6 +428,8 @@ struct AppState {
     std::atomic<bool>     wifi_connected{false};
     std::atomic<bool>     ap_mode_active{false};
     volatile uint8_t      ap_clients          = 0;
+    std::atomic<WifiJoin> wifi_join{WifiJoin::NONE};
+    volatile uint32_t     wifi_joined_ms      = 0;      // коли з'явився Wi-Fi: від цього рахуємо, чи не мовчить сервер
     volatile bool         wifi_sleeping       = false;
     volatile int8_t       wifi_rssi           = -60;
     std::atomic<bool>     cmd_start_ap{false};
@@ -469,6 +475,7 @@ struct AppState {
     }
 
     char pending_ota_url[256]        = "";
+    char ota_error[72]               = "";    // чому останнє оновлення відхилено
     char pending_ota_sha256[65]      = "";
     char last_ota_sha256[65]         = "";
     char pending_audio_url[256]      = "";
@@ -478,9 +485,6 @@ struct AppState {
     volatile bool pending_media_is_saver = false;
 
     // Telegram, Oracle Cloud та Історія повідомлень (Inbox на 5 повідомлень)
-    char tg_token[64]    = "";
-    char tg_admin_id[20] = "";
-    char tg_girl_id[20]  = "";
     char oracle_url[128] = "";
     char oracle_key[64]  = "";
 
@@ -492,7 +496,6 @@ struct AppState {
     volatile bool    tg_unread              = false;
     volatile uint8_t led_notify_type        = NOTIFY_NONE;
     volatile bool    cmd_send_tg_ack        = false;
-    volatile uint8_t cmd_send_meme_ping     = 0;
     volatile bool    cmd_send_power_restore = false;
 
     QueueHandle_t eventQueue = nullptr;
@@ -510,9 +513,6 @@ struct AppState {
             psram_saver_buf = (uint8_t*)ps_malloc(sizeof(MbxHeader) + 18 * Config::FRAME_BYTES_RGB565); // До 18 кадрів постійної заставки (~2.0 MB)
         }
 
-        strncpy(tg_token, Config::DEFAULT_TG_TOKEN, sizeof(tg_token) - 1);
-        strncpy(tg_admin_id, Config::DEFAULT_ADMIN_ID, sizeof(tg_admin_id) - 1);
-        strncpy(tg_girl_id, Config::DEFAULT_GIRL_ID, sizeof(tg_girl_id) - 1);
         strncpy(oracle_url, Config::ORACLE_SERVER_URL, sizeof(oracle_url) - 1);
         strncpy(oracle_key, Config::ORACLE_API_KEY, sizeof(oracle_key) - 1);
 
@@ -530,11 +530,6 @@ struct AppState {
 
     void registerNetActivity() {
         last_net_activity_ms = millis();
-    }
-
-    bool isReactionActive(uint32_t now) const {
-        return (screen_reaction_type >= NOTIFY_FIRE) &&
-               ((int32_t)(screen_reaction_until - now) > 0);
     }
 
     bool isAlarmActive(uint32_t now) {
@@ -594,7 +589,7 @@ struct AppState {
     void setVolume(uint8_t vol) {
         portENTER_CRITICAL(&mux);
         audio_volume = constrain(vol, (uint8_t)0, (uint8_t)21);
-        if (audio_volume == 0) audio_muted = true;
+        audio_muted = (audio_volume == 0);   // повзунок угору завжди вмикає звук
         audio_settings_dirty = true;
         audio_settings_change_ms = millis();
         portEXIT_CRITICAL(&mux);
@@ -642,11 +637,10 @@ struct AppState {
     }
 
     void setCalendarEvent(const char* summary, const char* time_val, bool is_soon) {
+        char clean[sizeof(cal_summary)];
+        TextSanitizer::sanitize(summary ? summary : "", clean, sizeof(clean));
         portENTER_CRITICAL(&mux);
-        if (summary) {
-            strncpy(cal_summary, summary, sizeof(cal_summary) - 1);
-            cal_summary[sizeof(cal_summary) - 1] = '\0';
-        }
+        memcpy(cal_summary, clean, sizeof(clean));
         if (time_val) {
             strncpy(cal_time, time_val, sizeof(cal_time) - 1);
             cal_time[sizeof(cal_time) - 1] = '\0';
@@ -669,92 +663,86 @@ struct AppState {
         }
     }
 
-    void pomoAdjustMinutes(int8_t delta) {
+    void timerStart(uint8_t minutes) {
         portENTER_CRITICAL(&mux);
-        if (!pomo_active) {
-            int16_t new_m = (int16_t)pomo_duration_min + delta;
-            pomo_duration_min = (uint8_t)constrain((int)new_m, 5, 90);
-        } else {
-            int32_t rem = (int32_t)(pomo_end_ms - millis()) + ((int32_t)delta * 60000L);
-            if (rem < 30000) rem = 30000;
-            pomo_end_ms = millis() + (uint32_t)rem;
-        }
+        timer_min      = constrain(minutes, (uint8_t)1, TIMER_MAX_MIN);
+        timer_total_ms = (uint32_t)timer_min * 60000UL;
+        timer_end_ms   = millis() + timer_total_ms;
+        timer_active   = true;
+        timer_paused   = false;
+        timer_done     = false;
         portEXIT_CRITICAL(&mux);
         ui_force_dirty = true;
         registerActivity();
     }
 
-    void pomoToggleStartPause() {
+    void timerStop() {
         portENTER_CRITICAL(&mux);
-        uint32_t now = millis();
-        if (!pomo_active) {
-            pomo_active = true;
-            pomo_paused = false;
-            pomo_is_break = false;
-            pomo_end_ms = now + ((uint32_t)pomo_duration_min * 60000L);
-            light_mode = MODE_AMBER_EMBER;
-        } else if (pomo_paused) {
-            pomo_paused = false;
-            pomo_end_ms = now + pomo_paused_rem_ms;
-        } else {
-            pomo_paused = true;
-            pomo_paused_at_ms = now;
-            int32_t rem = (int32_t)(pomo_end_ms - now);
-            pomo_paused_rem_ms = (rem > 0) ? (uint32_t)rem : 0;
-        }
+        timer_active = timer_paused = timer_done = false;
         portEXIT_CRITICAL(&mux);
         ui_force_dirty = true;
         registerActivity();
     }
 
-    void pomoStop() {
-        portENTER_CRITICAL(&mux);
-        pomo_active = false;
-        pomo_paused = false;
-        pomo_is_break = false;
-        pomo_end_ms = 0;
-        pomo_paused_rem_ms = 0;
-        pomo_paused_at_ms = 0;
-        portEXIT_CRITICAL(&mux);
-        ui_force_dirty = true;
-        registerActivity();
-    }
-
-    uint16_t getPomoRemainingSeconds() const {
-        if (!pomo_active) return 0;
-        if (pomo_paused) return (uint16_t)(pomo_paused_rem_ms / 1000);
-        uint32_t now = millis();
-        int32_t rem = (int32_t)(pomo_end_ms - now);
-        if (rem <= 0) return 0;
-        return (uint16_t)((uint32_t)rem / 1000);
-    }
-
-    void updatePomodoroLifecycle(uint32_t now) {
-        if (!pomo_active) return;
-        if (pomo_paused) {
-            // Захист від зависання: авто-скасування сесії після 60 хвилин паузи
-            if (pomo_paused_at_ms > 0 && (now - pomo_paused_at_ms >= 3600000UL)) {
-                pomoStop();
-            }
+    void timerStartPause() {
+        if (!timer_active) {
+            timerStart(timer_min);
             return;
         }
-        if ((int32_t)(now - pomo_end_ms) >= 0) {
+        portENTER_CRITICAL(&mux);
+        const uint32_t now = millis();
+        if (timer_paused) {
+            timer_end_ms = now + timer_left_ms;
+        } else {
+            timer_left_ms = (uint32_t)max((int32_t)0, (int32_t)(timer_end_ms - now));
+            timer_paused_at_ms = now;
+        }
+        timer_paused = !timer_paused;
+        portEXIT_CRITICAL(&mux);
+        ui_force_dirty = true;
+        registerActivity();
+    }
+
+    // До запуску змінює тривалість кроком 5 хвилин, під час відліку додає чи забирає хвилину
+    void timerAdjust(int8_t dir) {
+        portENTER_CRITICAL(&mux);
+        if (!timer_active) {
+            timer_min = (uint8_t)constrain((int)timer_min / 5 * 5 + dir * 5, 5, (int)TIMER_MAX_MIN);
+        } else {
+            const uint32_t now = millis();
+            int32_t left = timer_paused ? (int32_t)timer_left_ms : (int32_t)(timer_end_ms - now);
+            left = constrain(left + (int32_t)dir * 60000L, 30000L, (int32_t)TIMER_MAX_MIN * 60000L);
+            timer_total_ms = max((uint32_t)timer_total_ms, (uint32_t)left);
+            if (timer_paused) timer_left_ms = (uint32_t)left;
+            else              timer_end_ms = now + (uint32_t)left;
+        }
+        portEXIT_CRITICAL(&mux);
+        ui_force_dirty = true;
+        registerActivity();
+    }
+
+    uint16_t timerLeftSeconds() const {
+        if (!timer_active) return 0;
+        const int32_t left = timer_paused ? (int32_t)timer_left_ms : (int32_t)(timer_end_ms - millis());
+        return left > 0 ? (uint16_t)((left + 999) / 1000) : 0;
+    }
+
+    void updateTimer(uint32_t now) {
+        if (timer_active && timer_paused && now - timer_paused_at_ms >= 3600000UL) timerStop();      // забута пауза
+        if (timer_active && !timer_paused && (int32_t)(now - timer_end_ms) >= 0) {
             portENTER_CRITICAL(&mux);
-            if (!pomo_is_break) {
-                pomo_is_break = true;
-                pomo_end_ms = now + ((uint32_t)pomo_break_duration_min * 60000UL);
-                light_mode = MODE_OCEAN_BREEZE;
-                trig_notify_bell = true;
-            } else {
-                pomo_active = false;
-                pomo_is_break = false;
-                pomo_end_ms = 0;
-                light_mode = MODE_WARM_COZY;
-                trig_boot_chord = true;
-            }
+            timer_active = false;
+            timer_done   = true;
             portEXIT_CRITICAL(&mux);
+            screen_mode      = SCREEN_TIMER;      // видно й тоді, коли на лампі був інший екран
+            trig_notify_bell = true;
+            triggerLedNotification(NOTIFY_CYAN_WAVE);
             ui_force_dirty = true;
             registerActivity();
+        } else if (timer_done && now - timer_end_ms >= 300000UL) {
+            timer_done = false;
+            if (screen_mode == SCREEN_TIMER) screen_mode = SCREEN_CLIMATE;
+            ui_force_dirty = true;
         }
     }
 
@@ -769,12 +757,8 @@ struct AppState {
         registerActivity();
     }
 
-    void triggerLedNotification(NotifyLedType type, bool show_screen_overlay = false) {
+    void triggerLedNotification(NotifyLedType type) {
         led_notify_type = type;
-        if (show_screen_overlay && type >= NOTIFY_FIRE && type <= NOTIFY_CROWN) {
-            screen_reaction_type  = type;
-            screen_reaction_until = millis() + 4500;
-        }
         registerActivity();
     }
 
@@ -956,31 +940,6 @@ struct AppState {
         portEXIT_CRITICAL(&mux);
     }
 
-    void setTelegramConfig(const char* tok, const char* adm, const char* grl) {
-        portENTER_CRITICAL(&mux);
-        if (tok && strlen(tok) > 0) {
-            strncpy(tg_token, tok, sizeof(tg_token) - 1);
-            tg_token[sizeof(tg_token) - 1] = '\0';
-        }
-        if (adm) {
-            strncpy(tg_admin_id, adm, sizeof(tg_admin_id) - 1);
-            tg_admin_id[sizeof(tg_admin_id) - 1] = '\0';
-        }
-        if (grl) {
-            strncpy(tg_girl_id, grl, sizeof(tg_girl_id) - 1);
-            tg_girl_id[sizeof(tg_girl_id) - 1] = '\0';
-        }
-        portEXIT_CRITICAL(&mux);
-    }
-
-    void getTelegramConfig(char* tok_out, size_t t_len, char* adm_out, size_t a_len, char* grl_out, size_t g_len) {
-        portENTER_CRITICAL(&mux);
-        if (tok_out) { strncpy(tok_out, tg_token, t_len - 1); tok_out[t_len - 1] = '\0'; }
-        if (adm_out) { strncpy(adm_out, tg_admin_id, a_len - 1); adm_out[a_len - 1] = '\0'; }
-        if (grl_out) { strncpy(grl_out, tg_girl_id, g_len - 1); grl_out[g_len - 1] = '\0'; }
-        portEXIT_CRITICAL(&mux);
-    }
-
     void setOracleConfig(const char* url, const char* key) {
         portENTER_CRITICAL(&mux);
         if (url && strlen(url) > 0) {
@@ -1008,14 +967,17 @@ struct AppState {
     }
 
     void setTelegramData(const char* sender, const char* msg) {
+        char clean_s[sizeof(inbox[0].sender)], clean_m[sizeof(inbox[0].text)];
+        TextSanitizer::sanitize(sender ? sender : "", clean_s, sizeof(clean_s));
+        TextSanitizer::sanitize(msg ? msg : "", clean_m, sizeof(clean_m));
+        if (clean_m[0] == '\0') strncpy(clean_m, "Надсилає тобі емодзі", sizeof(clean_m));  // у тексті були лише знаки, яких немає у шрифті
+
         portENTER_CRITICAL(&mux);
         for (int i = INBOX_CAPACITY - 1; i > 0; i--) {
             inbox[i] = inbox[i - 1];
         }
-        strncpy(inbox[0].sender, sender, sizeof(inbox[0].sender) - 1);
-        inbox[0].sender[sizeof(inbox[0].sender) - 1] = '\0';
-        strncpy(inbox[0].text, msg, sizeof(inbox[0].text) - 1);
-        inbox[0].text[sizeof(inbox[0].text) - 1] = '\0';
+        memcpy(inbox[0].sender, clean_s, sizeof(clean_s));
+        memcpy(inbox[0].text, clean_m, sizeof(clean_m));
         strncpy(inbox[0].time_received, time_str, sizeof(inbox[0].time_received) - 1);
         inbox[0].time_received[sizeof(inbox[0].time_received) - 1] = '\0';
 

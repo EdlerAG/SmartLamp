@@ -1,50 +1,243 @@
 #pragma once
 #include <WebServer.h>
-#include <Update.h>
 #include <WiFi.h>
+#include <functional>
+#include <memory>
 #include "core/AppState.h"
 #include "core/BootSafetyGuard.h"
 #include "core/CommandRouter.h"
-#include "cloud/CloudOtaService.h"
 #include "core/StorageService.h"
+#include "cloud/SignedImage.h"
+#include "cloud/StandaloneOta.h"
+#include "network/PortalAuth.h"
 #include "network/WifiScanner.h"
 #include "network/WebPortalHtml.h"
 
+/** Сторінка самої лампи: налаштування Wi-Fi та керування, коли інтернету немає. */
 class PortalServer {
 private:
-    WebServer server{80};
-    AppState& state;
+    WebServer       server{80};
+    AppState&       state;
     StorageService& storage;
-    WifiScanner& scanner;
-    uint32_t reboot_at_ms = 0;
-    bool started = false;
-    bool ota_header_checked = false;
-    bool ota_upload_ok = false;
-    bool ota_rejected_busy = false;
-    uint8_t ota_hdr_buf[16];
-    size_t ota_hdr_len = 0;
-    size_t ota_written_bytes = 0;
+    WifiScanner&    scanner;
+    PortalAuth      auth;
+    uint32_t        reboot_at_ms = 0;
+    bool            started = false;
 
-    void addCorsHeaders() {
-        server.sendHeader("Access-Control-Allow-Origin", "*");
-        server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-        server.sendHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    std::unique_ptr<SignedImage> upload_image;
+    size_t upload_total = 0;
+    bool   upload_ok    = false;
+    String upload_error;
+
+    // Чужий сайт, відкритий у домашній мережі, не повинен керувати лампою:
+    // браузер завжди додає Origin до міжсайтових POST-запитів, тож звіряємо його з Host.
+    bool sameOrigin() {
+        const String origin = server.header("Origin");
+        if (origin.length() == 0) return true;                 // curl, застосунки, навігація
+        const int p = origin.indexOf("://");
+        return p > 0 && origin.substring(p + 3).equalsIgnoreCase(server.hostHeader());
+    }
+
+    // Точка доступу лампи закрита паролем з екрана, тому тим, хто в ній, код уже не потрібен
+    bool fromHotspot() {
+        return state.ap_mode_active && server.client().localIP() == WiFi.softAPIP();
+    }
+
+    bool allowed() {
+        return sameOrigin() && (fromHotspot() || auth.cookieValid(server.header("Cookie")));
+    }
+
+    void sendJson(int code, const char* json) {
+        server.sendHeader("Cache-Control", "no-store");
+        server.send(code, "application/json", json);
+    }
+
+    void guarded(const char* path, HTTPMethod method, std::function<void()> handler) {
+        server.on(path, method, [this, handler]() {
+            if (allowed()) handler();
+            else sendJson(401, "{\"ok\":false,\"err\":\"Потрібен код з екрана лампи\"}");
+        });
     }
 
     void sendPortalPage() {
-        server.sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+        server.sendHeader("Cache-Control", "no-store");
+        server.sendHeader("X-Frame-Options", "DENY");
         server.send_P(200, "text/html", PORTAL_HTML);
     }
 
     void redirectCaptive() {
-        server.sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+        server.sendHeader("Cache-Control", "no-store");
         server.sendHeader("Location", "http://192.168.4.1/", true);
         server.send(302, "text/plain", "");
     }
 
+    void addSessionRoutes() {
+        server.on("/api/session", HTTP_GET, [this]() {
+            char buf[64];
+            snprintf(buf, sizeof(buf), "{\"ok\":%s,\"ap\":%s}", allowed() ? "true" : "false", fromHotspot() ? "true" : "false");
+            sendJson(200, buf);
+        });
+        server.on("/api/code", HTTP_POST, [this]() {
+            const uint32_t wait = sameOrigin() ? auth.showCode() : 60;
+            char buf[48];
+            snprintf(buf, sizeof(buf), "{\"ok\":%s,\"wait\":%lu}", wait ? "false" : "true", (unsigned long)wait);
+            sendJson(wait ? 429 : 200, buf);
+        });
+        server.on("/api/login", HTTP_POST, [this]() {
+            if (!sameOrigin() || !auth.login(server.arg("code"))) {
+                sendJson(403, "{\"ok\":false}");
+                return;
+            }
+            server.sendHeader("Set-Cookie", auth.cookie());
+            sendJson(200, "{\"ok\":true}");
+        });
+    }
+
+    void addControlRoutes() {
+        guarded("/api/status", HTTP_GET, [this]() {
+            static char buf[1792];
+            CommandRouter::buildStatusJson(state, buf, sizeof(buf), false);
+            sendJson(200, buf);
+        });
+
+        guarded("/api/cmd", HTTP_POST, [this]() {
+            if (server.hasArg("mode")) CommandRouter::setLightMode(state, (uint8_t)server.arg("mode").toInt());
+            else if (server.hasArg("brt")) CommandRouter::setBrightnessPercent(state, (uint8_t)constrain(server.arg("brt").toInt(), 1L, 100L));
+            else if (server.hasArg("sleep")) CommandRouter::setSleepTimer(state, (uint16_t)constrain(server.arg("sleep").toInt(), 0L, 720L));
+            sendJson(200, "{\"ok\":true}");
+        });
+
+        guarded("/api/msg", HTTP_POST, [this]() {
+            String text = server.arg("msg");
+            text.trim();
+            if (text.length()) CommandRouter::pushMessage(state, "Поруч", text.c_str());
+            sendJson(200, "{\"ok\":true}");
+        });
+    }
+
+    void addSetupRoutes() {
+        guarded("/api/scan", HTTP_GET, [this]() {
+            scanner.checkAsyncScan();
+            if (server.hasArg("refresh")) scanner.triggerAsyncScan();
+            sendJson(200, scanner.isScanning() ? "{\"scanning\":true}" : scanner.getCachedJson());
+        });
+
+        guarded("/save", HTTP_POST, [this]() {
+            String ssid = server.arg("ssid");
+            ssid.trim();
+            if (ssid.length() == 0) {
+                sendJson(400, "{\"ok\":false}");
+                return;
+            }
+            wanted = {ssid, server.arg("pass")};
+            join_seen = false;
+            state.wifi_join = WifiJoin::TRYING;
+            sendJson(200, "{\"ok\":true}");
+            state.cmd_connect_wifi = true;
+        });
+
+        // Сторінка питає, чи вийшло: точка доступу лампи працює, доки не покаже відповідь
+        guarded("/api/join", HTTP_GET, [this]() {
+            static const char* const NAMES[] = {"none", "trying", "ok", "password", "missing", "silent"};
+            const WifiJoin now = state.wifi_join;
+            char buf[48];
+            snprintf(buf, sizeof(buf), "{\"state\":\"%s\"}", NAMES[(uint8_t)now]);
+            sendJson(200, buf);
+            if (now == WifiJoin::OK && !join_seen) {
+                server.client().flush();
+                delay(150);
+                join_seen = true;
+            }
+        });
+
+        guarded("/api/cloud", HTTP_POST, [this]() {
+            String url = server.arg("oracle_url"), key = server.arg("oracle_key");
+            url.trim();
+            key.trim();
+            storage.saveOracleConfig(state, url, key);
+            sendJson(200, "{\"ok\":true}");
+        });
+
+        // Відкат і скидання виконує main.cpp, коли відповідь уже пішла
+        guarded("/api/rollback", HTTP_POST, [this]() {
+            const bool can = StandaloneOta::canRollback();
+            sendJson(can ? 200 : 400, can ? "{\"ok\":true}" : "{\"ok\":false,\"err\":\"Попередньої прошивки немає\"}");
+            if (can) state.cmd_rollback = true;
+        });
+        guarded("/api/factory-reset", HTTP_POST, [this]() {
+            sendJson(200, "{\"ok\":true}");
+            state.cmd_factory_reset = true;
+        });
+    }
+
+    void rejectUpload(const char* why) {
+        upload_error = why;
+        if (upload_image) {
+            upload_image.reset();
+            state.ota_in_progress = false;
+        }
+    }
+
+    void onUpdateChunk() {
+        HTTPUpload& up = server.upload();
+        esp_task_wdt_reset();
+        if (up.status == UPLOAD_FILE_START) {
+            upload_ok = false;
+            upload_error = "";
+            upload_image.reset();
+            if (!allowed()) return rejectUpload("Потрібен код з екрана лампи");
+            // Під час пробного запуску нової прошивки запасний розділ чіпати не можна (крім режиму порятунку)
+            if ((BootSafetyGuard::isProbationActive() && !BootSafetyGuard::isFailsafeMode()) || state.ota_in_progress.exchange(true)) {
+                return rejectUpload("Лампа вже оновлюється. Спробуй за кілька хвилин.");
+            }
+            upload_image.reset(new (std::nothrow) SignedImage());
+            if (!upload_image) {
+                state.ota_in_progress = false;
+                return rejectUpload("Бракує пам'яті");
+            }
+            upload_total = server.clientContentLength();
+            upload_image->begin();
+            WiFi.setSleep(false);
+            state.ota_progress = 0;
+            state.registerActivity();
+        } else if (up.status == UPLOAD_FILE_WRITE) {
+            if (!upload_image) return;
+            if (!upload_image->feed(up.buf, up.currentSize)) return rejectUpload(upload_image->error());
+            const size_t total = upload_total ? upload_total : 1800000;
+            state.ota_progress = (uint8_t)min<uint32_t>(99, (uint64_t)upload_image->size() * 100ULL / total);
+            state.registerActivity();
+        } else if (up.status == UPLOAD_FILE_END) {
+            if (!upload_image) return;
+            upload_ok = upload_image->finish(fromHotspot() ? SignedImage::Trust::LOCAL_RESCUE : SignedImage::Trust::SIGNED_ONLY);
+            if (!upload_ok) return rejectUpload(upload_image->error());
+            state.ota_progress = 100;
+            upload_image.reset();
+            state.ota_in_progress = false;
+        } else if (up.status == UPLOAD_FILE_ABORTED) {
+            rejectUpload("Зв'язок обірвався");
+            state.registerActivity();
+        }
+    }
+
+    void addUpdateRoute() {
+        server.on("/update", HTTP_POST, [this]() {
+            server.sendHeader("Connection", "close");
+            server.send(upload_ok ? 200 : 400, "text/plain; charset=utf-8",
+                        upload_ok ? "OK" : (upload_error.length() ? upload_error : String("Файл не дійшов")));
+            if (upload_ok) {
+                BootSafetyGuard::markLocalOtaPending();
+                reboot_at_ms = millis() + 700;
+            }
+        }, [this]() { onUpdateChunk(); });
+    }
+
 public:
+    struct Network { String ssid, pass; };
+    Network wanted;             // мережа, яку обрали на сторінці
+    bool    join_seen = false;  // сторінка вже показала, що все вийшло
+
     PortalServer(AppState& st, StorageService& stor, WifiScanner& scan)
-        : state(st), storage(stor), scanner(scan) {}
+        : state(st), storage(stor), scanner(scan), auth(st, stor) {}
 
     void stop() {
         if (started) {
@@ -56,253 +249,22 @@ public:
     void begin() {
         if (started) return;
         server.enableDelay(false);
+        static const char* HEADERS[] = {"Origin", "Cookie"};
+        server.collectHeaders(HEADERS, 2);
 
-        server.on("/", HTTP_GET, [this]() { sendPortalPage(); });
-        server.on("/setup", HTTP_GET, [this]() { sendPortalPage(); });
-        server.on("/hotspot-detect.html", HTTP_GET, [this]() { sendPortalPage(); });
-        server.on("/library/test/success.html", HTTP_GET, [this]() { sendPortalPage(); });
-        server.on("/success.txt", HTTP_GET, [this]() { sendPortalPage(); });
-
-        server.on("/generate_204", HTTP_GET, [this]() { redirectCaptive(); });
-        server.on("/gen_204", HTTP_GET, [this]() { redirectCaptive(); });
-        server.on("/ncsi.txt", HTTP_GET, [this]() { redirectCaptive(); });
-        server.on("/connecttest.txt", HTTP_GET, [this]() { redirectCaptive(); });
-        server.on("/redirect", HTTP_GET, [this]() { redirectCaptive(); });
-        server.on("/canonical.html", HTTP_GET, [this]() { redirectCaptive(); });
-
-        server.on("/api/status", HTTP_GET, [this]() {
-            addCorsHeaders();
-            char buf[1280];
-            CommandRouter::buildStatusJson(state, buf, sizeof(buf));
-            server.send(200, "application/json", buf);
-        });
-
-        server.on("/api/inbox", HTTP_GET, [this]() {
-            addCorsHeaders();
-            char buf[768];
-            CommandRouter::buildInboxJson(state, buf, sizeof(buf));
-            server.send(200, "application/json", buf);
-        });
-
-        server.on("/api/cmd", HTTP_POST, [this]() {
-            addCorsHeaders();
-            if (server.hasArg("set_mode")) {
-                CommandRouter::setLightMode(state, (uint8_t)server.arg("set_mode").toInt());
-            } else if (server.hasArg("set_brt")) {
-                String b = server.arg("set_brt");
-                if (b == "auto") CommandRouter::setBrightnessPreset(state, true);
-                else CommandRouter::setBrightnessPreset(state, false, (uint8_t)b.toInt());
-            } else if (server.hasArg("sleep")) {
-                CommandRouter::setSleepTimer(state, (uint16_t)server.arg("sleep").toInt());
-            } else if (server.hasArg("react")) {
-                String r = server.arg("react");
-                if (r == "fire")       CommandRouter::triggerReaction(state, NOTIFY_FIRE);
-                else if (r == "zap")   CommandRouter::triggerReaction(state, NOTIFY_LIGHTNING);
-                else if (r == "cat")   CommandRouter::triggerReaction(state, NOTIFY_CAT);
-                else if (r == "ufo")   CommandRouter::triggerReaction(state, NOTIFY_UFO);
-                else if (r == "crown") CommandRouter::triggerReaction(state, NOTIFY_CROWN);
-            } else {
-                String act = server.arg("do");
-                if (act == "mode") {
-                    if (server.hasArg("id")) CommandRouter::setLightMode(state, (uint8_t)server.arg("id").toInt());
-                    else CommandRouter::nextLightMode(state);
-                } else if (act == "brt") {
-                    CommandRouter::cycleBrightness(state);
-                } else if (act == "sleep") {
-                    CommandRouter::setSleepTimer(state, (uint16_t)server.arg("min").toInt());
-                } else if (act == "reaction") {
-                    uint8_t rid = (uint8_t)server.arg("id").toInt();
-                    NotifyLedType rtype = (NotifyLedType)constrain(rid + 1, (int)NOTIFY_FIRE, (int)NOTIFY_CROWN);
-                    CommandRouter::triggerReaction(state, rtype);
-                } else if (act == "power") {
-                    CommandRouter::togglePower(state);
-                } else if (act == "next_msg") {
-                    CommandRouter::nextInboxMessage(state);
-                }
-            }
-            server.send(200, "application/json", "{\"ok\":true}");
-        });
-
-        server.on("/api/msg", HTTP_POST, [this]() {
-            addCorsHeaders();
-            String s = server.arg("sender");
-            String m = server.arg("msg");
-            s.trim(); m.trim();
-            if (m.length() > 0) {
-                CommandRouter::pushMessage(state, s.length() ? s.c_str() : "Smart App", m.c_str());
-            }
-            server.send(200, "application/json", "{\"ok\":true}");
-        });
-
-        server.on("/api/tg", HTTP_POST, [this]() {
-            addCorsHeaders();
-            String tok = server.arg("token");
-            String adm = server.arg("admin_id");
-            String grl = server.arg("girl_id");
-            tok.trim(); adm.trim(); grl.trim();
-            storage.saveTelegramConfig(state, tok, adm, grl);
-            server.send(200, "application/json", "{\"ok\":true}");
-        });
-
-        server.on("/api/cloud", HTTP_POST, [this]() {
-            String url = server.arg("oracle_url");
-            String key = server.arg("oracle_key");
-            url.trim(); key.trim();
-            storage.saveOracleConfig(state, url, key);
-            server.send(200, "application/json", "{\"ok\":true}");
-        });
-
-        server.on("/api/rollback", HTTP_POST, [this]() {
-            if (StandaloneOta::canRollback()) {
-                server.send(200, "application/json", "{\"ok\":true,\"msg\":\"Rolling back to previous OTA slot\"}");
-                // Відкладений відкат у main.cpp після відправки HTTP 200
-                state.cmd_rollback = true;
-            } else {
-                server.send(400, "application/json", "{\"ok\":false,\"err\":\"Попередній перевірений слот OTA недоступний\"}");
-            }
-        });
-
-        server.on("/api/factory-reset", HTTP_POST, [this]() {
-            server.send(200, "application/json", "{\"ok\":true}");
-            state.cmd_factory_reset = true;
-        });
-
-        server.on("/api/scan", HTTP_GET, [this]() {
-            addCorsHeaders();
-            scanner.checkAsyncScan();
-            if (server.hasArg("refresh")) {
-                scanner.triggerAsyncScan();
-                server.send(200, "application/json", "{\"scanning\":true}");
-                return;
-            }
-            if (scanner.isScanning()) {
-                server.send(200, "application/json", "{\"scanning\":true}");
-                return;
-            }
-            server.send(200, "application/json", scanner.getCachedJson());
-        });
-
-        server.on("/save", HTTP_POST, [this]() {
-            String new_ssid = server.arg("ssid");
-            String new_pass = server.arg("pass");
-            new_ssid.trim();
-            if (new_ssid.length() > 0) {
-                storage.saveWifiCredentials(new_ssid, new_pass);
-                server.send(200, "text/plain; charset=utf-8", "Мережу збережено! Шкатулка підключається до Wi-Fi...");
-                state.cmd_connect_wifi = true;
-            } else {
-                server.send(400, "text/plain; charset=utf-8", "Помилка SSID");
-            }
-        });
-
-        server.on("/update", HTTP_POST, [this]() {
-            server.sendHeader("Connection", "close");
-            if (ota_rejected_busy) {
-                server.send(409, "text/plain; charset=utf-8", "BUSY: Вже триває OTA-оновлення або активна пробація");
-                return;
-            }
-            bool ok = ota_upload_ok && !Update.hasError();
-            server.send(ok ? 200 : 400, "text/plain; charset=utf-8", ok ? "OK" : "FAIL: Невалідний або обірваний файл прошивки");
-            if (ok) {
-                BootSafetyGuard::markLocalOtaPending();
-                reboot_at_ms = millis() + 700;
-            }
-        }, [this]() {
-            HTTPUpload& upload = server.upload();
-            if (upload.status == UPLOAD_FILE_START) {
-                ota_rejected_busy = false;
-                ota_header_checked = false;
-                ota_upload_ok = false;
-                ota_hdr_len = 0;
-                ota_written_bytes = 0;
-                // Блокуємо паралельне OTA або запис поверх слота відкату під час пробації (крім Failsafe)
-                if ((BootSafetyGuard::isProbationActive() && !BootSafetyGuard::isFailsafeMode()) ||
-                    state.ota_in_progress.exchange(true)) {
-                    ota_rejected_busy = true;
-                    return;
-                }
-                WiFi.setSleep(false);
-                state.ota_progress = 0;
-                state.registerActivity();
-                esp_task_wdt_reset();
-            } else if (upload.status == UPLOAD_FILE_WRITE) {
-                esp_task_wdt_reset();
-                if (ota_rejected_busy || !state.ota_in_progress) return;
-                if (!ota_header_checked && upload.currentSize > 0) {
-                    size_t need = (ota_hdr_len < 14) ? (14 - ota_hdr_len) : 0;
-                    size_t take = (upload.currentSize < need) ? upload.currentSize : need;
-                    if (take > 0) {
-                        memcpy(ota_hdr_buf + ota_hdr_len, upload.buf, take);
-                        ota_hdr_len += take;
-                    }
-                    if (ota_hdr_len >= 1 && ota_hdr_buf[0] != 0xE9) {
-                        state.ota_in_progress = false;
-                        return;
-                    }
-                    if (ota_hdr_len < 14) return;
-                    uint16_t chip_id = (uint16_t)ota_hdr_buf[12] | ((uint16_t)ota_hdr_buf[13] << 8);
-                    if (chip_id != 0x0009 || !Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
-                        state.ota_in_progress = false;
-                        return;
-                    }
-                    ota_header_checked = true;
-                    if (Update.write(ota_hdr_buf, ota_hdr_len) != ota_hdr_len) {
-                        Update.abort();
-                        state.ota_in_progress = false;
-                        return;
-                    }
-                    ota_written_bytes += ota_hdr_len;
-                    if (upload.currentSize > take) {
-                        size_t rem = upload.currentSize - take;
-                        if (Update.write(upload.buf + take, rem) != rem) {
-                            Update.abort();
-                            state.ota_in_progress = false;
-                            return;
-                        }
-                        ota_written_bytes += rem;
-                    }
-                } else {
-                    size_t w = Update.write(upload.buf, upload.currentSize);
-                    if (w != upload.currentSize) {
-                        Update.abort();
-                        state.ota_in_progress = false;
-                        return;
-                    }
-                    ota_written_bytes += w;
-                }
-                // Приблизний прогрес на дисплеї (~1.55 MB типова прошивка)
-                size_t raw_pct = (ota_written_bytes * (size_t)100) / (size_t)1550000;
-                uint8_t est_pct = (uint8_t)(raw_pct > 99 ? 99 : raw_pct);
-                state.ota_progress = est_pct;
-                state.registerActivity();
-            } else if (upload.status == UPLOAD_FILE_END) {
-                esp_task_wdt_reset();
-                if (ota_rejected_busy) return;
-                if (state.ota_in_progress && ota_header_checked && ota_written_bytes >= 150000) {
-                    ota_upload_ok = Update.end(true);
-                    if (ota_upload_ok) state.ota_progress = 100;
-                } else {
-                    if (ota_header_checked) Update.abort();
-                    ota_upload_ok = false;
-                }
-                state.ota_in_progress = false;
-            } else if (upload.status == UPLOAD_FILE_ABORTED) {
-                if (!ota_rejected_busy) {
-                    if (ota_header_checked) Update.abort();
-                    ota_upload_ok = false;
-                    state.ota_in_progress = false;
-                }
-                state.registerActivity();
-            }
-        });
-
+        for (const char* page : {"/", "/setup", "/hotspot-detect.html", "/library/test/success.html", "/success.txt"}) {
+            server.on(page, HTTP_GET, [this]() { sendPortalPage(); });
+        }
+        for (const char* probe : {"/generate_204", "/gen_204", "/ncsi.txt", "/connecttest.txt", "/redirect", "/canonical.html"}) {
+            server.on(probe, HTTP_GET, [this]() { redirectCaptive(); });
+        }
+        addSessionRoutes();
+        addControlRoutes();
+        addSetupRoutes();
+        addUpdateRoute();
         server.onNotFound([this]() {
-            if (server.method() == HTTP_OPTIONS) {
-                addCorsHeaders();
-                server.send(204);
-                return;
-            }
-            sendPortalPage();
+            if (server.method() == HTTP_GET) sendPortalPage();
+            else server.send(404, "text/plain", "");
         });
 
         server.begin();

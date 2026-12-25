@@ -1,169 +1,85 @@
 #pragma once
 #include <Arduino.h>
 
+/**
+ * Готує чужий UTF-8 текст (Telegram, Spotify, календар) до показу на лампі.
+ *
+ * Лишає все, що є у шрифтах лампи (tools/gen_lamp_fonts.py): ASCII, європейську
+ * латиницю, кирилицю, лапки, тире, стрілки. Серця, усмішки й ноти замінює на ♥ ☺ ♪,
+ * решту емодзі прибирає разом із зайвими пробілами. Задовгий текст закінчує трикрапкою.
+ */
 namespace TextSanitizer {
-    /**
-     * @brief Санітизує вхідний UTF-8 текст:
-     * - Зберігає справжні українські літери (і, І, ї, Ї, є, Є, ґ, Ґ) та всю кирилицю
-     * - Конвертує типографські лапки та апострофи (’ / ‘ / `) у стандартний '\''
-     * - Конвертує парні лапки («, », “, ”, „) у стандартні '"'
-     * - Конвертує довгі тире (–, —, ―, −) у стандартний дефіс '-'
-     * - Конвертує трикрапку (…) у "..."
-     * - Замінює нерозривний пробіл (NBSP) на звичайний ' '
-     * - Замінює символи маркерів/крапок (•, ·) на чистий ASCII розділювач '|'
-     * - Транслітерує популярні європейські літери з діакритикою (é->e, ö->o, ü->u, ñ->n тощо)
-     * - Видаляє непідтримувані емодзі (4-байтові та 3-байтові символи поза BMP)
-     */
+    inline uint32_t nextCodepoint(const uint8_t*& p) {
+        const uint8_t c = *p++;
+        if (c < 0x80) return c;
+        uint8_t extra;
+        uint32_t cp;
+        if ((c & 0xE0) == 0xC0)      { extra = 1; cp = c & 0x1F; }
+        else if ((c & 0xF0) == 0xE0) { extra = 2; cp = c & 0x0F; }
+        else if ((c & 0xF8) == 0xF0) { extra = 3; cp = c & 0x07; }
+        else return 0;
+        while (extra--) {
+            if ((*p & 0xC0) != 0x80) return 0;   // обірвана послідовність: *p ще не спожито
+            cp = (cp << 6) | (*p++ & 0x3F);
+        }
+        return cp;
+    }
+
+    inline uint32_t mapCodepoint(uint32_t cp) {
+        if (cp == '`') return '\'';
+        if (cp == '\n' || cp == '\r' || cp == '\t') return ' ';
+        if (cp < 0x20 || cp == 0x7F) return 0;
+        if (cp < 0x7F) return cp;
+        if (cp >= 0xC0 && cp <= 0x17F) return cp;                          // європейська латиниця
+        if ((cp >= 0x400 && cp <= 0x45F) || cp == 0x490 || cp == 0x491) return cp;   // кирилиця
+        if (cp == 0xA0 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x202F || cp == 0x3000) return ' ';
+        switch (cp) {
+            case 0xAB: case 0xBB: case 0xB0: case 0xB7: case 0x2013: case 0x2014: case 0x2018: case 0x2019:
+            case 0x201C: case 0x201D: case 0x201E: case 0x2022: case 0x2026: case 0x2116: case 0x2212:
+            case 0x2190: case 0x2191: case 0x2192: case 0x2193: case 0x263A: case 0x2665: case 0x266A:
+                return cp;
+            case 0x2010: case 0x2011: return '-';
+            case 0x2015:              return 0x2014;
+            case 0x02BC: case 0x2032: return 0x2019;                       // апостроф
+            case 0x266B: case 0x266C: case 0x1F3B5: case 0x1F3B6: return 0x266A;
+            case 0x2764: case 0x2763: case 0x1F5A4: case 0x1F90D: case 0x1F90E: case 0x1F9E1: case 0x1FA77:
+            case 0x1F60D: case 0x1F618: case 0x1F970: case 0x1F48B:
+                return 0x2665;
+            default: break;
+        }
+        if (cp >= 0x1F493 && cp <= 0x1F49F) return 0x2665;
+        if ((cp >= 0x1F600 && cp <= 0x1F60E) || cp == 0x1F642 || cp == 0x1F643 || cp == 0x1F917 || cp == 0x1F929) return 0x263A;
+        return 0;
+    }
+
     inline void sanitize(const char* src, char* dst, size_t max_len) {
-        if (!src || !dst || max_len == 0) return;
-        size_t s_idx = 0;
-        size_t d_idx = 0;
-
-        while (src[s_idx] != '\0' && d_idx < max_len - 1) {
-            uint8_t c1 = (uint8_t)src[s_idx];
-
-            // 1-байтовий ASCII
-            if (c1 < 0x80) {
-                if (c1 == '`') {
-                    dst[d_idx++] = '\'';
-                } else {
-                    dst[d_idx++] = (char)c1;
+        if (!dst || max_len == 0) return;
+        size_t d = 0;
+        bool space = false;                                                // пробіл пишемо лише перед наступним знаком
+        const uint8_t* p = (const uint8_t*)(src ? src : "");
+        while (*p) {
+            const uint32_t cp = mapCodepoint(nextCodepoint(p));
+            if (cp == 0) continue;
+            if (cp == ' ') { space = d > 0; continue; }
+            uint8_t enc[4];
+            size_t n;
+            if (cp < 0x80)       { enc[0] = cp; n = 1; }
+            else if (cp < 0x800) { enc[0] = 0xC0 | (cp >> 6); enc[1] = 0x80 | (cp & 0x3F); n = 2; }
+            else                 { enc[0] = 0xE0 | (cp >> 12); enc[1] = 0x80 | ((cp >> 6) & 0x3F); enc[2] = 0x80 | (cp & 0x3F); n = 3; }
+            if (d + n + (space ? 1 : 0) >= max_len) {
+                if (max_len < 8) break;
+                while (d + 3 >= max_len || (d > 0 && dst[d - 1] == ' ')) {      // звільняємо місце цілими літерами
+                    while (((uint8_t)dst[d - 1] & 0xC0) == 0x80) --d;
+                    --d;
                 }
-                s_idx++;
-                continue;
-            }
-
-            // 2-байтові послідовності UTF-8
-            if (c1 == 0xC2) {
-                uint8_t c2 = (uint8_t)src[s_idx + 1];
-                if (c2 == '\0') break;
-                if (c2 == 0xA0) { // non-breaking space
-                    dst[d_idx++] = ' ';
-                    s_idx += 2;
-                    continue;
-                } else if (c2 == 0xB7) { // middle dot '·' -> '|'
-                    dst[d_idx++] = '|';
-                    s_idx += 2;
-                    continue;
-                } else if (c2 == 0xAB || c2 == 0xBB) { // « or » -> '"'
-                    dst[d_idx++] = '"';
-                    s_idx += 2;
-                    continue;
-                }
-                s_idx += 2;
-                continue;
-            }
-
-            // Латиниця з діакритикою (Latin-1 Supplement & Extended: C3, C4, C5)
-            if (c1 == 0xC3) {
-                uint8_t c2 = (uint8_t)src[s_idx + 1];
-                if (c2 == '\0') break;
-                char mapped = 0;
-                if ((c2 >= 0x80 && c2 <= 0x86)) mapped = 'A';
-                else if ((c2 >= 0xA0 && c2 <= 0xA6)) mapped = 'a';
-                else if (c2 == 0x87) mapped = 'C';
-                else if (c2 == 0xA7) mapped = 'c';
-                else if ((c2 >= 0x88 && c2 <= 0x8B)) mapped = 'E';
-                else if ((c2 >= 0xA8 && c2 <= 0xAB)) mapped = 'e';
-                else if ((c2 >= 0x8C && c2 <= 0x8F)) mapped = 'I';
-                else if ((c2 >= 0xAC && c2 <= 0xAF)) mapped = 'i';
-                else if (c2 == 0x91) mapped = 'N';
-                else if (c2 == 0xB1) mapped = 'n';
-                else if ((c2 >= 0x92 && c2 <= 0x96) || c2 == 0x98) mapped = 'O';
-                else if ((c2 >= 0xB2 && c2 <= 0xB6) || c2 == 0xB8) mapped = 'o';
-                else if ((c2 >= 0x99 && c2 <= 0x9C)) mapped = 'U';
-                else if ((c2 >= 0xB9 && c2 <= 0xBC)) mapped = 'u';
-                else if (c2 == 0x9D) mapped = 'Y';
-                else if (c2 == 0xBD || c2 == 0xBF) mapped = 'y';
-                else if (c2 == 0x9F) mapped = 's'; // ß -> s
-
-                if (mapped != 0) {
-                    dst[d_idx++] = mapped;
-                }
-                s_idx += 2;
-                continue;
-            }
-
-            // Кирилиця (D0 / D1): зберігаємо всі літери повністю, включно з українськими і, І, ї, Ї, є, Є, ґ, Ґ
-            if (c1 == 0xD0 || c1 == 0xD1) {
-                uint8_t c2 = (uint8_t)src[s_idx + 1];
-                if (c2 == '\0') break;
-                if (d_idx + 2 < max_len) {
-                    dst[d_idx++] = (char)c1;
-                    dst[d_idx++] = (char)c2;
-                    s_idx += 2;
-                    continue;
-                }
+                memcpy(dst + d, "…", 3);
+                d += 3;
                 break;
             }
-
-            // 3-байтові послідовності (E0..EF) із суворою перевіркою меж NUL
-            if ((c1 & 0xF0) == 0xE0) {
-                uint8_t c2 = (uint8_t)src[s_idx + 1];
-                if (c2 == '\0') break;
-                uint8_t c3 = (uint8_t)src[s_idx + 2];
-                if (c3 == '\0') break;
-                if (c1 == 0xE2) {
-                    if (c2 == 0x80) {
-                        // Типографські тире (–, —, ―: U+2013, U+2014, U+2015) -> '-'
-                        if (c3 >= 0x92 && c3 <= 0x95) {
-                            dst[d_idx++] = '-';
-                            s_idx += 3;
-                            continue;
-                        }
-                        // Типографський апостроф ’ (U+2019) або ‘ (U+2018) -> '\''
-                        if (c3 == 0x98 || c3 == 0x99) {
-                            dst[d_idx++] = '\'';
-                            s_idx += 3;
-                            continue;
-                        }
-                        // Лапки “ (U+201C), ” (U+201D), „ (U+201E) -> '"'
-                        if (c3 >= 0x9C && c3 <= 0x9E) {
-                            dst[d_idx++] = '"';
-                            s_idx += 3;
-                            continue;
-                        }
-                        // Bullet '•' (U+2022) -> '|'
-                        if (c3 == 0xA2) {
-                            dst[d_idx++] = '|';
-                            s_idx += 3;
-                            continue;
-                        }
-                        // Трикрапка '…' (U+2026) -> "..."
-                        if (c3 == 0xA6) {
-                            if (d_idx + 3 < max_len) {
-                                dst[d_idx++] = '.';
-                                dst[d_idx++] = '.';
-                                dst[d_idx++] = '.';
-                            } else {
-                                dst[d_idx++] = '.';
-                            }
-                            s_idx += 3;
-                            continue;
-                        }
-                    } else if (c2 == 0x88 && c3 == 0x92) {
-                        // Математичний мінус '−' (U+2212) -> '-'
-                        dst[d_idx++] = '-';
-                        s_idx += 3;
-                        continue;
-                    }
-                }
-                // Інші 3-байтові символи пропускаємо безпечно
-                s_idx += 3;
-                continue;
-            }
-
-            // 4-байтові послідовності (емодзі: 0xF0..0xF4) із суворою перевіркою меж NUL
-            if (c1 >= 0xF0 && c1 <= 0xF4) {
-                if (src[s_idx + 1] == '\0' || src[s_idx + 2] == '\0' || src[s_idx + 3] == '\0') break;
-                s_idx += 4;
-                continue;
-            }
-
-            // Якщо невідомий символ поза діапазоном, пропускаємо 1 байт
-            s_idx++;
+            if (space) { dst[d++] = ' '; space = false; }
+            memcpy(dst + d, enc, n);
+            d += n;
         }
-
-        dst[d_idx] = '\0';
+        dst[d] = '\0';
     }
 }

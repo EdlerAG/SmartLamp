@@ -1,579 +1,260 @@
 #pragma once
 #include <Arduino.h>
 
-const char PORTAL_HTML[] PROGMEM = R"rawliteral(
-<!DOCTYPE html>
+// Сторінка самої лампи. Має працювати без інтернету, тому все в одному файлі й зі шрифтами телефону.
+const char PORTAL_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 <html lang="uk">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-<title>MagicBox Smart Hub • Hallmark Edition</title>
-<!-- Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 -->
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Лампа</title>
 <style>
-:root {
-  --bg-primary: #08090c;
-  --bg-elevated: #12151e;
-  --bg-surface: #181d29;
-  --border-hairline: #222834;
-  --border-focus: #4ea8de;
-  --text-primary: #f4f3ef;
-  --text-secondary: #8a94a6;
-  --text-muted: #5a6478;
-  --accent-warm: #e07a5f;
-  --accent-cool: #4ea8de;
-  --accent-success: #52b788;
-  --accent-danger: #e63946;
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
-}
-* { box-sizing: border-box; margin: 0; padding: 0; }
-body {
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  font-family: var(--font-sans);
-  font-size: 14px;
-  line-height: 1.5;
-  padding: 16px 12px;
-  -webkit-font-smoothing: antialiased;
-}
-.wrap {
-  max-width: 460px;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 8px 4px;
-}
-.brand-title {
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0.5px;
-  color: var(--text-primary);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.status-pill {
-  font-size: 11px;
-  font-family: var(--font-mono);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-hairline);
-  color: var(--accent-success);
-  padding: 4px 10px;
-  border-radius: 9999px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent-success);
-}
-.card {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-hairline);
-  border-radius: 12px;
-  padding: 16px;
-}
-.card.first { order: -1; border-color: var(--accent-cool); }
-h2 {
-  font-size: 13px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.75px;
-  color: var(--text-secondary);
-  margin-bottom: 12px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.stat-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-.stat {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  border-radius: 8px;
-  padding: 10px 12px;
-}
-.stat b {
-  display: block;
-  font-size: 20px;
-  font-weight: 700;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-primary);
-}
-.stat span {
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-.mode-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  margin: 10px 0;
-}
-.m-btn {
-  padding: 10px 8px;
-  font-size: 12px;
-  font-weight: 500;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  border-radius: 8px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: border-color 0.15s, color 0.15s, background-color 0.15s;
-}
-.m-btn:hover {
-  border-color: var(--text-muted);
-  color: var(--text-primary);
-}
-.m-btn.active {
-  background: var(--bg-primary);
-  border-color: var(--accent-warm);
-  color: var(--accent-warm);
-  font-weight: 600;
-}
-.brt-row {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 6px;
-  margin-top: 8px;
-}
-.b-btn {
-  padding: 8px 4px;
-  font-size: 11px;
-  font-family: var(--font-mono);
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  border-radius: 6px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: border-color 0.15s, color 0.15s;
-}
-.b-btn:hover { border-color: var(--text-muted); color: var(--text-primary); }
-.b-btn.active {
-  background: var(--bg-primary);
-  border-color: var(--accent-cool);
-  color: var(--accent-cool);
-  font-weight: 600;
-}
-.meme-row {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 6px;
-  margin-top: 8px;
-}
-.react-btn {
-  padding: 10px 4px;
-  font-size: 18px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  border-radius: 8px;
-  cursor: pointer;
-  transition: transform 0.1s, border-color 0.15s;
-}
-.react-btn:hover { border-color: var(--text-secondary); transform: translateY(-1px); }
-.react-btn:active { transform: translateY(0); }
-.net-list {
-  max-height: 200px;
-  overflow-y: auto;
-  margin: 10px 0;
-  border-radius: 8px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  padding: 6px;
-}
-.net-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 10px 12px;
-  margin: 4px 0;
-  background: var(--bg-elevated);
-  border-radius: 6px;
-  cursor: pointer;
-  border: 1px solid transparent;
-  transition: border-color 0.15s;
-}
-.net-item:hover { border-color: var(--border-hairline); }
-.net-item.sel {
-  border-color: var(--accent-cool);
-  background: var(--bg-primary);
-}
-.badge {
-  font-size: 11px;
-  font-family: var(--font-mono);
-  background: var(--bg-surface);
-  color: var(--accent-cool);
-  padding: 2px 6px;
-  border-radius: 4px;
-  border: 1px solid var(--border-hairline);
-}
-input, button {
-  width: 100%;
-  padding: 10px 12px;
-  margin: 5px 0;
-  border-radius: 8px;
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  font-size: 13px;
-  font-family: var(--font-sans);
-  outline: none;
-  transition: border-color 0.15s;
-}
-input:focus { border-color: var(--border-focus); }
-input::placeholder { color: var(--text-muted); }
-button.btn-primary {
-  background: var(--accent-cool);
-  color: #040810;
-  border: none;
-  font-weight: 600;
-  cursor: pointer;
-}
-button.btn-primary:hover { opacity: 0.92; }
-button.btn-sec {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  color: var(--text-primary);
-  cursor: pointer;
-}
-button.btn-sec:hover { border-color: var(--text-secondary); }
-button.btn-ota {
-  background: var(--accent-warm);
-  color: #08090c;
-  border: none;
-  font-weight: 600;
-  cursor: pointer;
-}
-.pass-wrap { position: relative; display: none; }
-.pass-wrap.show { display: block; }
-.eye-btn {
-  position: absolute;
-  right: 6px;
-  top: 7px;
-  width: 36px;
-  height: 36px;
-  background: transparent;
-  border: none;
-  padding: 0;
-  font-size: 16px;
-  cursor: pointer;
-}
-.prog-wrap {
-  display: none;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  border-radius: 6px;
-  overflow: hidden;
-  height: 22px;
-  margin-top: 10px;
-}
-.prog-bar {
-  background: var(--accent-success);
-  height: 100%;
-  width: 0%;
-  line-height: 22px;
-  font-size: 11px;
-  font-family: var(--font-mono);
-  font-weight: 700;
-  color: #08090c;
-  text-align: center;
-  transition: width 0.2s ease-out;
-}
-.toast {
-  position: fixed;
-  bottom: 20px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  color: var(--text-primary);
-  padding: 8px 16px;
-  border-radius: 20px;
-  font-size: 13px;
-  font-weight: 500;
-  display: none;
-  z-index: 99;
-  box-shadow: 0 8px 24px rgba(0,0,0,0.5);
-}
+:root{--room:#1b1613;--card:#26201c;--lift:#342c27;--ink:#faf4ea;--soft:#c3b6a7;--glow:#ffb37a;--on:#2a1708;--bad:#ff9a8c}
+*{box-sizing:border-box;margin:0}
+[hidden]{display:none!important}
+body{background:radial-gradient(90% 420px at 50% -60px,#5a3a22,transparent) no-repeat,var(--room);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:24px 16px calc(32px + env(safe-area-inset-bottom));min-height:100vh}
+main{max-width:460px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+h1{font-size:26px;line-height:1.2}
+h2{font-size:18px;margin-bottom:12px}
+p,.soft,summary small{color:var(--soft)}
+.card{background:var(--card);border-radius:22px;padding:18px}
+.stack{display:flex;flex-direction:column;gap:10px}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.row>*{flex:1 1 0;min-width:76px}
+button,input{font:inherit;color:inherit;border:0;border-radius:14px;background:var(--lift);min-height:48px;padding:10px 14px;width:100%}
+button{cursor:pointer;font-weight:600}
+button.main{background:var(--glow);color:var(--on)}
+button.bad{color:var(--bad)}
+button[disabled]{opacity:.55}
+input::placeholder{color:#a5988a}
+:focus-visible{outline:3px solid var(--glow);outline-offset:2px}
+label{display:block;color:var(--soft);font-size:14px;margin-bottom:6px}
+input[type=range]{appearance:none;-webkit-appearance:none;padding:0;background:none;height:48px}
+input[type=range]::-webkit-slider-runnable-track{height:10px;border-radius:9px;background:linear-gradient(90deg,var(--glow) var(--v,50%),var(--lift) var(--v,50%))}
+input[type=range]::-moz-range-track{height:10px;border-radius:9px;background:var(--lift)}
+input[type=range]::-moz-range-progress{height:10px;border-radius:9px;background:var(--glow)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:28px;height:28px;margin-top:-9px;border-radius:50%;background:#fff}
+input[type=range]::-moz-range-thumb{width:28px;height:28px;border:0;border-radius:50%;background:#fff}
+#code{font-size:30px;font-weight:700;letter-spacing:.3em;text-align:center;padding-left:calc(14px + .3em)}
+#modes{display:grid;grid-template-columns:repeat(auto-fill,minmax(128px,1fr));gap:8px}
+#modes button{display:flex;align-items:center;gap:10px;text-align:left;font-weight:500;font-size:15px;line-height:1.2}
+#modes i{flex:none;width:22px;height:22px;border-radius:50%;background:var(--c)}
+#modes [aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--glow);font-weight:700}
+#nets{display:flex;flex-direction:column;gap:6px;max-height:264px;overflow:auto}
+#nets button{display:flex;justify-content:space-between;gap:12px;text-align:left;font-weight:500}
+#nets [aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--glow)}
+summary{cursor:pointer;font-weight:600;font-size:18px;min-height:32px}
+details .stack{margin-top:16px}
+.pass{display:flex;gap:8px}
+.pass button{width:auto;flex:none;font-weight:500}
+.err{color:var(--bad);font-weight:600;margin-bottom:12px}
+.center{text-align:center;align-items:center;padding:36px 18px}
+.spin{width:56px;height:56px;border-radius:50%;border:5px solid var(--lift);border-top-color:var(--glow);animation:s 1s linear infinite}
+.spin.ok{border-color:#86c898;animation:none}
+@keyframes s{to{transform:rotate(1turn)}}
+hr{border:0;border-top:1px solid var(--lift);margin:8px 0}
+progress{width:100%;height:10px;accent-color:var(--glow)}
+#say{position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));max-width:428px;margin:0 auto;background:var(--ink);color:#1b1613;border-radius:16px;padding:14px 16px;text-align:center;font-weight:500}
 </style>
 </head>
 <body>
-<div class="wrap">
+<main>
+  <header><h1>Лампа</h1><p id="line">З'єднуюся…</p></header>
 
-  <div class="header">
-    <div class="brand-title">
-      <span>🪄</span>
-      <span>MAGICBOX STUDIO</span>
-    </div>
-    <div class="status-pill">
-      <span class="status-dot"></span>
-      <span id="pillTxt">ONLINE</span>
-    </div>
-  </div>
+  <section class="card stack" id="lock" hidden>
+    <h2>Потрібен код</h2>
+    <p>Він з'явиться на екрані лампи. Цей браузер запам'ятається, і вдруге код не знадобиться.</p>
+    <button class="main" id="askCode">Показати код на лампі</button>
+    <form id="codeForm" class="stack" hidden>
+      <label for="code">6 цифр з екрана</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}">
+    </form>
+  </section>
 
-  <div class="card" id="wifiCard">
-    <h2>📶 Підключення Wi-Fi</h2>
-    <button onclick="scanWifi(true)" class="btn-sec">🔄 Оновити список мереж</button>
-    <div class="net-list" id="netList"></div>
-    <form onsubmit="saveWifi(event)">
-      <input type="text" id="ssid" name="ssid" placeholder="Оберіть мережу зі списку" required>
-      <div class="pass-wrap" id="passBox">
-        <input type="password" id="pass" name="pass" placeholder="Пароль Wi-Fi">
-        <button type="button" class="eye-btn" onclick="togglePass()">👁️</button>
+  <section class="card stack center" id="joining" hidden aria-live="polite">
+    <div class="spin" id="spin"></div>
+    <h2 id="joinTitle"></h2>
+    <p id="joinText"></p>
+  </section>
+
+  <div id="app" class="stack" style="gap:14px" hidden>
+    <section class="card" id="wifi">
+      <h2>Обери свій Wi-Fi</h2>
+      <p id="wifiErr" class="err" role="alert" hidden></p>
+      <form id="wifiForm" class="stack">
+        <div id="nets"></div>
+        <div class="row"><button type="button" id="rescan">Оновити</button><button type="button" id="other">Інша мережа</button></div>
+        <p class="soft" id="ghz" hidden>Лампа бачить лише мережі 2,4 ГГц. Якщо твоя прихована, впиши її назву.</p>
+        <input name="ssid" id="ssid" placeholder="Назва мережі" aria-label="Назва мережі" autocomplete="off" autocapitalize="none" spellcheck="false" hidden>
+        <div id="passBox" class="stack" hidden>
+          <label for="pass" id="passFor">Пароль</label>
+          <div class="pass"><input name="pass" id="pass" type="password" autocomplete="off" autocapitalize="none" spellcheck="false"><button type="button" id="eye">Показати</button></div>
+        </div>
+        <button class="main" id="join" hidden>Підключити</button>
+      </form>
+    </section>
+
+    <section class="card" id="light">
+      <h2>Світло</h2>
+      <div id="modes"></div>
+      <label for="brt" style="margin-top:16px">Яскравість, <span id="brtText"></span></label>
+      <input type="range" id="brt" min="1" max="100">
+      <label style="margin-top:8px">Вимкнути через</label>
+      <div class="row" id="sleep"><button data-m="0">Ні</button><button data-m="15">15 хв</button><button data-m="30">30 хв</button><button data-m="60">1 год</button></div>
+    </section>
+
+    <section class="card" id="note">
+      <h2>Написати на екран</h2>
+      <form id="msgForm" class="stack"><input name="msg" placeholder="Напиши щось приємне" maxlength="180" required><button class="main">Показати</button></form>
+    </section>
+
+    <details class="card">
+      <summary>Сервіс</summary>
+      <div class="stack">
+        <form id="cloudForm" class="stack">
+          <label for="url">Адреса сервера</label>
+          <input id="url" name="oracle_url" placeholder="https://…" inputmode="url" autocomplete="off">
+          <label for="key">Ключ лампи</label>
+          <input id="key" name="oracle_key" type="password" placeholder="Залиш порожнім, щоб не міняти" autocomplete="off">
+          <button>Зберегти</button>
+        </form>
+        <hr>
+        <form id="otaForm" class="stack">
+          <label for="bin">Прошивка, firmware.bin</label>
+          <input id="bin" type="file" accept=".bin" required>
+          <progress id="otaBar" max="100" value="0" hidden></progress>
+          <button>Оновити лампу</button>
+        </form>
+        <hr>
+        <button id="rollback">Повернути попередню прошивку</button>
+        <button id="reset" class="bad">Скинути всі налаштування</button>
       </div>
-      <button type="submit" id="saveBtn" class="btn-primary">Підключитися</button>
-    </form>
+    </details>
   </div>
-
-  <details id="advancedTools" open>
-    <summary style="cursor:pointer;color:var(--text-secondary);font-size:12px;font-weight:600;padding:8px 4px;list-style:none">⚙️ Розширене локальне керування та сервіс</summary>
-    <div style="display:flex;flex-direction:column;gap:12px;margin-top:8px">
-
-  <div class="card">
-    <h2>✨ Клімат та Освітлення</h2>
-    <div class="stat-grid">
-      <div class="stat"><b id="t">--.- °C</b><span>Температура</span></div>
-      <div class="stat"><b id="h">-- %</b><span>Вологість</span></div>
-      <div class="stat"><b id="p">--- мм</b><span>Барометр</span></div>
-      <div class="stat"><b id="b_stat">-- %</b><span id="m_stat">Яскравість</span></div>
-    </div>
-    <div class="mode-grid" id="modeGrid"></div>
-    <div class="brt-row" style="grid-template-columns:repeat(4,1fr)">
-      <button class="b-btn" id="b0" onclick="setBrt('0')">15%</button>
-      <button class="b-btn" id="b1" onclick="setBrt('1')">35%</button>
-      <button class="b-btn" id="b2" onclick="setBrt('2')">65%</button>
-      <button class="b-btn" id="b3" onclick="setBrt('3')">100%</button>
-    </div>
-    <div class="brt-row" style="grid-template-columns:repeat(4,1fr)">
-      <button class="b-btn" onclick="setSlp(15)">🌙 15хв</button>
-      <button class="b-btn" onclick="setSlp(30)">🌙 30хв</button>
-      <button class="b-btn" onclick="setSlp(60)">🌙 60хв</button>
-      <button class="b-btn" onclick="setSlp(0)">❌ Стоп</button>
-    </div>
-  </div>
-
-  <div class="card">
-    <h2>🎭 Реакції та Екран</h2>
-    <div class="meme-row">
-      <button class="react-btn" onclick="sendReact('fire')" title="Вогник">🔥</button>
-      <button class="react-btn" onclick="sendReact('zap')" title="Блискавка">⚡</button>
-      <button class="react-btn" onclick="sendReact('cat')" title="Котик">🐱</button>
-      <button class="react-btn" onclick="sendReact('ufo')" title="НЛО">👽</button>
-      <button class="react-btn" onclick="sendReact('crown')" title="Корона">👑</button>
-    </div>
-    <form onsubmit="sendMsg(event)" style="margin-top:10px">
-      <input type="text" name="sender" placeholder="Ім'я відправника" value="Studio" maxlength="25" required>
-      <input type="text" id="msg" name="msg" placeholder="Текст на круглий дисплей..." maxlength="55" required>
-      <button type="submit" class="btn-primary">💬 Вивести на дисплей</button>
-    </form>
-  </div>
-
-  <div class="card">
-    <h2>☁️ Хмара Oracle та Telegram</h2>
-    <form onsubmit="saveCloud(event)" style="margin-bottom:10px">
-      <input type="text" name="oracle_url" placeholder="Oracle Server URL (http://ip:8000)">
-      <input type="password" name="oracle_key" placeholder="Oracle API Key (X-Device-Key)">
-      <button type="submit" class="btn-sec">☁️ Зберегти Oracle Cloud</button>
-    </form>
-    <form onsubmit="saveTg(event)">
-      <input type="text" name="token" placeholder="Bot Token (@BotFather)">
-      <div class="stat-grid" style="margin-bottom:0">
-        <input type="text" name="admin_id" placeholder="Admin Chat ID">
-        <input type="text" name="girl_id" placeholder="Girl Chat ID">
-      </div>
-      <button type="submit" class="btn-sec">🤖 Зберегти конфіг Telegram</button>
-    </form>
-  </div>
-
-  <div class="card">
-    <h2>🚀 Standalone OTA & Порятунок</h2>
-    <form onsubmit="uploadOta(event)">
-      <input type="file" id="otaFile" accept=".bin" required>
-      <button type="submit" class="btn-ota">Оновити firmware.bin (ESP32-S3)</button>
-    </form>
-    <div class="prog-wrap" id="progWrap"><div class="prog-bar" id="progBar">0%</div></div>
-    <div class="stat-grid" style="margin-top:10px;margin-bottom:0">
-      <button type="button" class="btn-sec" onclick="doRollback()">↩️ Відкат прошивки</button>
-      <button type="button" class="btn-sec" style="border-color:#ef4444;color:#ef4444" onclick="doFactoryReset()">🧹 Скидання NVS</button>
-    </div>
-  </div>
-
-    </div>
-  </details>
-
-</div>
-
-<div class="toast" id="toast">Виконано</div>
-
+</main>
+<div id="say" role="status" hidden></div>
 <script>
-const MODES=[
-  "☀️ Теплий затишок","🕯 Жива свічка","🍯 Бурштинова свічка","🔥 Камін",
-  "🌅 Захід сонця","🌸 Сакура Неон","🌌 Північне сяйво","🌊 Океан",
-  "⚡ Кібер-комета","🌈 Веселка","🌑 Вимкнено","🎵 Spotify Ambi"
-];
-const mg=document.getElementById('modeGrid');
-MODES.forEach((name,idx)=>{
-  const b=document.createElement('button');
-  b.className='m-btn';b.id='m'+idx;b.textContent=name;
-  b.onclick=()=>fetch('/api/cmd?set_mode='+idx,{method:'POST'}).then(()=>updateStats());
-  mg.appendChild(b);
-});
+const $=id=>document.getElementById(id);
+const MODES=[["Теплий затишок","#ffb066"],["Жива свічка","#ff8a2b"],["Бурштинова свічка","#ff9a1f"],["Камін з іскрами","#ff4b12"],["Захід сонця","linear-gradient(#ffb300,#f0327a)"],["Сакура","linear-gradient(#e64cf0,#ff2f62)"],["Північне сяйво","linear-gradient(#22e36a,#0c8bd8)"],["Океанський бриз","linear-gradient(#17a4ff,#071a7a)"],["Кібер-комета","linear-gradient(90deg,#1a0f33,#9a2be0)"],["Веселка","conic-gradient(red,#ff0,#0f0,#0ff,#00f,#f0f,red)"],["Вимкнено","#16110e"],["Кольори музики","linear-gradient(#2f7de0,#c0472b)"],["Свій колір","#ff7f50"]];
+let sayTimer,busy=0;
+function say(t){$('say').textContent=t;$('say').hidden=false;clearTimeout(sayTimer);sayTimer=setTimeout(()=>$('say').hidden=true,3600)}
+async function call(path,data){
+  const opt=data?{method:'POST',body:new URLSearchParams(data)}:{};
+  let r;try{r=await fetch(path,opt)}catch(e){throw Error('Лампа не відповідає')}
+  const d=await r.json().catch(()=>({}));
+  if(r.status===401){start();throw Error(d.err)}
+  if(!r.ok)throw Object.assign(Error(d.err||'Не вийшло. Спробуй ще раз.'),d);
+  return d;
+}
+const run=fn=>async e=>{e&&e.preventDefault&&e.preventDefault();try{await fn(e)}catch(x){say(x.message)}};
 
-if(location.hostname==='192.168.4.1'||location.hostname.indexOf('magicbox')===-1){
-  document.getElementById('wifiCard').classList.add('first');
-  document.getElementById('passBox').classList.add('show');
-  const adv=document.getElementById('advancedTools');
-  if(adv && location.hostname==='192.168.4.1') adv.removeAttribute('open');
+async function start(){
+  let s;try{s=await(await fetch('/api/session')).json()}catch(e){$('line').textContent='Лампа не відповідає';setTimeout(start,3000);return}
+  $('lock').hidden=s.ok;$('app').hidden=!s.ok;
+  if(!s.ok){$('line').textContent='Ти в одній мережі з лампою';return}
+  $('light').hidden=$('note').hidden=s.ap;
+  if(!s.ap)$('app').insertBefore($('wifi'),document.querySelector('details'));
+  $('line').textContent=s.ap?'Ще хвилина, і все запрацює':'Працює без інтернету';
+  scan(false);if(!s.ap)poll();
 }
-function showToast(txt){
-  const t=document.getElementById('toast');
-  t.innerText=txt;t.style.display='block';
-  setTimeout(()=>t.style.display='none',2200);
+$('askCode').onclick=run(async()=>{
+  try{await call('/api/code',{})}catch(e){throw Error(e.wait?'Забагато спроб. Зачекай '+e.wait+' с.':e.message)}
+  $('codeForm').hidden=false;$('askCode').textContent='Показати ще раз';$('code').value='';$('code').focus();
+});
+const login=run(async()=>{
+  if(!/^\d{6}$/.test($('code').value))return;
+  try{await call('/api/login',{code:$('code').value})}catch(e){$('code').value='';throw Error('Код не підійшов')}
+  start();
+});
+$('code').oninput=login;$('codeForm').onsubmit=login;
+
+MODES.forEach(([name,c],id)=>{
+  const b=document.createElement('button'),dot=document.createElement('i');
+  dot.style.setProperty('--c',c);b.append(dot,name);
+  b.onclick=run(async()=>{await call('/api/cmd',{mode:id});mark(id)});
+  $('modes').append(b);
+});
+const mark=id=>[...$('modes').children].forEach((b,i)=>b.setAttribute('aria-pressed',i===id));
+const paintBrt=()=>{$('brt').style.setProperty('--v',$('brt').value+'%');$('brtText').textContent=$('brt').value+'%'};
+$('brt').oninput=()=>{busy=Date.now();paintBrt()};
+$('brt').onchange=run(()=>call('/api/cmd',{brt:$('brt').value}));
+$('sleep').onclick=run(async e=>{const m=e.target.dataset.m;if(m===undefined)return;await call('/api/cmd',{sleep:m});say(m==='0'?'Не вимикатиметься':'Вимкнеться через '+m+' хв')});
+$('msgForm').onsubmit=run(async e=>{await call('/api/msg',{msg:e.target.msg.value});e.target.reset();say('Уже на екрані')});
+let polling;
+async function poll(){
+  clearTimeout(polling);
+  if(!document.hidden)try{
+    const d=await call('/api/status');mark(d.m);
+    $('line').textContent=(d.oracle?'На зв\'язку з сервером':'Працює без сервера')+(d.t?', у кімнаті '+d.t.toFixed(1).replace('.',',')+'°':'');
+    if(Date.now()-busy>3000){$('brt').value=d.b_pct;paintBrt()}
+  }catch(e){}
+  if(!$('app').hidden)polling=setTimeout(poll,3000);
 }
-function togglePass(){
-  const p=document.getElementById('pass');
-  p.type=(p.type==='password')?'text':'password';
+
+// Прихований список не заважає: поле назви з'являється лише для мережі, якої немає в списку
+function pick(ssid,enc,own){
+  [...$('nets').children].forEach(x=>x.setAttribute('aria-pressed',!own&&x.dataset.ssid===ssid));
+  $('ssid').hidden=$('ghz').hidden=!own;$('ssid').value=ssid;$('ssid').required=own;
+  $('passBox').hidden=!enc;$('join').hidden=false;
+  $('passFor').textContent=own?'Пароль':'Пароль до «'+ssid+'»';
+  if(!enc)$('pass').value='';
+  (own?$('ssid'):enc?$('pass'):$('join')).focus();
 }
-function setBrt(val){fetch('/api/cmd?set_brt='+val,{method:'POST'}).then(()=>updateStats());}
-function setSlp(m){fetch('/api/cmd?sleep='+m,{method:'POST'}).then(()=>{showToast(m?'🌙 Таймер сну: '+m+' хв':'Таймер вимкнено');updateStats();});}
-function sendReact(r){fetch('/api/cmd?react='+r,{method:'POST'}).then(()=>showToast('🚀 Реакцію запущено!'));}
-function updateStats(){
-  fetch('/api/status').then(r=>r.json()).then(d=>{
-    document.getElementById('t').innerText=d.t.toFixed(1)+' °C';
-    document.getElementById('h').innerText=d.h.toFixed(0)+' %';
-    document.getElementById('p').innerText=d.p.toFixed(0)+' мм';
-    document.getElementById('b_stat').innerText=d.b_pct+' %'+(d.sleep_m?' (🌙'+d.sleep_m+'m)':'');
-    document.getElementById('m_stat').innerText=d.m_name;
-    for(let i=0;i<MODES.length;i++){
-      const el=document.getElementById('m'+i);
-      if(el) el.className=(d.m===i)?'m-btn active':'m-btn';
+function showNets(list){
+  const now=$('ssid').hidden&&$('ssid').value;
+  $('nets').replaceChildren(...list.map(n=>{
+    const b=document.createElement('button'),name=document.createElement('span'),s=document.createElement('span');
+    b.type='button';b.dataset.ssid=n.ssid;name.textContent=n.ssid;s.className='soft';
+    s.textContent=(n.enc?'':'без пароля, ')+(n.rssi>-60?'сильний':n.rssi>-75?'середній':'слабкий');
+    b.append(name,s);b.setAttribute('aria-pressed',n.ssid===now);
+    b.onclick=()=>{if($('ssid').value!==n.ssid)$('pass').value='';pick(n.ssid,n.enc,false)};
+    return b;
+  }));
+}
+$('other').onclick=()=>pick('',true,true);
+$('eye').onclick=()=>{const show=$('pass').type==='password';$('pass').type=show?'text':'password';$('eye').textContent=show?'Сховати':'Показати'};
+async function scan(again){
+  try{const d=await call('/api/scan'+(again?'?refresh=1':''));$('rescan').disabled=!!d.scanning;$('rescan').textContent=d.scanning?'Шукаю…':'Оновити';if(d.scanning)setTimeout(()=>scan(false),700);else showNets(d.networks||[])}catch(e){}
+}
+$('rescan').onclick=()=>scan(true);
+const WHY={password:['Пароль не підійшов.','Перевір великі літери та мову клавіатури.'],missing:['Не бачу цієї мережі.','Постав лампу ближче до роутера. Мережі 5 ГГц вона не бачить.'],silent:['Роутер не відповів.','Спробуй ще раз або постав лампу ближче.']};
+function joinCard(title,text,ok){$('app').hidden=true;$('joining').hidden=false;$('joinTitle').textContent=title;$('joinText').textContent=text;$('spin').className=ok?'spin ok':'spin';$('line').textContent=ok?'':'Ще хвилина, і все запрацює'}
+$('wifiForm').onsubmit=run(async e=>{
+  const ssid=$('ssid').value.trim();
+  if(!ssid)throw Error('Обери мережу зі списку');
+  await call('/save',{ssid,pass:$('passBox').hidden?'':$('pass').value});
+  $('wifiErr').hidden=true;clearTimeout(polling);
+  joinCard('Підключаю до «'+ssid+'»','Це до 20 секунд. Не закривай сторінку.');
+  const until=Date.now()+40000;
+  // Поки лампа переходить на канал роутера, телефон може на мить утратити зв'язок: просто питаємо далі
+  while(Date.now()<until){
+    await new Promise(r=>setTimeout(r,1000));
+    let d;try{d=await(await fetch('/api/join',{signal:AbortSignal.timeout?AbortSignal.timeout(4000):undefined})).json()}catch(x){continue}
+    if(d.state==='ok'){joinCard('Готово!','Лампа в мережі «'+ssid+'». Поверни телефон у свій Wi-Fi і подивись на екран лампи: далі підкаже вона.',true);return}
+    if(WHY[d.state]){
+      $('joining').hidden=true;$('app').hidden=false;
+      $('wifiErr').textContent=WHY[d.state].join(' ');$('wifiErr').hidden=false;
+      $('wifiErr').scrollIntoView({block:'center'});
+      if(d.state==='password')$('pass').select();
+      return;
     }
-    for(let i=0;i<4;i++){
-      const bEl=document.getElementById('b'+i);
-      if(bEl) bEl.className=(d.b_idx===i)?'b-btn active':'b-btn';
-    }
-  }).catch(()=>{});
-}
-function sendMsg(e){
+  }
+  joinCard('Подивись на екран лампи','Телефон утратив з\'єднання з лампою. Її екран покаже, чи вдалося підключитися.',true);
+});
+$('cloudForm').onsubmit=run(async e=>{await call('/api/cloud',Object.fromEntries(new FormData(e.target)));$('key').value='';say('Збережено')});
+$('otaForm').onsubmit=e=>{
   e.preventDefault();
-  fetch('/api/msg',{method:'POST',body:new FormData(e.target)}).then(()=>{
-    document.getElementById('msg').value='';
-    showToast('✅ Виведено на екран!');
-  });
-}
-function saveTg(e){
-  e.preventDefault();
-  fetch('/api/tg',{method:'POST',body:new FormData(e.target)}).then(()=>showToast('🤖 Telegram збережено!'));
-}
-function saveCloud(e){
-  e.preventDefault();
-  fetch('/api/cloud',{method:'POST',body:new FormData(e.target)}).then(()=>showToast('☁️ Oracle збережено!'));
-}
-function renderNets(nets){
-  const list=document.getElementById('netList');
-  if(!nets||nets.length===0){list.innerHTML='<div style="padding:10px;text-align:center;color:var(--text-muted)">Натисніть «Оновити список»</div>';return;}
-  list.innerHTML='';
-  nets.forEach(n=>{
-    const div=document.createElement('div');
-    div.className='net-item';
-    let q=Math.min(100,Math.max(0,2*(n.rssi+100)));
-    const leftSpan=document.createElement('span');
-    leftSpan.textContent=(n.enc?'🔒 ':'🔓 ');
-    const bTag=document.createElement('b');
-    bTag.textContent=n.ssid;
-    leftSpan.appendChild(bTag);
-    const badge=document.createElement('span');
-    badge.className='badge';badge.textContent=q+'%';
-    div.appendChild(leftSpan);div.appendChild(badge);
-    div.onclick=()=>{
-      document.querySelectorAll('.net-item').forEach(el=>el.classList.remove('sel'));
-      div.classList.add('sel');
-      document.getElementById('ssid').value=n.ssid;
-      const pb=document.getElementById('passBox');
-      const pi=document.getElementById('pass');
-      if(n.enc){pb.classList.add('show');pi.focus();}
-      else{pb.classList.remove('show');pi.value='';}
-    };
-    list.appendChild(div);
-  });
-}
-function scanWifi(force=false){
-  const list=document.getElementById('netList');
-  if(force) list.innerHTML='<div style="padding:12px;text-align:center;color:var(--accent-cool)">⚡ Сканування...</div>';
-  fetch('/api/scan'+(force?'?refresh=1':'')).then(r=>r.json()).then(d=>{
-    if(d.scanning){setTimeout(()=>scanWifi(false),350);return;}
-    renderNets(d.networks);
-  }).catch(()=>{});
-}
-function saveWifi(e){
-  e.preventDefault();
-  document.getElementById('saveBtn').innerText='⚡ Підключення...';
-  fetch('/save',{method:'POST',body:new FormData(e.target)}).then(r=>r.text()).then(msg=>{
-    document.body.textContent='';
-    const wrap=document.createElement('div');wrap.className='wrap';
-    const card=document.createElement('div');card.className='card';
-    const h2=document.createElement('h2');h2.textContent='✅ '+msg;
-    const p=document.createElement('p');p.style.color='var(--text-secondary)';
-    p.textContent='Поверніться до домашнього Wi-Fi та погляньте на екран шкатулки ✨';
-    card.appendChild(h2);card.appendChild(p);wrap.appendChild(card);document.body.appendChild(wrap);
-  }).catch(()=>{document.getElementById('saveBtn').innerText='Підключитися';showToast('Помилка підключення');});
-}
-function uploadOta(e){
-  e.preventDefault();
-  const file=document.getElementById('otaFile').files[0];
-  if(!file)return;
-  const fd=new FormData();fd.append('update',file);
-  const xhr=new XMLHttpRequest();
-  document.getElementById('progWrap').style.display='block';
-  xhr.upload.onprogress=(ev)=>{
-    if(ev.lengthComputable){
-      const p=Math.round((ev.loaded/ev.total)*100);
-      const b=document.getElementById('progBar');
-      b.style.width=p+'%';b.innerText=p+'%';
-    }
-  };
-  xhr.onload=()=>{
-    if(xhr.status===200){
-      document.body.textContent='';
-      const w=document.createElement('div');w.className='wrap';
-      const c=document.createElement('div');c.className='card';
-      const h=document.createElement('h2');h.textContent='🎉 Прошивку оновлено!';
-      const p=document.createElement('p');p.style.color='var(--text-secondary)';p.textContent='Перезавантаження пристрою...';
-      c.appendChild(h);c.appendChild(p);w.appendChild(c);document.body.appendChild(w);
-    } else {
-      showToast('❌ Помилка OTA: '+(xhr.responseText||xhr.status));
-    }
-  };
-  xhr.onerror=()=>{showToast('❌ Обрив зв\'язку під час завантаження OTA');};
-  xhr.open('POST','/update',true);xhr.send(fd);
-}
-function doRollback(){
-  if(!confirm('Відкотити шкатулку на попередню робочу прошивку?'))return;
-  fetch('/api/rollback',{method:'POST'}).then(r=>r.json()).then(d=>{
-    showToast(d.ok?'↩️ Відкат запущено, перезавантаження...':'❌ '+(d.err||'Немає попередньої прошивки'));
-  }).catch(()=>showToast('Помилка запиту відкату'));
-}
-function doFactoryReset(){
-  if(!confirm('Скинути Wi-Fi та всі налаштування NVS до заводських?'))return;
-  fetch('/api/factory-reset',{method:'POST'}).then(()=>showToast('🧹 Скидання NVS, перезавантаження...')).catch(()=>showToast('Помилка'));
-}
-scanWifi(false);updateStats();
-setInterval(()=>{if(!document.hidden)updateStats();},2500);
+  const f=$('bin').files[0],x=new XMLHttpRequest(),d=new FormData();d.append('update',f);
+  $('otaBar').hidden=false;
+  x.upload.onprogress=p=>{$('otaBar').value=p.loaded/p.total*100};
+  x.onload=()=>{$('otaBar').hidden=true;say(x.status===200?'Готово, лампа перезапускається':x.responseText||'Не вийшло')};
+  x.onerror=()=>{$('otaBar').hidden=true;say('Зв\'язок обірвався')};
+  x.open('POST','/update');x.send(d);
+};
+$('rollback').onclick=run(async()=>{if(confirm('Повернути попередню прошивку? Лампа перезапуститься.')){await call('/api/rollback',{});say('Лампа перезапускається')}});
+$('reset').onclick=run(async()=>{if(confirm('Стерти Wi-Fi та всі налаштування лампи? Доведеться налаштувати її заново.')){await call('/api/factory-reset',{});say('Лампа перезапускається')}});
+start();
 </script>
 </body>
-</html>
-)rawliteral";
+</html>)rawliteral";

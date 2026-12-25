@@ -22,25 +22,28 @@ enum class SystemUiState : uint8_t {
     SYS_ONBOARDING_WIZARD,  // Інтерактивний 6-кроковий майстер налаштування (Звук, Wi-Fi, Spotify)
     SYS_NORMAL,             // Звичайний робочий стан (основні 5 екранів)
     SYS_NETWORK_DIAG,       // Сервісний екран QR-коду Web Studio та системної діагностики
-    SYS_BIRTHDAY_CELEBRATE  // Святковий екран привітання Насті з Днем Народження (05.11 або ручний тригер)
+    SYS_BIRTHDAY_CELEBRATE  // Святковий екран привітання
 };
+
+// Чим закінчилася спроба під'єднатися до обраного Wi-Fi
+enum class WifiJoin : uint8_t { NONE, TRYING, OK, WRONG_PASSWORD, NOT_FOUND, NO_ANSWER };
 
 // Покроковий сценарій першого налаштування (Onboarding Wizard: Звук -> Wi-Fi -> Хмара -> Telegram -> Чекліст)
 enum class OnboardingStep : uint8_t {
     WIZ_STEP_WELCOME_SOUND     = 0, // 0: Привітання та вибір профілю звуку (Тиша / Зі звуком)
-    WIZ_STEP_WIFI_AP           = 1, // 1: QR точки доступу MagicBox-AP (192.168.4.1) для домашнього Wi-Fi
+    WIZ_STEP_WIFI_AP           = 1, // 1: QR точки доступу лампи, щоб обрати домашній Wi-Fi
     WIZ_STEP_CONNECTING        = 2, // 2: З'єднання з домашнім Wi-Fi та хмарним сервером
     WIZ_STEP_TG_BOT            = 3, // 3: QR Telegram-бота з deep-link claim (коли шкатулка вже онлайн!)
     WIZ_STEP_WAITING_CHECKLIST = 4, // 4: Очікування налаштування в боті + чекліст su
-    WIZ_STEP_DONE              = 5  // 5: Завершення налаштування («Готово ✨»)
+    WIZ_STEP_DONE              = 5  // 5: Готово: підказка, що роблять кнопки
 };
 
-// Рівень Б: Основні 3 вікна-заставки + спеціальний екран фокусу Pomodoro
+// Рівень Б: Основні 3 вікна-заставки + екран таймера
 enum ScreenMode : uint8_t {
     SCREEN_CLIMATE    = 0,  // Вікно 1: Luxury Horology: Час + Клімат + Барометр (10 FPS)
     SCREEN_LIVING_GIF = 1,  // Вікно 2: Повноекранна жива заставка LittleFS / орбітальний маятник
     SCREEN_SMART_HUB  = 2,  // Вікно 3: Інтелектуальний Хаб (Spotify Vinyl + Telegram Inbox)
-    SCREEN_POMODORO   = 3,  // Режим фокусу Pomodoro (активується утриманням лівої кнопки або з сервера)
+    SCREEN_TIMER      = 3,  // Таймер: утримання лівої кнопки на заставці або запуск зі студії
     SCREEN_COUNT      = 4
 };
 constexpr uint8_t MAIN_SCREEN_COUNT = 3; // Основне кільце: 0 (Climate) -> 1 (Gif) -> 2 (Hub)
@@ -58,35 +61,34 @@ enum LightModeId : uint8_t {
     MODE_RAINBOW_FLOW = 9,
     MODE_LIGHT_OFF    = 10,
     MODE_SPOTIFY_AMBI = 11, // Динамічний AmbiLight під колір обкладинки Spotify
-    TOTAL_LIGHT_MODES = 12
+    MODE_CUSTOM       = 12, // Власний колір RGBW зі студії
+    TOTAL_LIGHT_MODES = 13
 };
 
+// Назви для екрана лампи: без емодзі, бо в її шрифтах їх немає
 inline const char* getLightModeName(uint8_t mode) {
-    static const char* const names[12] = {
-        "☀️ Теплий затишок",
-        "🕯 Жива свічка",
-        "🍯 Бурштинова свічка",
-        "🔥 Камін з іскрами",
-        "🌅 Захід сонця",
-        "🌸 Сакура Неон",
-        "🌌 Північне сяйво",
-        "🌊 Океанський бриз",
-        "⚡ Кібер-комета",
-        "🌈 Веселка",
-        "🌑 Вимкнено",
-        "🎵 Spotify Ambi"
+    static const char* const names[TOTAL_LIGHT_MODES] = {
+        "Теплий затишок",
+        "Жива свічка",
+        "Бурштинова свічка",
+        "Камін з іскрами",
+        "Захід сонця",
+        "Сакура",
+        "Північне сяйво",
+        "Океанський бриз",
+        "Кібер-комета",
+        "Веселка",
+        "Вимкнено",
+        "У ритмі Spotify",
+        "Свій колір"
     };
-    return names[mode % 12];
+    return names[mode % TOTAL_LIGHT_MODES];
 }
 
 enum NotifyLedType : uint8_t {
     NOTIFY_NONE      = 0,
-    NOTIFY_CYAN_WAVE = 1,
-    NOTIFY_FIRE      = 2,
-    NOTIFY_LIGHTNING = 3,
-    NOTIFY_CAT       = 4,
-    NOTIFY_UFO       = 5,
-    NOTIFY_CROWN     = 6,
+    NOTIFY_CYAN_WAVE = 1,  // Нове повідомлення або системна подія
+    NOTIFY_READ      = 2,  // Повідомлення прочитано дотиком до кришки
     NOTIFY_AMBILIGHT = 7   // Динамічна підсвітка під колір активної гіфки/наліпки
 };
 
@@ -106,7 +108,7 @@ struct __attribute__((packed)) MbxHeader {
 
 struct InboxMessage {
     char sender[36];
-    char text[128];       // Підтримка двобайтової UTF-8 кирилиці без обрізання
+    char text[384];       // ~190 українських літер: стільки екран показує на 3 сторінках
     char time_received[8];
 };
 
