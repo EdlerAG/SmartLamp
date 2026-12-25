@@ -11,6 +11,7 @@ from typing import Dict, Any, List, Optional
 import orjson
 
 from app.core.config import settings
+from app.core.lamp import MAIN_LAMP, current_lamp
 from app.core.logger import logger
 
 try:
@@ -30,6 +31,53 @@ _SENSITIVE_KV_KEYS = frozenset({
     "vapid_private_key",
     "vapid_private_pem",
 })
+
+
+# Налаштування, які в кожної лампи свої. Решта (будильник, тихі години, Spotify) спільні для дому
+_PER_LAMP_SETTINGS = frozenset({
+    "active_saver_name", "climate_bg_style", "spotify_view", "pre_dnd_brt_pct", "alarm_last_fired",
+    "climate_t_off", "climate_h_off", "climate_p_off",
+})
+
+# Таблиці, де запис визначають лампа й час
+_PER_LAMP_TABLES = {
+    "climate_history": f"""(
+        lamp VARCHAR(16) NOT NULL DEFAULT '{MAIN_LAMP}',
+        ts INTEGER NOT NULL,
+        temp FLOAT NOT NULL,
+        hum FLOAT NOT NULL,
+        pres FLOAT NOT NULL,
+        light INTEGER DEFAULT 0,
+        PRIMARY KEY (lamp, ts)
+    ) WITHOUT ROWID""",
+    "box_health_history": f"""(
+        lamp VARCHAR(16) NOT NULL DEFAULT '{MAIN_LAMP}',
+        ts INTEGER NOT NULL,
+        rssi INTEGER NOT NULL,
+        heap INTEGER NOT NULL,
+        psram INTEGER NOT NULL,
+        uptime INTEGER NOT NULL,
+        reset_reason INTEGER DEFAULT 0,
+        ws_rec INTEGER DEFAULT 0,
+        ota INTEGER DEFAULT 0,
+        PRIMARY KEY (lamp, ts)
+    ) WITHOUT ROWID""",
+    "telemetry_rollups": f"""(
+        lamp VARCHAR(16) NOT NULL DEFAULT '{MAIN_LAMP}',
+        date_str VARCHAR(10) NOT NULL,
+        temp_min FLOAT,
+        temp_max FLOAT,
+        temp_avg FLOAT,
+        hum_avg FLOAT,
+        pres_avg FLOAT,
+        outage_count INTEGER DEFAULT 0,
+        outage_sec FLOAT DEFAULT 0,
+        pomo_sessions INTEGER DEFAULT 0,
+        reboots_count INTEGER DEFAULT 0,
+        created_at FLOAT NOT NULL,
+        PRIMARY KEY (lamp, date_str)
+    )""",
+}
 
 
 def _make_kv_fernet(secret_seed: str) -> Optional["Fernet"]:
@@ -139,14 +187,16 @@ class DatabaseService:
             );
         """)
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS climate_history (
-                ts INTEGER PRIMARY KEY,
-                temp FLOAT NOT NULL,
-                hum FLOAT NOT NULL,
-                pres FLOAT NOT NULL,
-                light INTEGER DEFAULT 0
+            CREATE TABLE IF NOT EXISTS lamps (
+                id VARCHAR(16) PRIMARY KEY,
+                name VARCHAR(32) NOT NULL,
+                chip VARCHAR(12) DEFAULT '',
+                key_hash VARCHAR(64) DEFAULT '',
+                created_at FLOAT NOT NULL
             );
         """)
+        for table, ddl in _PER_LAMP_TABLES.items():
+            conn.execute(f"CREATE TABLE IF NOT EXISTS {table} {ddl}")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS power_outages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -202,31 +252,6 @@ class DatabaseService:
             );
         """)
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS box_health_history (
-                ts INTEGER PRIMARY KEY,
-                rssi INTEGER NOT NULL,
-                heap INTEGER NOT NULL,
-                psram INTEGER NOT NULL,
-                uptime INTEGER NOT NULL,
-                reset_reason INTEGER DEFAULT 0
-            );
-        """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS telemetry_rollups (
-                date_str VARCHAR(10) PRIMARY KEY,
-                temp_min FLOAT,
-                temp_max FLOAT,
-                temp_avg FLOAT,
-                hum_avg FLOAT,
-                pres_avg FLOAT,
-                outage_count INTEGER DEFAULT 0,
-                outage_sec FLOAT DEFAULT 0,
-                pomo_sessions INTEGER DEFAULT 0,
-                reboots_count INTEGER DEFAULT 0,
-                created_at FLOAT NOT NULL
-            );
-        """)
-        conn.execute("""
             CREATE TABLE IF NOT EXISTS pending_commands (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 cmd_json TEXT NOT NULL,
@@ -261,17 +286,14 @@ class DatabaseService:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_cal_start_ts ON calendar_events(start_ts);")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_outages_disc ON power_outages(disconnected_at);")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_media_slot ON custom_media(reaction_slot);")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_climate_ts ON climate_history(ts);")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_event_log_ts ON event_log(ts);")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_event_log_cat ON event_log(category, ts);")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_claim_chat ON device_claim(claimed_by_chat_id);")
 
-        # Міграція: додаємо ws_rec та ota до box_health_history якщо вони відсутні
-        for col_name, col_type in (("ws_rec", "INTEGER DEFAULT 0"), ("ota", "INTEGER DEFAULT 0")):
-            try:
-                conn.execute(f"ALTER TABLE box_health_history ADD COLUMN {col_name} {col_type};")
-            except Exception:
-                pass
+        for col_name in ("ws_rec", "ota"):
+            if not self._has_column("box_health_history", col_name):
+                conn.execute(f"ALTER TABLE box_health_history ADD COLUMN {col_name} INTEGER DEFAULT 0;")
+        self._split_history_by_lamp()
 
         # Міграція: додаємо title до custom_media для імен з пробілами, кирилицею та емодзі
         try:
@@ -280,6 +302,55 @@ class DatabaseService:
             pass
 
         conn.commit()
+
+    def _has_column(self, table: str, column: str) -> bool:
+        return any(row["name"] == column for row in self._get_conn().execute(f"PRAGMA table_info({table})"))
+
+    def _split_history_by_lamp(self) -> None:
+        """Міграція бази з часів однієї лампи: уся наявна історія належить лампі main."""
+        conn = self._get_conn()
+        for table in ("power_outages", "pending_commands", "event_log"):
+            if not self._has_column(table, "lamp"):
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN lamp VARCHAR(16) NOT NULL DEFAULT '{MAIN_LAMP}';")
+        conn.commit()
+        for table, ddl in _PER_LAMP_TABLES.items():
+            if self._has_column(table, "lamp"):
+                continue
+            columns = ", ".join(row["name"] for row in conn.execute(f"PRAGMA table_info({table})"))
+            # Первинний ключ у SQLite не змінити на місці, тому переливаємо в нову таблицю однією транзакцією
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(f"ALTER TABLE {table} RENAME TO {table}_old")
+                conn.execute(f"CREATE TABLE {table} {ddl}")
+                conn.execute(f"INSERT INTO {table} ({columns}) SELECT {columns} FROM {table}_old")
+                conn.execute(f"DROP TABLE {table}_old")
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+    # --- ЛАМПИ ---
+    def list_lamps(self) -> List[Dict[str, Any]]:
+        rows = self._get_conn().execute("SELECT id, name, chip, key_hash, created_at FROM lamps ORDER BY created_at, id")
+        return [dict(row) for row in rows]
+
+    def save_lamp(self, lamp: Dict[str, Any]) -> None:
+        conn = self._get_conn()
+        conn.execute(
+            "INSERT INTO lamps (id, name, chip, key_hash, created_at) VALUES (:id, :name, :chip, :key_hash, :created_at) "
+            "ON CONFLICT(id) DO UPDATE SET name=excluded.name, chip=excluded.chip, key_hash=excluded.key_hash",
+            lamp,
+        )
+        conn.commit()
+
+    def delete_lamp(self, lamp_id: str) -> None:
+        conn = self._get_conn()
+        for table in (*_PER_LAMP_TABLES, "power_outages", "pending_commands", "event_log"):
+            conn.execute(f"DELETE FROM {table} WHERE lamp = ?", (lamp_id,))
+        conn.execute("DELETE FROM kv_settings WHERE key LIKE ?", (f"{lamp_id}/%",))
+        conn.execute("DELETE FROM lamps WHERE id = ?", (lamp_id,))
+        conn.commit()
+        self._kv_cache.clear()
 
     # --- СЕСІЇ ТА АВТОРИЗАЦІЯ ---
     def create_session(self, token: str, role: str = "admin", duration_sec: float = 86400 * 14) -> str:
@@ -337,7 +408,13 @@ class DatabaseService:
             pass
 
     # --- KV НАЛАШТУВАННЯ ---
+    @staticmethod
+    def _own_key(key: str) -> str:
+        lamp = current_lamp()
+        return f"{lamp}/{key}" if key in _PER_LAMP_SETTINGS and lamp != MAIN_LAMP else key
+
     def get_setting(self, key: str, default: Any = None) -> Any:
+        key = self._own_key(key)
         if key in self._kv_cache:
             cached = self._kv_cache[key]
             return copy.deepcopy(cached) if isinstance(cached, (dict, list)) else cached
@@ -358,6 +435,7 @@ class DatabaseService:
             return default
 
     def set_setting(self, key: str, value: Any) -> None:
+        key = self._own_key(key)
         self._kv_cache[key] = copy.deepcopy(value) if isinstance(value, (dict, list)) else value
         try:
             raw = orjson.dumps(value).decode("utf-8")
@@ -383,8 +461,8 @@ class DatabaseService:
         try:
             conn = self._get_conn()
             conn.execute(
-                "INSERT OR REPLACE INTO climate_history (ts, temp, hum, pres, light) VALUES (?, ?, ?, ?, ?)",
-                (now_ts, round(temp, 1), round(hum, 0), round(pres, 1), int(light)),
+                "INSERT OR REPLACE INTO climate_history (lamp, ts, temp, hum, pres, light) VALUES (?, ?, ?, ?, ?, ?)",
+                (current_lamp(), now_ts, round(temp, 1), round(hum, 0), round(pres, 1), int(light)),
             )
             if now_ts % 3600 < 300:
                 conn.execute("DELETE FROM climate_history WHERE ts < ?", (cutoff,))
@@ -406,8 +484,8 @@ class DatabaseService:
                 pres = round(float(s.get("pres", 750.0)), 1)
                 light = int(s.get("light", 50))
                 conn.execute(
-                    "INSERT OR REPLACE INTO climate_history (ts, temp, hum, pres, light) VALUES (?, ?, ?, ?, ?)",
-                    (ts, temp, hum, pres, light),
+                    "INSERT OR REPLACE INTO climate_history (lamp, ts, temp, hum, pres, light) VALUES (?, ?, ?, ?, ?, ?)",
+                    (current_lamp(), ts, temp, hum, pres, light),
                 )
                 inserted += 1
             conn.commit()
@@ -435,11 +513,11 @@ class DatabaseService:
         try:
             rows = self._get_conn().execute(
                 "SELECT ts, temp AS t, hum AS h, pres AS p, light AS l "
-                "FROM climate_history WHERE ts >= ? "
+                "FROM climate_history WHERE lamp = ? AND ts >= ? "
                 "AND pres >= 650.0 AND pres <= 850.0 "
                 "AND NOT (abs(temp - 22.0) < 0.05 AND abs(hum - 50.0) < 0.1 AND abs(pres - 750.0) < 0.05) "
                 "ORDER BY ts ASC",
-                (cutoff,),
+                (current_lamp(), cutoff),
             ).fetchall()
             return [dict(r) for r in rows]
         except Exception as e:
@@ -450,8 +528,8 @@ class DatabaseService:
         try:
             conn = self._get_conn()
             conn.execute(
-                "INSERT INTO power_outages (disconnected_at, restored_at, duration_sec) VALUES (?, ?, ?)",
-                (round(disconnected_at, 1), round(restored_at, 1), round(duration_sec, 1)),
+                "INSERT INTO power_outages (lamp, disconnected_at, restored_at, duration_sec) VALUES (?, ?, ?, ?)",
+                (current_lamp(), round(disconnected_at, 1), round(restored_at, 1), round(duration_sec, 1)),
             )
             conn.commit()
         except Exception as e:
@@ -461,8 +539,8 @@ class DatabaseService:
         try:
             rows = self._get_conn().execute(
                 "SELECT disconnected_at, restored_at, duration_sec "
-                "FROM power_outages ORDER BY id DESC LIMIT ?",
-                (limit,),
+                "FROM power_outages WHERE lamp = ? ORDER BY id DESC LIMIT ?",
+                (current_lamp(), limit),
             ).fetchall()
             return [dict(r) for r in rows]
         except Exception as e:
@@ -480,21 +558,15 @@ class DatabaseService:
         fps: int,
         byte_size: int,
         ambi_rgb: tuple[int, int, int] = (56, 189, 248),
-        reaction_slot: int = 0,
         title: str = "",
     ) -> None:
         try:
             conn = self._get_conn()
-            if reaction_slot > 0:
-                conn.execute(
-                    "UPDATE custom_media SET reaction_slot = 0 WHERE reaction_slot = ? AND media_type != 'sound'",
-                    (reaction_slot,),
-                )
             conn.execute(
                 """
                 INSERT INTO custom_media
-                (name, title, media_type, file_path, crc32_hex, frames, fps, byte_size, ambi_r, ambi_g, ambi_b, reaction_slot, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (name, title, media_type, file_path, crc32_hex, frames, fps, byte_size, ambi_r, ambi_g, ambi_b, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(name) DO UPDATE SET
                     title=CASE WHEN excluded.title != '' THEN excluded.title ELSE custom_media.title END,
                     media_type=excluded.media_type,
@@ -506,13 +578,12 @@ class DatabaseService:
                     ambi_r=excluded.ambi_r,
                     ambi_g=excluded.ambi_g,
                     ambi_b=excluded.ambi_b,
-                    reaction_slot=CASE WHEN excluded.reaction_slot > 0 THEN excluded.reaction_slot ELSE custom_media.reaction_slot END,
                     created_at=excluded.created_at
                 """,
                 (
                     name, title, media_type, file_path, crc32_hex, int(frames), int(fps),
                     int(byte_size), int(ambi_rgb[0]), int(ambi_rgb[1]), int(ambi_rgb[2]),
-                    int(reaction_slot), int(time.time()),
+                    int(time.time()),
                 ),
             )
             conn.commit()
@@ -540,18 +611,6 @@ class DatabaseService:
     def set_active_saver(self, name: str) -> None:
         self.set_setting("active_saver_name", name.strip())
 
-    def bind_media_to_reaction_slot(self, name: str, slot: int) -> bool:
-        try:
-            conn = self._get_conn()
-            conn.execute("UPDATE custom_media SET reaction_slot = 0 WHERE reaction_slot = ?", (slot,))
-            cur = conn.execute("UPDATE custom_media SET reaction_slot = ? WHERE name = ?", (slot, name))
-            conn.commit()
-            self._media_cache = None
-            return cur.rowcount > 0
-        except Exception as e:
-            logger.error("bind_media_to_reaction_slot error: %s", e)
-            return False
-
     def get_media_by_name(self, name: str) -> Optional[Dict[str, Any]]:
         try:
             row = self._get_conn().execute("SELECT * FROM custom_media WHERE name = ?", (name,)).fetchone()
@@ -560,25 +619,14 @@ class DatabaseService:
             logger.warning("get_media_by_name error: %s", e)
             return None
 
-    def get_media_for_reaction_slot(self, slot: int) -> Optional[Dict[str, Any]]:
-        try:
-            row = self._get_conn().execute(
-                "SELECT * FROM custom_media WHERE reaction_slot = ? AND media_type IN ('sticker', 'gif') LIMIT 1",
-                (slot,),
-            ).fetchone()
-            return dict(row) if row else None
-        except Exception as e:
-            logger.warning("get_media_for_reaction_slot error: %s", e)
-            return None
-
     def list_custom_media(self) -> List[Dict[str, Any]]:
         if self._media_cache is not None:
             return self._media_cache
         try:
             rows = self._get_conn().execute(
                 "SELECT name, title, media_type, crc32_hex, frames, fps, byte_size, "
-                "ambi_r, ambi_g, ambi_b, reaction_slot, created_at "
-                "FROM custom_media ORDER BY reaction_slot DESC, created_at DESC"
+                "ambi_r, ambi_g, ambi_b, created_at "
+                "FROM custom_media ORDER BY created_at DESC"
             ).fetchall()
             self._media_cache = [dict(r) for r in rows]
             return self._media_cache
@@ -695,7 +743,7 @@ class DatabaseService:
             min_until = int(diff_sec // 60)
             return {
                 "id": d["id"],
-                "summary": d["summary"][:32],
+                "summary": d["summary"][:90],
                 "time": d["time_str"],
                 "date": d["date_str"],
                 "start_ts": d["start_ts"],
@@ -727,8 +775,8 @@ class DatabaseService:
         try:
             conn = self._get_conn()
             conn.execute(
-                "INSERT INTO event_log (ts, actor, category, action, details) VALUES (?, ?, ?, ?, ?)",
-                (now, actor[:24], category[:24], action[:64], d_str),
+                "INSERT INTO event_log (lamp, ts, actor, category, action, details) VALUES (?, ?, ?, ?, ?, ?)",
+                (current_lamp(), now, actor[:24], category[:24], action[:64], d_str),
             )
             # Авто-ротація логу: видаляємо старіші ніж 14 днів або зберігаємо топ 1000
             if int(now) % 3600 < 60:
@@ -782,9 +830,9 @@ class DatabaseService:
         try:
             conn = self._get_conn()
             conn.execute(
-                "INSERT OR REPLACE INTO box_health_history (ts, rssi, heap, psram, uptime, reset_reason, ws_rec, ota) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (now_ts, int(rssi), int(heap), int(psram), int(uptime), int(reset_reason), int(ws_rec), int(ota)),
+                "INSERT OR REPLACE INTO box_health_history (lamp, ts, rssi, heap, psram, uptime, reset_reason, ws_rec, ota) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (current_lamp(), now_ts, int(rssi), int(heap), int(psram), int(uptime), int(reset_reason), int(ws_rec), int(ota)),
             )
             if now_ts % 7200 < 300:
                 conn.execute("DELETE FROM box_health_history WHERE ts < ?", (cutoff,))
@@ -797,8 +845,8 @@ class DatabaseService:
         try:
             rows = self._get_conn().execute(
                 "SELECT ts, rssi, heap, psram, uptime, reset_reason, COALESCE(ws_rec, 0) as ws_rec, COALESCE(ota, 0) as ota "
-                "FROM box_health_history WHERE ts >= ? ORDER BY ts ASC",
-                (cutoff,),
+                "FROM box_health_history WHERE lamp = ? AND ts >= ? ORDER BY ts ASC",
+                (current_lamp(), cutoff),
             ).fetchall()
             return [dict(r) for r in rows]
         except Exception as e:
@@ -810,8 +858,8 @@ class DatabaseService:
         try:
             conn = self._get_conn()
             cur = conn.execute(
-                "INSERT INTO pending_commands (cmd_json, created_at) VALUES (?, ?)",
-                (orjson.dumps(cmd).decode("utf-8"), time.time()),
+                "INSERT INTO pending_commands (lamp, cmd_json, created_at) VALUES (?, ?, ?)",
+                (current_lamp(), orjson.dumps(cmd).decode("utf-8"), time.time()),
             )
             conn.commit()
             return cur.lastrowid or 0
@@ -822,7 +870,8 @@ class DatabaseService:
     def load_pending_commands(self) -> List[Dict[str, Any]]:
         try:
             rows = self._get_conn().execute(
-                "SELECT cmd_json FROM pending_commands ORDER BY id ASC LIMIT 50"
+                "SELECT cmd_json FROM pending_commands WHERE lamp = ? ORDER BY id ASC LIMIT 50",
+                (current_lamp(),),
             ).fetchall()
             cmds = []
             for r in rows:
@@ -839,12 +888,12 @@ class DatabaseService:
         try:
             conn = self._get_conn()
             with conn:
-                conn.execute("DELETE FROM pending_commands")
+                conn.execute("DELETE FROM pending_commands WHERE lamp = ?", (current_lamp(),))
                 if cmds:
                     now = time.time()
                     conn.executemany(
-                        "INSERT INTO pending_commands (cmd_json, created_at) VALUES (?, ?)",
-                        [(orjson.dumps(cmd).decode("utf-8"), cmd.get("created_at", now)) for cmd in cmds],
+                        "INSERT INTO pending_commands (lamp, cmd_json, created_at) VALUES (?, ?, ?)",
+                        [(current_lamp(), orjson.dumps(cmd).decode("utf-8"), cmd.get("created_at", now)) for cmd in cmds],
                     )
         except Exception as e:
             logger.warning("sync_pending_commands error: %s", e)
@@ -852,7 +901,7 @@ class DatabaseService:
     def clear_pending_commands(self) -> None:
         try:
             conn = self._get_conn()
-            conn.execute("DELETE FROM pending_commands")
+            conn.execute("DELETE FROM pending_commands WHERE lamp = ?", (current_lamp(),))
             conn.commit()
         except Exception as e:
             logger.warning("clear_pending_commands error: %s", e)
@@ -906,9 +955,9 @@ class DatabaseService:
             conn.execute(
                 """
                 INSERT INTO telemetry_rollups
-                (date_str, temp_min, temp_max, temp_avg, hum_avg, pres_avg, outage_count, outage_sec, pomo_sessions, reboots_count, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(date_str) DO UPDATE SET
+                (lamp, date_str, temp_min, temp_max, temp_avg, hum_avg, pres_avg, outage_count, outage_sec, pomo_sessions, reboots_count, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(lamp, date_str) DO UPDATE SET
                     temp_min=excluded.temp_min,
                     temp_max=excluded.temp_max,
                     temp_avg=excluded.temp_avg,
@@ -921,6 +970,7 @@ class DatabaseService:
                     created_at=excluded.created_at
                 """,
                 (
+                    current_lamp(),
                     date_str,
                     data.get("temp_min"),
                     data.get("temp_max"),
@@ -941,8 +991,8 @@ class DatabaseService:
     def get_daily_rollups(self, days: int = 14) -> List[Dict[str, Any]]:
         try:
             rows = self._get_conn().execute(
-                "SELECT * FROM telemetry_rollups ORDER BY date_str DESC LIMIT ?",
-                (days,),
+                "SELECT * FROM telemetry_rollups WHERE lamp = ? ORDER BY date_str DESC LIMIT ?",
+                (current_lamp(), days),
             ).fetchall()
             return [dict(r) for r in rows]
         except Exception as e:

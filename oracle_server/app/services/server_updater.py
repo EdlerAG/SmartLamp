@@ -5,6 +5,7 @@ from typing import Dict, Any
 
 from app.core.config import settings
 from app.core.logger import logger
+from app.core.tasks import spawn
 from app.services.database_service import db_service
 from app.services.state_service import state_service
 from app.services.maintenance_service import maintenance_service
@@ -190,7 +191,7 @@ class ServerUpdater:
                 })
 
             # 7. Плануємо перезапуск служби
-            asyncio.create_task(self._async_trigger_restart())
+            spawn(self._async_trigger_restart())
 
             return {
                 "ok": True,

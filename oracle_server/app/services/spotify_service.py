@@ -14,6 +14,7 @@ from app.core.logger import logger
 from app.core.http_client import http_pool
 from app.core.memory_guard import memory_guard
 from app.core.security import generate_oauth_state
+from app.core.tasks import spawn
 from app.services.database_service import db_service
 from app.services.state_service import state_service
 
@@ -93,14 +94,27 @@ class SpotifyService:
         "_last_ambi3_rgb",
         "_last_is_mono",
         "_vinyl_cache",
+        "_cover_cache",
         "_bpm_cache",
         "_hub_active",
         "_action_lock_until",
         "_rate_limited_until",
-        "_last_pushed_lyric",
         "_vinyl_gen_lock",
         "_last_vinyl_error",
+        "_vinyl_track_id",
+        "_progress_ts",
+        "_poll_seq",
+        "_applied_seq",
+        "_token_lock",
+        "_token_retry_at",
+        "_art_retry_at",
+        "_art_fail_count",
+        "_switch_from_track",
+        "last_action_error",
     )
+
+    # Скільки ще вважати трек «граючим» після розрахункового кінця, поки не прийшла відповідь про наступний
+    END_OF_TRACK_GRACE_MS = 9000
 
     SCOPES = "user-read-currently-playing user-read-playback-state user-modify-playback-state"
 
@@ -145,35 +159,31 @@ class SpotifyService:
     def __init__(self) -> None:
         self._access_token: Optional[str] = None
         self._token_expires_at: float = 0.0
-        self._last_poll_time: float = 0.0
+        self._last_poll_time: float = 0.0   # обмежувач частоти запитів
+        self._progress_ts: float = 0.0      # момент, якому відповідає progress_ms
+        self._poll_seq: int = 0
+        self._applied_seq: int = 0
         self._last_track_id: str = ""
+        self._switch_from_track: str = ""
+        self._vinyl_track_id: str = ""      # якому треку належить файл платівки
         self._vinyl_gen_lock: Optional[asyncio.Lock] = None
+        self._token_lock: Optional[asyncio.Lock] = None
+        self._token_retry_at: float = 0.0
+        self._art_retry_at: float = 0.0
+        self._art_fail_count: int = 0
         self._last_vinyl_error: str = ""
-        self._cached_state: Dict[str, Any] = {
-            "playing": False,
-            "title": "",
-            "artist": "",
-            "track_id": "",
-            "cover_url": "",
-            "progress_ms": 0,
-            "duration_ms": 0,
-            "ambi_rgb": [54, 48, 44],
-            "ambi2_rgb": [38, 34, 32],
-            "ambi3_rgb": [78, 66, 54],
-            "is_mono": False,
-            "bpm": 120,
-            "energy": 65,
-        }
+        self.last_action_error: str = ""
+        self._cached_state: Dict[str, Any] = self._empty_state()
         self._last_ambi_rgb: List[int] = [54, 48, 44]
         self._last_ambi2_rgb: List[int] = [38, 34, 32]
         self._last_ambi3_rgb: List[int] = [78, 66, 54]
         self._last_is_mono: bool = False
-        self._vinyl_cache: Dict[str, Tuple[bytes, List[int], List[int], bool]] = {}
+        self._vinyl_cache: Dict[str, Tuple[bytes, List[int], List[int], List[int], bool]] = {}
+        self._cover_cache: Dict[str, bytes] = {}
         self._bpm_cache: Dict[str, int] = {}
         self._hub_active: bool = False
         self._action_lock_until: float = 0.0
         self._rate_limited_until: float = 0.0
-        self._last_pushed_lyric: str = ""
 
         # Відновлення останнього треку для миттєвого Spotify Standby Deck
         try:
@@ -194,6 +204,9 @@ class SpotifyService:
                     self._last_ambi2_rgb = saved_st.get("ambi2_rgb", [38, 34, 32])
                     self._last_ambi3_rgb = saved_st.get("ambi3_rgb", [78, 66, 54])
                     self._last_is_mono = saved_st.get("is_mono", False)
+            self._vinyl_track_id = str(
+                db_service.get_setting("spotify_vinyl_track", self._last_track_id) or ""
+            )
             # Відновлюємо останній вініл із диска в RAM-диск (/dev/shm), щоб обкладинка була готова з 0-ї секунди
             disk_vinyl = self._persisted_vinyl_path()
             if not os.path.exists(settings.SPOTIFY_VINYL_PATH) and os.path.isfile(disk_vinyl):
@@ -203,6 +216,41 @@ class SpotifyService:
                     self._write_vinyl_atomic(raw_v)
         except Exception as rest_err:
             logger.debug("Spotify Standby state restore error: %s", rest_err)
+
+    @staticmethod
+    def _empty_state() -> Dict[str, Any]:
+        return {
+            "playing": False,
+            "title": "",
+            "artist": "",
+            "track_id": "",
+            "cover_url": "",
+            "progress_ms": 0,
+            "duration_ms": 0,
+            "ambi_rgb": [54, 48, 44],
+            "ambi2_rgb": [38, 34, 32],
+            "ambi3_rgb": [78, 66, 54],
+            "is_mono": False,
+            "bpm": 120,
+            "energy": 65,
+        }
+
+    def _emit(self, to_box: bool = True) -> None:
+        """Надсилає поточний стан у Студію та, за потреби, на лампу."""
+        try:
+            from app.core.events import realtime_hub
+            cur_st = self.get_cached_state()
+            realtime_hub.emit_to_dashboards({"type": "spotify", "spotify": cur_st})
+            if to_box:
+                realtime_hub.emit_spotify_to_box(cur_st)
+        except Exception as emit_err:
+            logger.debug("Spotify state emit error: %s", emit_err)
+
+    def _save_last_state(self) -> None:
+        import orjson
+        save_st = self.get_cached_state()
+        save_st["playing"] = False
+        db_service.set_setting("spotify_last_state", orjson.dumps(save_st).decode("utf-8"))
 
     @property
     def last_vinyl_error(self) -> str:
@@ -245,35 +293,66 @@ class SpotifyService:
         self._last_vinyl_error = last_err[:120]
         return None
 
-    async def ensure_vinyl_ready(self) -> Optional[bytes]:
-        """Гарантує наявність файлу обкладинки вінілу в RAM: читає з RAM/диска або генерує на льоту з cover_url."""
-        def _read_if_exists(p: str) -> Optional[bytes]:
-            if os.path.isfile(p):
-                with open(p, "rb") as f:
-                    data = f.read()
-                if len(data) in (36992, 39040):
-                    return data
-            return None
+    @staticmethod
+    def _read_vinyl_file(path: str) -> Optional[bytes]:
+        if os.path.isfile(path):
+            with open(path, "rb") as f:
+                data = f.read()
+            if len(data) in (36992, 39040):
+                return data
+        return None
 
-        existing = await asyncio.to_thread(_read_if_exists, settings.SPOTIFY_VINYL_PATH)
-        if existing:
-            return existing
+    def _apply_vinyl_colors(self, ambi: List[int], ambi2: List[int], ambi3: List[int], is_mono: bool) -> None:
+        self._last_ambi_rgb = ambi
+        self._last_ambi2_rgb = ambi2
+        self._last_ambi3_rgb = ambi3
+        self._last_is_mono = is_mono
+        self._cached_state["ambi_rgb"] = ambi
+        self._cached_state["ambi2_rgb"] = ambi2
+        self._cached_state["ambi3_rgb"] = ambi3
+        self._cached_state["is_mono"] = is_mono
+
+    async def _store_vinyl(self, track_id: str, vinyl_bytes: bytes) -> None:
+        await asyncio.to_thread(self._write_vinyl_atomic, vinyl_bytes)
+        self._vinyl_track_id = track_id
+        db_service.set_setting("spotify_vinyl_track", track_id)
+
+    @staticmethod
+    def _remember(cache: Dict[str, Any], track_id: str, value: Any) -> None:
+        while len(cache) >= 12:
+            cache.pop(next(iter(cache)))
+        cache[track_id] = value
+
+    async def ensure_vinyl_ready(self) -> Optional[bytes]:
+        """Повертає платівку саме поточного треку: з RAM, з диска, з кешу або генерує з cover_url."""
+        track_id = str(self._cached_state.get("track_id") or "").strip()
+        # Файл підходить, якщо він намальований для цього ж треку (або трек невідомий)
+        file_matches = not track_id or self._vinyl_track_id in ("", track_id)
+
+        if file_matches:
+            existing = await asyncio.to_thread(self._read_vinyl_file, settings.SPOTIFY_VINYL_PATH)
+            if existing:
+                return existing
 
         if self._vinyl_gen_lock is None:
             self._vinyl_gen_lock = asyncio.Lock()
 
         async with self._vinyl_gen_lock:
-            existing = await asyncio.to_thread(_read_if_exists, settings.SPOTIFY_VINYL_PATH)
-            if existing:
-                return existing
+            file_matches = not track_id or self._vinyl_track_id in ("", track_id)
+            if file_matches:
+                for path in (settings.SPOTIFY_VINYL_PATH, self._persisted_vinyl_path()):
+                    stored = await asyncio.to_thread(self._read_vinyl_file, path)
+                    if stored:
+                        if path != settings.SPOTIFY_VINYL_PATH:
+                            await asyncio.to_thread(self._write_vinyl_atomic, stored)
+                        return stored
 
-            disk_cached = await asyncio.to_thread(_read_if_exists, self._persisted_vinyl_path())
-            if disk_cached:
-                await asyncio.to_thread(self._write_vinyl_atomic, disk_cached)
-                return disk_cached
+            cached = self._vinyl_cache.get(track_id) if track_id else None
+            if cached:
+                await self._store_vinyl(track_id, cached[0])
+                return cached[0]
 
             art_url = str(self._cached_state.get("cover_url") or "").strip()
-            track_id = str(self._cached_state.get("track_id") or "").strip()
             if not art_url:
                 self._last_vinyl_error = "no_cover_url"
                 return None
@@ -284,22 +363,14 @@ class SpotifyService:
                     return None
                 bpm = int(self._cached_state.get("bpm", 120) or 120)
                 energy = int(self._cached_state.get("energy", 65) or 65)
-                vinyl_bytes, ambi, ambi2, ambi3, is_mono = await asyncio.to_thread(
-                    self._create_vinyl_art_bytes, art_bytes, bpm, energy
-                )
-                self._last_ambi_rgb = ambi
-                self._last_ambi2_rgb = ambi2
-                self._last_ambi3_rgb = ambi3
-                self._last_is_mono = is_mono
-                self._cached_state["ambi_rgb"] = ambi
-                self._cached_state["ambi2_rgb"] = ambi2
-                self._cached_state["ambi3_rgb"] = ambi3
-                self._cached_state["is_mono"] = is_mono
-                if track_id:
-                    self._vinyl_cache[f"{track_id}_v69"] = (vinyl_bytes, ambi, ambi2, ambi3, is_mono)
-                await asyncio.to_thread(self._write_vinyl_atomic, vinyl_bytes)
+                entry = await asyncio.to_thread(self._render_art, track_id, art_bytes, bpm, energy)
+                if str(self._cached_state.get("track_id") or "").strip() != track_id:
+                    # Поки малювали, трек уже перемкнувся: ця платівка чекатиме в кеші
+                    return None
+                self._apply_vinyl_colors(*entry[1:])
+                await self._store_vinyl(track_id, entry[0])
                 self._last_vinyl_error = ""
-                return vinyl_bytes
+                return entry[0]
             except Exception as err:
                 self._last_vinyl_error = f"render_{type(err).__name__}: {err}"[:120]
                 logger.warning("ensure_vinyl_ready generation error: %s", err)
@@ -330,29 +401,24 @@ class SpotifyService:
         return bool(refresh_tok and self.client_id and self.client_secret)
 
     def disconnect(self) -> None:
-        """Повністю відв'язує Spotify-акаунт та очищує кеш."""
+        """Повністю відв'язує Spotify-акаунт та прибирає все, що лишилося від останнього треку."""
         db_service.set_setting("spotify_refresh_token", "")
+        db_service.set_setting("spotify_last_state", "")
+        db_service.set_setting("spotify_vinyl_track", "")
         self._access_token = None
         self._token_expires_at = 0.0
+        self._token_retry_at = 0.0
         self._last_track_id = ""
+        self._vinyl_track_id = ""
         self._hub_active = False
-        self._cached_state = {
-            "playing": False,
-            "title": "",
-            "artist": "",
-            "track_id": "",
-            "progress_ms": 0,
-            "duration_ms": 0,
-            "ambi_rgb": [54, 48, 44],
-            "ambi2_rgb": [38, 34, 32],
-            "ambi3_rgb": [78, 66, 54],
-            "is_mono": False,
-            "bpm": 120,
-            "energy": 65,
-        }
-        if os.path.exists(settings.SPOTIFY_VINYL_PATH):
+        self._vinyl_cache.clear()
+        self._cover_cache.clear()
+        self._cached_state = self._empty_state()
+        self._applied_seq = self._poll_seq + 1  # відповіді на вже надіслані запити більше не потрібні
+        self._poll_seq = self._applied_seq
+        for path in (settings.SPOTIFY_VINYL_PATH, self._persisted_vinyl_path()):
             try:
-                os.remove(settings.SPOTIFY_VINYL_PATH)
+                os.remove(path)
             except OSError:
                 pass
         db_service.log_event("system", "spotify", "disconnect", {"status": "unlinked"})
@@ -393,6 +459,7 @@ class SpotifyService:
                 refresh_tok = body.get("refresh_token")
                 if refresh_tok:
                     db_service.set_setting("spotify_refresh_token", refresh_tok)
+                self._token_retry_at = 0.0
                 await self.fetch_current_playback(force=True)
                 return True
         except Exception as e:
@@ -400,53 +467,89 @@ class SpotifyService:
         return False
 
     async def _ensure_access_token(self) -> Optional[str]:
-        now = time.time()
-        if self._access_token and now < self._token_expires_at:
+        if self._access_token and time.time() < self._token_expires_at:
             return self._access_token
+        if self._token_lock is None:
+            self._token_lock = asyncio.Lock()
+        # Один оновлювач на всіх: Spotify може змінювати refresh_token, тож паралельні запити шкідливі
+        async with self._token_lock:
+            if self._access_token and time.time() < self._token_expires_at:
+                return self._access_token
+            return await self._refresh_access_token()
 
+    async def _refresh_access_token(self) -> Optional[str]:
+        now = time.time()
         refresh_tok = db_service.get_setting("spotify_refresh_token", "")
         cid, csec = self.client_id, self.client_secret
-        if not refresh_tok or not cid or not csec:
+        if not refresh_tok or not cid or not csec or now < self._token_retry_at:
             return None
 
-        auth_header = base64.b64encode(
-            f"{cid}:{csec}".encode()
-        ).decode()
-
-        data = {
-            "grant_type": "refresh_token",
-            "refresh_token": refresh_tok,
-        }
-        headers = {
-            "Authorization": f"Basic {auth_header}",
-            "Content-Type": "application/x-www-form-urlencoded",
-        }
-
+        auth_header = base64.b64encode(f"{cid}:{csec}".encode()).decode()
         try:
             resp = await http_pool.get().post(
                 "https://accounts.spotify.com/api/token",
-                data=data,
-                headers=headers,
+                data={"grant_type": "refresh_token", "refresh_token": refresh_tok},
+                headers={
+                    "Authorization": f"Basic {auth_header}",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
                 timeout=10.0,
             )
             if resp.status_code == 200:
                 body = resp.json()
                 self._access_token = body.get("access_token")
-                expires_in = body.get("expires_in", 3600)
-                self._token_expires_at = now + float(expires_in) - 60.0
+                self._token_expires_at = now + float(body.get("expires_in", 3600)) - 60.0
+                self._token_retry_at = 0.0
                 new_refresh = body.get("refresh_token")
                 if new_refresh:
                     db_service.set_setting("spotify_refresh_token", new_refresh)
                 return self._access_token
+
+            err_code = ""
+            try:
+                err_code = str(resp.json().get("error", ""))
+            except Exception:
+                pass
+            if err_code == "invalid_grant":
+                # Доступ відкликано в акаунті Spotify: чесно показуємо «не підключено» замість вічних спроб
+                logger.warning("Spotify access was revoked, the account must be linked again")
+                db_service.set_setting("spotify_refresh_token", "")
+                self._access_token = None
+                self._cached_state["playing"] = False
+                db_service.log_event("system", "spotify", "access_revoked", {})
+                self._emit()
+                return None
+            logger.warning("Spotify token refresh failed (HTTP %s %s)", resp.status_code, err_code)
         except Exception as refresh_err:
             logger.warning("Spotify token refresh error: %s", refresh_err)
+        self._token_retry_at = now + 20.0
         return None
+
+    async def _api(self, method: str, url: str, timeout: float = 5.0):
+        """Запит до Spotify Web API з одноразовим оновленням токена, якщо він протермінувався (401)."""
+        token = await self._ensure_access_token()
+        if not token:
+            return None
+        client = http_pool.get()
+        call = getattr(client, method.lower())
+        resp = await call(url, headers={"Authorization": f"Bearer {token}"}, timeout=timeout)
+        if resp.status_code == 401:
+            if self._access_token == token:
+                self._access_token = None
+                self._token_expires_at = 0.0
+            token = await self._ensure_access_token()
+            if not token:
+                return resp
+            resp = await call(url, headers={"Authorization": f"Bearer {token}"}, timeout=timeout)
+        return resp
 
     async def _fast_track_switch_poll(self, prev_track_id: str) -> None:
         """Fast Track Switch: адаптивне ультрашвидке опитування доки не перемкнеться track_id."""
         delays = [0.05, 0.12, 0.20, 0.30, 0.45, 0.65, 0.90, 1.20]
         for delay in delays:
             await asyncio.sleep(delay)
+            if self._rate_limited_until > time.time():
+                break
             st = await self.fetch_current_playback(force=True)
             if st.get("track_id") and st.get("track_id") != prev_track_id:
                 logger.info("Fast track switch detected new track '%s' in %.2fs", st.get("title"), delay)
@@ -455,135 +558,118 @@ class SpotifyService:
     async def _prefetch_next_queue_track(self) -> None:
         """Pre-fetch next track in queue and pre-generate vinyl RGB565 into cache."""
         try:
-            token = await self._ensure_access_token()
-            if not token:
-                return
-            headers = {"Authorization": f"Bearer {token}"}
-            client = http_pool.get()
-            resp = await client.get("https://api.spotify.com/v1/me/player/queue", headers=headers, timeout=4.0)
-            if resp.status_code == 200:
+            resp = await self._api("GET", "https://api.spotify.com/v1/me/player/queue", timeout=4.0)
+            if resp is not None and resp.status_code == 200:
                 data = resp.json()
                 queue = data.get("queue", [])
                 if queue:
                     next_item = queue[0]
                     next_tid = next_item.get("id")
-                    if next_tid and f"{next_tid}_v69" not in self._vinyl_cache:
+                    if next_tid and next_tid not in self._vinyl_cache:
                         images = (next_item.get("album") or {}).get("images", [])
                         art_url = images[1].get("url") if len(images) > 1 else (images[0].get("url") if images else "")
                         if art_url:
-                            art_resp = await client.get(art_url, timeout=5.0)
+                            art_resp = await http_pool.get().get(art_url, timeout=5.0)
                             if art_resp.status_code == 200:
-                                v_bytes, a1, a2, a3, mono = await asyncio.to_thread(
-                                    self._create_vinyl_art_bytes, art_resp.content, 120, 65
-                                )
-                                if len(self._vinyl_cache) > 12:
-                                    self._vinyl_cache.pop(next(iter(self._vinyl_cache)))
-                                self._vinyl_cache[f"{next_tid}_v69"] = (v_bytes, a1, a2, a3, mono)
+                                await asyncio.to_thread(self._render_art, next_tid, art_resp.content, 120, 65)
                                 logger.info("Pre-cached vinyl for next queue track: %s (%s)", next_item.get("name"), next_tid)
         except Exception as q_err:
             logger.debug("Spotify queue prefetch error: %s", q_err)
 
+    def _explain_failure(self, resp) -> str:
+        status = getattr(resp, "status_code", 0)
+        if resp is None or status == 401:
+            return "Spotify не підключено. Увійдіть ще раз"
+        if status == 403:
+            return "Spotify дозволяє керування лише з Premium"
+        if status == 404:
+            return "Немає активного пристрою. Відкрийте Spotify на телефоні чи комп'ютері"
+        if status == 429:
+            return "Spotify просить зачекати хвилину"
+        return "Spotify не відповів, спробуйте ще раз"
+
     async def seek_track(self, position_ms: int) -> bool:
         """Перемотує поточний трек на позицію position_ms (Spotify Player Seek API)."""
-        token = await self._ensure_access_token()
-        if not token:
-            return False
-
-        headers = {"Authorization": f"Bearer {token}"}
-        client = http_pool.get()
-        url = f"https://api.spotify.com/v1/me/player/seek?position_ms={max(0, int(position_ms))}"
+        position_ms = max(0, int(position_ms))
+        self.last_action_error = ""
         try:
-            resp = await client.put(url, headers=headers, timeout=5.0)
-            ok = resp.status_code in (200, 204)
+            resp = await self._api("PUT", f"https://api.spotify.com/v1/me/player/seek?position_ms={position_ms}")
+            ok = resp is not None and resp.status_code in (200, 204)
             if ok:
-                self._cached_state["progress_ms"] = max(0, int(position_ms))
-                self._last_poll_time = time.time()
-                try:
-                    from app.core.events import realtime_hub
-                    cur_st = self.get_cached_state()
-                    realtime_hub.emit_to_dashboards({"type": "spotify", "spotify": cur_st})
-                    realtime_hub.emit_spotify_to_box(cur_st)
-                except Exception as emit_err:
-                    logger.debug("Spotify seek broadcast error: %s", emit_err)
+                self._cached_state["progress_ms"] = position_ms
+                self._progress_ts = time.time()
+                self._applied_seq = self._poll_seq  # відповіді, надіслані до перемотки, вже застарілі
+                self._poll_seq += 1
+                self._emit()
+            else:
+                self.last_action_error = self._explain_failure(resp)
             return ok
         except Exception as e:
             logger.warning("Spotify seek error: %s", e)
+            self.last_action_error = self._explain_failure(None) if not self.is_linked() else "Spotify не відповів, спробуйте ще раз"
             return False
 
     async def player_action(self, action: str) -> bool:
-        token = await self._ensure_access_token()
-        if not token:
-            return False
-
-        headers = {"Authorization": f"Bearer {token}"}
-        client = http_pool.get()
-
         endpoint_map = {
             "next": ("POST", "https://api.spotify.com/v1/me/player/next"),
             "previous": ("POST", "https://api.spotify.com/v1/me/player/previous"),
             "play": ("PUT", "https://api.spotify.com/v1/me/player/play"),
             "pause": ("PUT", "https://api.spotify.com/v1/me/player/pause"),
         }
-
+        self.last_action_error = ""
         if action not in endpoint_map:
             return False
+        if not await self._ensure_access_token():
+            self.last_action_error = self._explain_failure(None)
+            return False
 
-        # ⚡️ Миттєве оптимістичне оновлення кешу та пуш (Sub-5ms реакція на клік)
+        # Оптимістичне оновлення: лампа й Студія реагують на клік одразу, не чекаючи відповіді Spotify
         now = time.time()
         self._action_lock_until = now + 2.5
+        self._cached_state["progress_ms"] = self.get_cached_state().get("progress_ms", 0)
+        self._progress_ts = now
         if action == "pause":
-            if self._cached_state.get("playing") and self._last_poll_time > 0:
-                elapsed_ms = int((now - self._last_poll_time) * 1000)
-                orig_prog = self._cached_state.get("progress_ms", 0)
-                dur = self._cached_state.get("duration_ms", 0)
-                cur_prog = orig_prog + elapsed_ms
-                self._cached_state["progress_ms"] = min(cur_prog, dur) if dur > 0 else cur_prog
             self._cached_state["playing"] = False
-            self._last_poll_time = now
         elif action == "play":
             self._cached_state["playing"] = True
-            self._last_poll_time = now
-        elif action in ("next", "previous"):
+        else:
             self._action_lock_until = now + 2.0
+            self._switch_from_track = self._last_track_id
             self._cached_state["progress_ms"] = 0
             self._cached_state["playing"] = True
-            self._last_poll_time = now
-
-        try:
-            from app.core.events import realtime_hub
-            cur_st = self.get_cached_state()
-            realtime_hub.emit_to_dashboards({"type": "spotify", "spotify": cur_st})
-            realtime_hub.emit_spotify_to_box(cur_st)
-        except Exception as emit_err:
-            logger.debug("Spotify optimistic broadcast error: %s", emit_err)
+        self._emit()
 
         method, url = endpoint_map[action]
         try:
-            if method == "POST":
-                resp = await client.post(url, headers=headers, timeout=5.0)
-            else:
-                resp = await client.put(url, headers=headers, timeout=5.0)
-            ok = resp.status_code in (200, 204)
-            if not ok and action == "play" and resp.status_code == 404:
-                # Waking up idle Spotify device if 404 No Active Device
+            resp = await self._api(method, url)
+            ok = resp is not None and resp.status_code in (200, 204)
+            if not ok and action == "play" and resp is not None and resp.status_code == 404:
+                # Жоден пристрій не активний: вмикаємо перший доступний
                 try:
-                    dev_resp = await client.get("https://api.spotify.com/v1/me/player/devices", headers=headers, timeout=4.0)
-                    if dev_resp.status_code == 200:
-                        devices = dev_resp.json().get("devices", [])
-                        if devices:
-                            dev_id = devices[0].get("id")
-                            if dev_id:
-                                retry_resp = await client.put(f"https://api.spotify.com/v1/me/player/play?device_id={dev_id}", headers=headers, timeout=5.0)
-                                ok = retry_resp.status_code in (200, 204)
-                                logger.info("Spotify resume fallback to device %s (status %s)", dev_id, retry_resp.status_code)
+                    dev_resp = await self._api("GET", "https://api.spotify.com/v1/me/player/devices", timeout=4.0)
+                    devices = dev_resp.json().get("devices", []) if dev_resp is not None and dev_resp.status_code == 200 else []
+                    dev_id = devices[0].get("id") if devices else None
+                    if dev_id:
+                        retry_resp = await self._api("PUT", f"https://api.spotify.com/v1/me/player/play?device_id={dev_id}")
+                        ok = retry_resp is not None and retry_resp.status_code in (200, 204)
+                        logger.info("Spotify resume on device %s: ok=%s", dev_id, ok)
                 except Exception as dev_err:
                     logger.warning("Spotify device resume fallback error: %s", dev_err)
-            if ok and action in ("next", "previous"):
-                asyncio.create_task(self._fast_track_switch_poll(self._last_track_id))
-            return ok
+            if ok:
+                if action in ("next", "previous"):
+                    spawn(self._fast_track_switch_poll(self._last_track_id))
+                return True
+            self.last_action_error = self._explain_failure(resp)
         except Exception as action_err:
             logger.warning("Spotify player action HTTP error for '%s': %s", action, action_err)
-            return False
+            self.last_action_error = "Spotify не відповів, спробуйте ще раз"
+
+        # Не вийшло: скасовуємо оптимістичний стан і показуємо справжній
+        self._action_lock_until = 0.0
+        self._switch_from_track = ""
+        await self.fetch_current_playback(force=True)
+        self._emit()
+        return False
 
     @staticmethod
     def _create_vinyl_art_bytes(album_img_bytes: bytes, bpm: int = 120, energy: int = 65) -> Tuple[bytes, List[int], List[int], List[int], bool]:
@@ -596,7 +682,6 @@ class SpotifyService:
 
         lut = _get_vinyl_lut()
         dist = lut["dist"]
-        theta = lut["theta"]
         sheen = lut["sheen"]
         spindle_mask = lut["spindle_mask"]
         ring_mask = lut["ring_mask"]
@@ -616,25 +701,10 @@ class SpotifyService:
         ambi2_rgb = [38, 34, 32]
         ambi3_rgb = [78, 66, 54]
         is_mono = False
-        blur_bytes = b"\x00" * 2048
 
         try:
             with Image.open(io.BytesIO(album_img_bytes)) as raw_img:
                 raw_rgb = raw_img.convert("RGB")
-
-                # Apple Music / Canvas style blurred cover art background (32x32 RGB565 = 2048 bytes)
-                try:
-                    blur_img = raw_rgb.resize((32, 32), Image.Resampling.BILINEAR)
-                    blur_img = blur_img.filter(ImageFilter.GaussianBlur(radius=2.5))
-                    blur_img = ImageEnhance.Color(blur_img).enhance(1.25)
-                    blur_arr = np.asarray(blur_img, dtype=np.uint16)
-                    br = (blur_arr[:, :, 0] & 0xF8) << 8
-                    bg = (blur_arr[:, :, 1] & 0xFC) << 3
-                    bb = blur_arr[:, :, 2] >> 3
-                    blur_rgb565 = br | bg | bb
-                    blur_bytes = blur_rgb565.astype(">u2").tobytes()
-                except Exception as blur_err:
-                    logger.debug("Spotify blur texture generation fallback: %s", blur_err)
 
                 enhanced = raw_rgb
                 enhanced = ImageEnhance.Contrast(enhanced).enhance(1.15)
@@ -817,9 +887,46 @@ class SpotifyService:
         inside_mask = (dist <= 67.0)
         rgb565[(rgb565 == 0) & inside_mask] = 0x0821  # мінімальний оксамитовий чорний RGB565
 
-        raw_bytes = rgb565.astype(">u2").tobytes()
-        bundle_bytes = raw_bytes + blur_bytes
-        return bundle_bytes, ambi_rgb, ambi2_rgb, ambi3_rgb, is_mono
+        return rgb565.astype(">u2").tobytes(), ambi_rgb, ambi2_rgb, ambi3_rgb, is_mono
+
+    @staticmethod
+    def _create_cover_bytes(album_img_bytes: bytes) -> bytes:
+        """Обкладинка на весь екран лампи: 240x240 RGB565, 115200 байтів. Дизеринг прибирає смуги на плавних переходах."""
+        import numpy as np
+
+        with Image.open(io.BytesIO(album_img_bytes)) as raw:
+            img = ImageOps.fit(raw.convert("RGB"), (240, 240), method=Image.Resampling.LANCZOS)
+        img = img.filter(ImageFilter.UnsharpMask(radius=0.8, percent=60, threshold=2))
+        bayer = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]], dtype=np.uint16)
+        noise = np.tile(bayer, (60, 60))
+        rgb = np.asarray(img, dtype=np.uint16)
+        r = np.minimum(rgb[:, :, 0] + noise // 2, 255) >> 3
+        g = np.minimum(rgb[:, :, 1] + noise // 4, 255) >> 2
+        b = np.minimum(rgb[:, :, 2] + noise // 2, 255) >> 3
+        return ((r << 11) | (g << 5) | b).astype(">u2").tobytes()
+
+    def _render_art(self, track_id: str, art: bytes, bpm: int, energy: int) -> Tuple[bytes, List[int], List[int], List[int], bool]:
+        """Малює з одного завантаження і платівку, і обкладинку на весь екран."""
+        entry = self._create_vinyl_art_bytes(art, bpm, energy)
+        if track_id:
+            self._remember(self._vinyl_cache, track_id, entry)
+            try:
+                self._remember(self._cover_cache, track_id, self._create_cover_bytes(art))
+            except Exception as err:
+                logger.warning("Full cover render error: %s", err)
+        return entry
+
+    async def ensure_cover_ready(self, track_id: str = "") -> Optional[bytes]:
+        """Обкладинка поточного треку на весь екран. Для іншого треку не віддаємо нічого, щоб лампа не показала чужу."""
+        current = str(self._cached_state.get("track_id") or "")
+        if not current or (track_id and track_id != current):
+            return None
+        if current not in self._cover_cache:
+            art = await self._download_cover_image([str(self._cached_state.get("cover_url") or "")])
+            if not art:
+                return None
+            self._remember(self._cover_cache, current, await asyncio.to_thread(self._create_cover_bytes, art))
+        return self._cover_cache.get(current)
 
     async def _fetch_track_bpm(self, track_id: str, title: str, artist: str) -> int:
         """Отримує точний BPM треку через Deezer API або повертає значення за замовчуванням (120)."""
@@ -864,205 +971,189 @@ class SpotifyService:
         arc = int(math.sin(prog_frac * math.pi) * 25.0)
         return min(95, max(25, base + arc))
 
+    @staticmethod
+    def _parse_player(data: Dict[str, Any]) -> Dict[str, Any]:
+        """Зводить трек, подкаст або локальний файл зі Spotify API до одного вигляду."""
+        item = data.get("item") or {}
+        show = item.get("show") or {}
+        images = (item.get("album") or {}).get("images") or item.get("images") or show.get("images") or []
+        urls = [im.get("url", "") for im in images if im.get("url")]
+        # 300x300 (друге зображення) достатньо для платівки 136 px і вантажиться швидше
+        cover = urls[1] if len(urls) > 1 else (urls[0] if urls else "")
+        artists = [a.get("name", "") for a in item.get("artists") or [] if a.get("name")]
+        track_id = item.get("id") or ""
+        if not track_id and item.get("uri"):
+            import zlib
+            track_id = f"local{zlib.crc32(str(item['uri']).encode('utf-8')) & 0xFFFFFFFF:08x}"
+        return {
+            "track_id": str(track_id)[:32],
+            "title": str(item.get("name") or "")[:120],
+            "artist": (", ".join(artists) or str(show.get("name") or ""))[:90],
+            "cover_url": cover,
+            "cover_candidates": [cover] + [u for u in urls if u != cover] if cover else [],
+            "progress_ms": int(data.get("progress_ms") or 0),
+            "duration_ms": int(item.get("duration_ms") or 0),
+            "playing": bool(data.get("is_playing", False)),
+        }
+
     async def fetch_current_playback(self, force: bool = False) -> Dict[str, Any]:
-        """Опитує офіційний Spotify API про поточний трек із захистом від rate-limit."""
+        """Опитує Spotify про поточний трек. Частоту обмежує _last_poll_time, прогрес рахується від _progress_ts."""
         if not self.is_linked():
             return self.get_cached_state()
 
         now = time.time()
-        # 1. Перевірка на активний Spotify rate-limit cooldown
         if self._rate_limited_until > now:
-            if self._cached_state.get("playing"):
-                self._cached_state["playing"] = False
-                try:
-                    from app.core.events import realtime_hub
-                    cur_st = self.get_cached_state()
-                    realtime_hub.emit_spotify_to_box(cur_st)
-                    asyncio.create_task(realtime_hub.broadcast_to_dashboards({"type": "spotify", "spotify": cur_st}))
-                except Exception:
-                    pass
             return self.get_cached_state()
 
         min_poll_interval = 3.5 if (self._cached_state.get("playing") or self._hub_active) else 7.0
         if not force and (now - self._last_poll_time < min_poll_interval):
             return self.get_cached_state()
         self._last_poll_time = now
-
-        token = await self._ensure_access_token()
-        if not token:
-            return self.get_cached_state()
+        self._poll_seq += 1
+        seq = self._poll_seq
 
         try:
-            resp = await http_pool.get().get(
-                "https://api.spotify.com/v1/me/player",
-                headers={"Authorization": f"Bearer {token}"},
-                timeout=4.5,
+            resp = await self._api(
+                "GET", "https://api.spotify.com/v1/me/player?additional_types=track,episode", timeout=4.5
             )
+            if resp is None or seq <= self._applied_seq:
+                return self.get_cached_state()
 
-            # Обробка 429 Too Many Requests (Spotify Quota Exceeded)
             if resp.status_code == 429:
-                retry_after = int(resp.headers.get("Retry-After", 60))
-                self._rate_limited_until = now + retry_after
-                logger.warning("Spotify API 429 Rate Limit! Cooldown for %d seconds", retry_after)
-                prev_playing = self._cached_state.get("playing", False)
-                self._cached_state["playing"] = False
-                if prev_playing:
-                    try:
-                        from app.core.events import realtime_hub
-                        cur_st = self.get_cached_state()
-                        realtime_hub.emit_to_dashboards({"type": "spotify", "spotify": cur_st})
-                        realtime_hub.emit_spotify_to_box(cur_st)
-                    except Exception:
-                        pass
-                return self.get_cached_state()
-
-            if resp.status_code == 204 or not resp.content:
-                if time.time() < self._action_lock_until:
-                    return self.get_cached_state()
-                prev_playing = self._cached_state.get("playing", False)
-                self._cached_state["playing"] = False
-                if prev_playing:
-                    try:
-                        from app.core.events import realtime_hub
-                        cur_st = self.get_cached_state()
-                        realtime_hub.emit_to_dashboards({"type": "spotify", "spotify": cur_st})
-                        realtime_hub.emit_spotify_to_box(cur_st)
-                    except Exception as emit_err:
-                        logger.debug("Spotify 204 pause state emit error: %s", emit_err)
-                return self.get_cached_state()
-
-            if resp.status_code == 200:
-                self._rate_limited_until = 0.0
-                data = resp.json()
-                item = data.get("item") or {}
-                track_id = item.get("id") or ""
-                api_playing = bool(data.get("is_playing", False))
-                if now < self._action_lock_until:
-                    is_playing = self._cached_state.get("playing", api_playing)
-                else:
-                    is_playing = api_playing
-
-                title = item.get("name", "")
-                artists = [a.get("name", "") for a in item.get("artists", []) if a.get("name")]
-                artist = ", ".join(artists) if artists else ""
-                progress_ms = int(data.get("progress_ms", 0))
-                duration_ms = int(item.get("duration_ms", 0))
-
-                images = (item.get("album") or {}).get("images", [])
-                # Оптимізація 300x300 preview (images[1]) для блискавичного скачування (< 40 мс)
-                art_url = images[1].get("url") if len(images) > 1 else (images[0].get("url") if images else "")
-
-                cache_key = f"{track_id}_v69"
-                # Якщо змінився трек, немає в кеші або зник файл вінілу в RAM — Two-Phase Fast Track Push
-                vinyl_missing = not os.path.exists(settings.SPOTIFY_VINYL_PATH)
-                track_changed = bool(track_id and (track_id != self._last_track_id or cache_key not in self._vinyl_cache or vinyl_missing))
-                new_vinyl_bytes = None
-                if track_changed:
-                    self._last_track_id = track_id
-                    # Phase 0: Миттєвий Metadata Push у WebSocket лампи (назва, виконавець, скидання затримки)
-                    self._cached_state.update({
-                        "playing": is_playing,
-                        "title": title[:120],
-                        "artist": artist[:90],
-                        "track_id": track_id[:32],
-                        "cover_url": art_url,
-                        "progress_ms": progress_ms,
-                        "duration_ms": duration_ms,
-                        "bpm": self._bpm_cache.get(track_id, 120),
-                        "energy": 55,
-                    })
-                    try:
-                        from app.core.events import realtime_hub
-                        cur_st = self.get_cached_state()
-                        realtime_hub.emit_to_dashboards({"type": "spotify", "spotify": cur_st})
-                        realtime_hub.emit_spotify_to_box(cur_st)
-                    except Exception as p_imm_err:
-                        logger.debug("Immediate metadata push to box error: %s", p_imm_err)
-
-                    if cache_key in self._vinyl_cache:
-                        vinyl_bytes, ambi, ambi2, ambi3, is_mono = self._vinyl_cache[cache_key]
-                        self._last_ambi3_rgb = ambi3
-                        self._last_ambi_rgb = ambi
-                        self._last_ambi2_rgb = ambi2
-                        self._last_is_mono = is_mono
-                        new_vinyl_bytes = vinyl_bytes
-                        await asyncio.to_thread(self._write_vinyl_atomic, vinyl_bytes)
-                    else:
-                        if art_url:
-                            # Паралельне завантаження обкладинки (з фолбеком розмірів) та реального BPM (Deezer)
-                            art_candidates = [art_url] + [im.get("url", "") for im in images if im.get("url")]
-                            art_task = self._download_cover_image(art_candidates)
-                            bpm_task = self._fetch_track_bpm(track_id, title, artist)
-                            art_bytes, track_bpm = await asyncio.gather(art_task, bpm_task, return_exceptions=True)
-                            if isinstance(track_bpm, Exception) or not isinstance(track_bpm, int):
-                                track_bpm = self._bpm_cache.get(track_id, 120)
-                            track_energy = self._calc_song_energy(track_bpm, progress_ms, duration_ms)
-
-                            if not isinstance(art_bytes, Exception) and isinstance(art_bytes, (bytes, bytearray)) and len(art_bytes) > 0:
-                                vinyl_bytes, ambi, ambi2, ambi3, is_mono = await asyncio.to_thread(
-                                    self._create_vinyl_art_bytes, bytes(art_bytes), track_bpm, track_energy
-                                )
-                                self._last_ambi3_rgb = ambi3
-                                self._last_ambi_rgb = ambi
-                                self._last_ambi2_rgb = ambi2
-                                self._last_is_mono = is_mono
-                                new_vinyl_bytes = vinyl_bytes
-                                if len(self._vinyl_cache) > 12:
-                                    self._vinyl_cache.pop(next(iter(self._vinyl_cache)))
-                                self._vinyl_cache[cache_key] = (vinyl_bytes, ambi, ambi2, ambi3, is_mono)
-                                await asyncio.to_thread(self._write_vinyl_atomic, vinyl_bytes)
-                                self._last_vinyl_error = ""
-                                memory_guard.schedule_lazy_trim(5.0)
-
-                    # Оновлюємо стан новими кольорами
-                    self._cached_state["ambi_rgb"] = self._last_ambi_rgb
-                    self._cached_state["ambi2_rgb"] = self._last_ambi2_rgb
-                    self._cached_state["ambi3_rgb"] = self._last_ambi3_rgb
-                    self._cached_state["is_mono"] = self._last_is_mono
-
-                    # Phase 1: Push бінарного вінілу та стану з кольорами у відкритий WebSocket лампи
-                    try:
-                        from app.core.events import realtime_hub
-                        cur_st = self.get_cached_state()
-                        realtime_hub.emit_to_dashboards({"type": "spotify", "spotify": cur_st})
-                        realtime_hub.emit_spotify_to_box(cur_st)
-                        if new_vinyl_bytes:
-                            asyncio.create_task(realtime_hub.send_bytes_to_box(new_vinyl_bytes))
-                    except Exception as p_err:
-                        logger.debug("Vinyl and state push to box error: %s", p_err)
-
-                    asyncio.create_task(self._prefetch_next_queue_track())
-
-                # Швидкий розрахунок енергії з кешу або дефолту 120 (0 ms блокування)
-                bpm = self._bpm_cache.get(track_id, 120)
-                energy = self._calc_song_energy(bpm, progress_ms, duration_ms)
-
-                prev_playing = self._cached_state.get("playing", False)
-                self._cached_state["playing"] = is_playing
-                self._cached_state["progress_ms"] = progress_ms
-                self._cached_state["duration_ms"] = duration_ms
-                self._cached_state["bpm"] = bpm
-                self._cached_state["energy"] = energy
-
                 try:
-                    from app.core.events import realtime_hub
-                    cur_st = self.get_cached_state()
-                    realtime_hub.emit_to_dashboards({"type": "spotify", "spotify": cur_st})
-                    if track_changed or (is_playing != prev_playing):
-                        realtime_hub.emit_spotify_to_box(cur_st)
-                    if track_changed:
-                        import orjson
-                        save_st = dict(cur_st)
-                        save_st["playing"] = False
-                        db_service.set_setting("spotify_last_state", orjson.dumps(save_st).decode("utf-8"))
-                except Exception as emit_err:
-                    logger.debug("Spotify state emit error: %s", emit_err)
-
+                    retry_after = min(3600, max(1, int(float(resp.headers.get("Retry-After", 60)))))
+                except (TypeError, ValueError):
+                    retry_after = 60
+                # Музика при цьому грає далі, тому стан не чіпаємо
+                self._rate_limited_until = time.time() + retry_after
+                logger.warning("Spotify API 429 Rate Limit! Cooldown for %d seconds", retry_after)
                 return self.get_cached_state()
+
+            if resp.status_code == 204 or (resp.status_code == 200 and not resp.content):
+                self._applied_seq = seq
+                if time.time() >= self._action_lock_until:
+                    self._set_paused()
+                return self.get_cached_state()
+
+            if resp.status_code != 200:
+                logger.debug("Spotify player returned HTTP %s", resp.status_code)
+                return self.get_cached_state()
+
+            self._applied_seq = seq
+            await self._apply_player(self._parse_player(resp.json()), (now + time.time()) / 2.0)
         except Exception as e:
             logger.warning("Spotify playback poll error: %s", e)
 
         return self.get_cached_state()
+
+    def _set_paused(self) -> None:
+        if not self._cached_state.get("playing"):
+            return
+        self._cached_state["progress_ms"] = self.get_cached_state().get("progress_ms", 0)
+        self._cached_state["playing"] = False
+        self._progress_ts = time.time()
+        self._emit()
+
+    async def _apply_player(self, cur: Dict[str, Any], measured_at: float) -> None:
+        """Застосовує відповідь Spotify: спершу назва й прогрес, потім обкладинка та кольори."""
+        track_id = cur["track_id"]
+        locked = time.time() < self._action_lock_until
+        if not track_id:
+            # Реклама або приватний сеанс: назви немає, лишаємо останній трек на паузі
+            if not locked:
+                self._set_paused()
+            return
+        if locked and track_id == self._switch_from_track and cur["progress_ms"] > 3000:
+            return  # Spotify ще не встиг перемкнути трек, це дані про попередній
+        if track_id != self._switch_from_track:
+            self._switch_from_track = ""
+
+        was_playing = bool(self._cached_state.get("playing"))
+        is_playing = was_playing if locked else cur["playing"]
+        expected_ms = self.get_cached_state().get("progress_ms", 0)
+        track_changed = track_id != self._last_track_id
+        bpm = self._bpm_cache.get(track_id, 120)
+
+        self._last_track_id = track_id
+        self._cached_state.update({
+            "playing": is_playing,
+            "title": cur["title"],
+            "artist": cur["artist"],
+            "track_id": track_id,
+            "cover_url": cur["cover_url"],
+            "progress_ms": cur["progress_ms"],
+            "duration_ms": cur["duration_ms"],
+            "bpm": bpm,
+            "energy": self._calc_song_energy(bpm, cur["progress_ms"], cur["duration_ms"]),
+        })
+        self._progress_ts = measured_at
+        seeked = is_playing and abs(cur["progress_ms"] - expected_ms) > 2500
+        self._emit(to_box=track_changed or is_playing != was_playing or seeked)
+
+        if track_changed:
+            self._art_retry_at = 0.0
+            self._art_fail_count = 0
+        vinyl_missing = self._vinyl_track_id != track_id or not os.path.exists(settings.SPOTIFY_VINYL_PATH)
+        if vinyl_missing and cur["cover_url"] and time.time() >= self._art_retry_at:
+            await self._refresh_vinyl(cur)
+        elif track_changed and not cur["cover_url"]:
+            empty = self._empty_state()
+            self._apply_vinyl_colors(empty["ambi_rgb"], empty["ambi2_rgb"], empty["ambi3_rgb"], False)
+            self._emit()
+        if track_changed:
+            self._save_last_state()
+            spawn(self._prefetch_next_queue_track())
+
+    async def _refresh_vinyl(self, cur: Dict[str, Any]) -> None:
+        """Готує платівку поточного треку (кеш або рендер) і надсилає її на лампу разом із кольорами."""
+        track_id = cur["track_id"]
+        entry = self._vinyl_cache.get(track_id)
+        if entry is None:
+            art_bytes, track_bpm = await asyncio.gather(
+                self._download_cover_image(cur["cover_candidates"]),
+                self._fetch_track_bpm(track_id, cur["title"], cur["artist"]),
+                return_exceptions=True,
+            )
+            if not isinstance(track_bpm, int):
+                track_bpm = self._bpm_cache.get(track_id, 120)
+            if isinstance(art_bytes, (bytes, bytearray)) and art_bytes:
+                energy = self._calc_song_energy(track_bpm, cur["progress_ms"], cur["duration_ms"])
+                try:
+                    entry = await asyncio.to_thread(self._render_art, track_id, bytes(art_bytes), track_bpm, energy)
+                except Exception as err:
+                    self._last_vinyl_error = f"render_{type(err).__name__}: {err}"[:120]
+                    logger.warning("Vinyl render error: %s", err)
+            if entry is None:
+                # Обкладинка не завантажилась: пробуємо пізніше, а не з кожним опитуванням
+                self._art_fail_count += 1
+                self._art_retry_at = time.time() + min(300.0, 10.0 * (2 ** min(self._art_fail_count, 5)))
+                return
+            memory_guard.schedule_lazy_trim(5.0)
+
+        if self._cached_state.get("track_id") != track_id:
+            return  # трек уже інший, ця платівка лишається в кеші
+        self._art_fail_count = 0
+        self._last_vinyl_error = ""
+        await self._store_vinyl(track_id, entry[0])
+        self._cached_state["bpm"] = self._bpm_cache.get(track_id, 120)
+        self._apply_vinyl_colors(*entry[1:])
+        self._emit()
+        try:
+            from app.core.events import realtime_hub
+            realtime_hub.emit_vinyl_to_box(entry[0])
+        except Exception as p_err:
+            logger.debug("Vinyl push to box error: %s", p_err)
+        self._save_last_state()
+
+    def next_poll_delay(self) -> float:
+        """Через скільки секунд варто опитати Spotify знову: під кінець пісні швидше, щоб зловити зміну треку."""
+        if not self._cached_state.get("playing"):
+            return 7.0
+        st = self.get_cached_state()
+        left = (st.get("duration_ms", 0) - st.get("progress_ms", 0)) / 1000.0
+        if st.get("duration_ms", 0) > 0 and left < 3.5:
+            return max(1.0, left + 0.4)
+        return 3.5
 
     async def get_sync_state(
         self,
@@ -1090,59 +1181,18 @@ class SpotifyService:
 
         return await self.fetch_current_playback()
 
-    def get_lyric_offset_ms(self) -> int:
-        """Повертає час випередження слів пісні в мс (за замовчуванням 150 мс для точної синхронізації без поспіху)."""
-        try:
-            val = db_service.get_setting("spotify_lyric_offset_ms", "150")
-            offset = int(val)
-            # Якщо в базі збереглося старе завищене значення (наприклад, 2500 мс), скидаємо до 150 мс
-            if offset > 800 or offset < -800:
-                offset = 150
-                db_service.set_setting("spotify_lyric_offset_ms", "150")
-            return offset
-        except Exception:
-            return 150
-
-    def set_lyric_offset_ms(self, offset_ms: int) -> None:
-        """Зберігає налаштування випередження тексту пісні у SQLite WAL."""
-        db_service.set_setting("spotify_lyric_offset_ms", str(int(offset_ms)))
-        self._last_pushed_lyric = ""
-        self._ensure_lyrics_sync_task()
-
-    def _ensure_lyrics_sync_task(self) -> None:
-        pass
-
-    async def _lyrics_sync_loop(self) -> None:
-        pass
-
-    async def _fetch_lyrics(self, track_id: str, title: str, artist: str, duration_sec: int) -> None:
-        pass
-
-    def _get_active_lyric(self, progress_ms: int) -> str:
-        return ""
-
-    def get_cached_state(self, include_lyrics: bool = False) -> Dict[str, Any]:
+    def get_cached_state(self) -> Dict[str, Any]:
         st = dict(self._cached_state)
         st["linked"] = self.is_linked()
-        try:
-            st["bg_style"] = int(db_service.get_setting("spotify_bg_style", "0") or 0)
-        except Exception:
-            st["bg_style"] = 0
-        if st.get("playing") and self._last_poll_time > 0:
-            elapsed_ms = int((time.time() - self._last_poll_time) * 1000)
-            orig_prog = st.get("progress_ms", 0)
+        if st.get("playing") and self._progress_ts > 0:
+            elapsed_ms = max(0, int((time.time() - self._progress_ts) * 1000))
+            cur_prog = st.get("progress_ms", 0) + elapsed_ms
             dur = st.get("duration_ms", 0)
-            if dur > 0:
-                cur_prog = orig_prog + elapsed_ms
-                if cur_prog >= dur:
-                    st["playing"] = False
-                    st["progress_ms"] = dur
-                    self._cached_state["playing"] = False
-                    self._cached_state["progress_ms"] = dur
-                else:
-                    st["progress_ms"] = cur_prog
-            else:
-                st["progress_ms"] = orig_prog + elapsed_ms
+            if dur > 0 and cur_prog >= dur:
+                # Трек дограв: чекаємо на наступний, і лише якщо відповіді довго немає, показуємо паузу
+                st["playing"] = cur_prog < dur + self.END_OF_TRACK_GRACE_MS
+                cur_prog = dur
+            st["progress_ms"] = cur_prog
         return st
 
 

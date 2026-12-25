@@ -113,37 +113,54 @@ class MemoryAndStorageGuard:
         return total
 
     def enforce_quota(self) -> int:
-        files: List[Tuple[float, int, str]] = []
-        total_bytes = 0
-        for root, _, filenames in os.walk(settings.STORAGE_DIR):
-            for f in filenames:
-                if f.endswith((".db", ".db-wal", ".db-shm", "latest_firmware.bin")):
-                    continue
-                full_path = os.path.join(root, f)
-                try:
-                    st = os.stat(full_path)
-                    total_bytes += st.st_size
-                    files.append((st.st_mtime, st.st_size, full_path))
-                except OSError:
-                    pass
-
-        self._cached_disk_bytes = total_bytes
-        self._initialized = True
+        """
+        Звільняє місце лише за рахунок того, що можна відтворити або зайвого:
+        тимчасові файли, мініатюри, файли без запису в галереї, а вже потім найстаріші гіфки.
+        Базу, резервні копії, прошивки, звуки й поточну заставку не чіпає ніколи.
+        """
+        total_bytes = self.recalculate_disk_usage()
         if total_bytes <= settings.MAX_STORAGE_BYTES:
             return 0
 
-        files.sort(key=lambda x: x[0])
+        from app.core.logger import logger
+        from app.services.database_service import db_service
+        saver = str(db_service.get_setting("active_saver_name", "") or "")
+        known = {m["name"] for m in db_service.list_custom_media()}
+
+        candidates: List[Tuple[int, float, int, str, str]] = []  # (черга, час, розмір, шлях, назва в галереї)
+        for root, _, filenames in os.walk(settings.STORAGE_DIR):
+            in_gallery = os.path.normcase(os.path.abspath(root)) == os.path.normcase(os.path.abspath(settings.STICKERS_DIR))
+            for fname in filenames:
+                path = os.path.join(root, fname)
+                name = os.path.splitext(fname)[0]
+                if fname.endswith(".tmp") or (in_gallery and fname.endswith("_thumb.png")):
+                    rank, media = 0, ""
+                elif in_gallery and fname.endswith(".mbx") and name not in known:
+                    rank, media = 1, ""
+                elif in_gallery and fname.endswith(".mbx") and name != saver:
+                    rank, media = 2, name
+                else:
+                    continue
+                try:
+                    st = os.stat(path)
+                    candidates.append((rank, st.st_mtime, st.st_size, path, media))
+                except OSError:
+                    pass
+
         removed_bytes = 0
         target_bytes = int(settings.MAX_STORAGE_BYTES * 0.80)
-        for _, size, path in files:
+        for _, _, size, path, media in sorted(candidates):
+            if total_bytes <= target_bytes:
+                break
             try:
                 os.remove(path)
-                total_bytes -= size
-                removed_bytes += size
-                if total_bytes <= target_bytes:
-                    break
             except OSError:
-                pass
+                continue
+            total_bytes -= size
+            removed_bytes += size
+            if media:
+                db_service.delete_custom_media(media)
+                logger.warning("Storage limit reached, removed the oldest gallery item: %s", media)
 
         self._cached_disk_bytes = total_bytes
         return removed_bytes

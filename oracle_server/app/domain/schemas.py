@@ -20,10 +20,10 @@ class BoxTelemetryPayload(BaseModel):
     t_beep: bool = True
     t_prof: Optional[int] = 0
     dnd: bool = False
-    pomo: bool = False
-    pomo_rem: int = 0
-    pomo_brk: bool = False
-    pomo_dur: int = 25
+    tmr: bool = False    # таймер запущено
+    tmr_s: int = 0       # скільки секунд лишилось
+    tmr_p: bool = False  # на паузі
+    tmr_m: int = 0       # обрана тривалість, хв
     sleep_m: int = 0
     media_m: int = 0
     scr: int = 0
@@ -33,7 +33,6 @@ class BoxTelemetryPayload(BaseModel):
     heap: int = 0
     psram_free: int = 0
     ack: bool = False
-    ping: int = 0  # 2..6 = натиснута фізична кнопка реакції на лампі
     sp_act: int = 0 # 1: next, 2: prev, 3: play_pause від кнопок лампи
     rst: Optional[str] = "UNKNOWN" # Причина останнього перезапуску ESP32
     alarm_off: bool = False # Будильник вимкнено фізичною кнопкою на шкатулці
@@ -56,18 +55,25 @@ class BoxTelemetryPayload(BaseModel):
     led_off: Optional[int] = 0
     led_rev: Optional[bool] = False
     led_ma: Optional[int] = 2000
+    spd: Optional[int] = None         # Швидкість ефектів 1..100
+    rgbw: Optional[List[int]] = None  # Свій колір [R, G, B, W]
     t_off: Optional[float] = -0.8
     h_off: Optional[float] = 0.0
     p_off: Optional[float] = 0.0
     up: Optional[int] = 0       # Аптайм ESP32 у секундах
     ota_sha: Optional[str] = "" # SHA256 останньої встановленої OTA-прошивки
+    ota_err: Optional[str] = ""  # чому лампа відхилила останнє оновлення
+    sig: Optional[int] = None    # 1: приймає лише підписану прошивку
+    fps: Optional[int] = None    # кадрів за секунду на екрані
+    f_ms: Optional[float] = None  # малювання кадру, мс
+    p_ms: Optional[float] = None  # передача кадру на дисплей, мс
 
 
 class CommandPayload(BaseModel):
     """Команда для постановки в чергу шкатулки з підтримкою TTL."""
     created_at: float = Field(default_factory=time.time)
     ttl_sec: float = Field(default=86400.0, description="Час життя команди в секундах")
-    set_mode: Optional[int] = Field(None, ge=0, le=11)
+    set_mode: Optional[int] = Field(None, ge=0, le=12)
     speed: Optional[int] = Field(None, ge=1, le=100, description="Animation speed 1..100")
     custom_r: Optional[int] = Field(None, ge=0, le=255)
     custom_g: Optional[int] = Field(None, ge=0, le=255)
@@ -87,10 +93,9 @@ class CommandPayload(BaseModel):
     clear_saver: Optional[bool] = None
     media_timer: Optional[int] = None
     cl_bg: Optional[int] = Field(None, ge=0, le=5)
-    sp_bg: Optional[int] = Field(None, ge=0, le=5)
-    react: Optional[int] = Field(None, ge=2, le=6)
+    sp_view: Optional[int] = Field(None, ge=0, le=1, description="Екран Spotify: 0 платівка, 1 обкладинка")
     sender: Optional[str] = Field(None, max_length=32)
-    msg: Optional[str] = Field(None, max_length=120)
+    msg: Optional[str] = Field(None, max_length=300)
     ota_url: Optional[str] = None
     ota_sha256: Optional[str] = None
     set_oracle_url: Optional[str] = None
@@ -123,9 +128,8 @@ class CommandPayload(BaseModel):
     spotify: Optional[Dict[str, Any]] = None
     sys_cmd: Optional[str] = Field(None, description="'reboot', 'rollback', 'clear_cache', 'start_ap', 'factory_reset', 'eco_sleep'")
     birthday_celebrate: Optional[bool] = None
-    pomo_action: Optional[str] = None
-    pomo_min: Optional[int] = None
-    pomo_break: Optional[bool] = None
+    name: Optional[str] = Field(None, max_length=18, description="Кого вітаємо, кличний відмінок")
+    timer_min: Optional[int] = Field(None, ge=0, le=180, description="Таймер, хв; 0 зупиняє")
     silent: Optional[bool] = None
     dnd: Optional[bool] = None
 
@@ -184,6 +188,18 @@ class LedLayoutRequest(BaseModel):
     zone_bot_l: int = Field(15, ge=1, le=60)
     zone_lft_s: int = Field(45, ge=0, le=59)
     zone_lft_l: int = Field(15, ge=1, le=60)
+
+
+class TimerRequest(BaseModel):
+    minutes: int = Field(ge=0, le=180)
+
+
+class BirthdayRequest(BaseModel):
+    name: str = Field("", max_length=18)
+
+
+class LampNameRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
 
 
 class LoginRequest(BaseModel):

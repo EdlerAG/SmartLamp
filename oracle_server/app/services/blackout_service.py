@@ -1,11 +1,14 @@
 # Файл: oracle_server/app/services/blackout_service.py
 import asyncio
 import time
-from typing import Dict, Any, Optional
+from typing import Any, Dict
 from app.core.config import settings
 from app.core.http_client import http_pool
 from app.core.events import realtime_hub
+from app.core.lamp import current_lamp
+from app.core.tasks import spawn
 from app.services.database_service import db_service
+from app.services.lamp_service import lamp_service
 from app.services.state_service import state_service
 
 
@@ -15,19 +18,22 @@ class BlackoutService:
     Використовує одноразовий таймер дедлайну замість нескінченного циклу опитування.
     """
 
-    __slots__ = ("in_blackout", "blackout_started_at", "_deadline_handle")
+    __slots__ = ("_started", "_deadlines")
 
     def __init__(self) -> None:
-        self.in_blackout: bool = False
-        self.blackout_started_at: float = 0.0
-        self._deadline_handle: Optional[asyncio.TimerHandle] = None
+        self._started: Dict[str, float] = {}                       # лампа -> коли зник зв'язок
+        self._deadlines: Dict[str, asyncio.TimerHandle] = {}
 
-    async def send_tg_alert(self, text: str, chat_id: str = "") -> None:
+    @property
+    def in_blackout(self) -> bool:
+        return current_lamp() in self._started
+
+    async def send_tg_alert(self, text: str, chat_id: str = "", technical: bool = True) -> None:
         target = chat_id or state_service.admin_id
         if not settings.TG_BOT_TOKEN or not target:
             return
-        # Якщо сповіщення для глядача/адміна і вони вимкнені в налаштуваннях — пропускаємо
-        if str(target) == str(state_service.admin_id) and not db_service.get_viewer_alerts_enabled():
+        # Вимикач стосується технічних тривог (світло, зв'язок), а не особистого «прочитано»
+        if technical and str(target) == str(state_service.admin_id) and not db_service.get_viewer_alerts_enabled():
             return
         url = f"https://api.telegram.org/bot{settings.TG_BOT_TOKEN}/sendMessage"
         try:
@@ -39,14 +45,22 @@ class BlackoutService:
         """Переставляє одноразовий таймер відключення на BLACKOUT_TIMEOUT_SEC вперед (0% CPU)."""
         try:
             loop = asyncio.get_running_loop()
-            if self._deadline_handle is not None:
-                self._deadline_handle.cancel()
-            self._deadline_handle = loop.call_later(
+            self._cancel_deadline(current_lamp())
+            self._deadlines[current_lamp()] = loop.call_later(
                 settings.BLACKOUT_TIMEOUT_SEC,
-                lambda: asyncio.create_task(self._on_deadline_expired()),
+                lambda: spawn(self._on_deadline_expired()),
             )
         except RuntimeError:
             pass
+
+    def _cancel_deadline(self, lamp_id: str) -> None:
+        handle = self._deadlines.pop(lamp_id, None)
+        if handle is not None:
+            handle.cancel()
+
+    def forget_lamp(self, lamp_id: str) -> None:
+        self._cancel_deadline(lamp_id)
+        self._started.pop(lamp_id, None)
 
     async def _on_deadline_expired(self) -> None:
         """Викликається рівно 1 раз, коли від шкатулки немає сигналу понад BLACKOUT_TIMEOUT_SEC."""
@@ -57,43 +71,42 @@ class BlackoutService:
             self._arm_deadline_timer()
             return
 
-        self.in_blackout = True
-        self.blackout_started_at = state_service.last_seen
+        self._started[current_lamp()] = state_service.last_seen
         last_t = state_service.latest_telemetry.get("t", "--")
         last_h = state_service.latest_telemetry.get("h", "--")
-        await self.send_tg_alert(
-            f"🔌 Зник зв'язок зі шкатулкою MagicBox ({int(age)} с).\n"
-            f"Ймовірно, вимкнули світло. Усі нові повідомлення, гіфки та реакції збережено в чергу!\n"
+        await self.send_tg_alert(lamp_service.label(
+            f"🔌 Зник зв'язок із лампою ({int(age)} с).\n"
+            f"Ймовірно, вимкнули світло. Усі нові повідомлення, гіфки та команди збережено в чергу!\n"
             f"🌡 Останні показники в кімнаті: {last_t}°C, {last_h}%."
-        )
+        ))
         await realtime_hub.broadcast_to_dashboards({"type": "blackout", "in_blackout": True})
         try:
             from app.services.push_service import push_service
-            asyncio.create_task(push_service.broadcast_push(
+            spawn(push_service.broadcast_push(
                 "🔌 MagicBox Офлайн",
-                f"Зник зв'язок зі шкатулкою ({int(age)} с). Можливе відключення світла.",
+                lamp_service.label(f"Зник зв'язок із лампою ({int(age)} с). Можливе відключення світла."),
                 tag="blackout",
             ))
         except Exception:
             pass
 
-    async def on_box_ping(self, prev_seen: float, ack: bool = False, ping_type: int = 0) -> None:
+    async def on_box_ping(self, prev_seen: float, ack: bool = False) -> None:
         now = time.time()
         self._arm_deadline_timer()
 
-        if self.in_blackout and self.blackout_started_at > 0:
-            duration = round(now - self.blackout_started_at, 1)
-            self.in_blackout = False
+        started = self._started.pop(current_lamp(), 0.0)
+        if started > 0:
+            duration = round(now - started, 1)
             if duration >= 60.0:
-                db_service.record_outage(self.blackout_started_at, now, duration)
+                db_service.record_outage(started, now, duration)
                 mins = max(1, int(duration // 60))
-                await self.send_tg_alert(
-                    f"⚡ Світло та домашній Wi-Fi увімкнули! Шкатулка онлайн.\n"
+                await self.send_tg_alert(lamp_service.label(
+                    f"⚡ Світло та домашній Wi-Fi увімкнули! Лампа онлайн.\n"
                     f"⏱ Тривалість відключення: ~{mins} хв ({int(duration)} с)."
-                )
+                ))
                 try:
                     from app.services.push_service import push_service
-                    asyncio.create_task(push_service.broadcast_push(
+                    spawn(push_service.broadcast_push(
                         "⚡ MagicBox знову онлайн!",
                         f"Світло відновлено після ~{mins} хв відключення.",
                         tag="blackout",
@@ -102,23 +115,11 @@ class BlackoutService:
                     pass
 
         if ack:
-            await self.send_tg_alert("✅ Настя торкнулася кришки шкатулки — твоє повідомлення прочитано! 🔥")
-
-        if ping_type > 0:
-            ping_names = {
-                2: "🔥 Настя натиснула кнопку на шкатулці і кинула тобі ВОГНИК!",
-                3: "⚡ Настя натиснула кнопку на шкатулці і бахнула БЛИСКАВКОЮ!",
-                4: "🐱 Настя натиснула кнопку на шкатулці: МЕМНИЙ КУСЬ (=^._.^=)!",
-                5: "👽 Настя натиснула кнопку на шкатулці: «Пороблено! UFO Beam»!",
-                6: "👑 Настя передає тобі КОРОЛІВСЬКИЙ ПРИВІТ зі шкатулки!",
-                7: "💖 Настя відправила тобі СЕРДЕНЬКО зі шкатулки! ✨",
-            }
-            await self.send_tg_alert(ping_names.get(ping_type, "✨ Сигнал зі шкатулки!"))
+            await self.send_tg_alert(lamp_service.label("✅ Твоє повідомлення прочитали на лампі."), technical=False)
 
     def shutdown(self) -> None:
-        if self._deadline_handle is not None:
-            self._deadline_handle.cancel()
-            self._deadline_handle = None
+        for lamp_id in list(self._deadlines):
+            self._cancel_deadline(lamp_id)
 
     def get_status(self) -> Dict[str, Any]:
         age = state_service.seconds_since_seen()

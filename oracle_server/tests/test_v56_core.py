@@ -2,7 +2,6 @@
 import sys
 import os
 import unittest
-import time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -13,16 +12,6 @@ from app.core.events import realtime_hub
 
 
 class TestV56Core(unittest.TestCase):
-    def test_routine_service_pomodoro(self):
-        st = routine_service.start_pomodoro(25)
-        self.assertTrue(st["active"])
-        self.assertEqual(st["mode"], "work")
-        self.assertGreater(st["remaining_sec"], 0)
-
-        st_stop = routine_service.stop_pomodoro()
-        self.assertFalse(st_stop["active"])
-        self.assertEqual(st_stop["mode"], "idle")
-
     def test_quiet_hours(self):
         cfg = routine_service.get_quiet_hours()
         self.assertIn("enabled", cfg)
@@ -62,8 +51,8 @@ class TestV56Core(unittest.TestCase):
     def test_settings_v56_security_and_version(self):
         from app.core.config import settings
         self.assertTrue(settings.VERSION.startswith("8."))
-        self.assertIn("1047202957", settings.ALLOWED_ADMIN_IDS)
-        self.assertIn("1294097414", settings.ALLOWED_USER_IDS)
+        self.assertIn(settings.TG_ADMIN_ID, settings.ALLOWED_ADMIN_IDS)
+        self.assertIn(settings.TG_GIRL_ID, settings.ALLOWED_USER_IDS)
 
     def test_persistent_command_queue(self):
         db_service.clear_pending_commands()
@@ -150,14 +139,6 @@ class TestV56Core(unittest.TestCase):
         # Clear queue
         db_service.sync_pending_commands([])
         self.assertEqual(len(db_service.load_pending_commands()), 0)
-
-    def test_spotify_lyrics_stripping(self):
-        st_with = spotify_service.get_cached_state(include_lyrics=True)
-        self.assertIn("ambi_rgb", st_with)
-        self.assertIn("linked", st_with)
-
-        st_without = spotify_service.get_cached_state(include_lyrics=False)
-        self.assertNotIn("lyrics", st_without)
 
     def test_unified_routine_endpoints_json_and_query(self):
         from fastapi.testclient import TestClient

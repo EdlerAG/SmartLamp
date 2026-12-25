@@ -4,8 +4,13 @@ import os
 import struct
 import threading
 import time
-from typing import Any, Dict
+from pathlib import Path
+from typing import Any, Dict, Optional
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import Prehashed, encode_dss_signature
 from fastapi import HTTPException, UploadFile
 
 from app.core.config import settings
@@ -14,8 +19,43 @@ from app.core.security import sign_box_url
 from app.services.state_service import state_service
 
 
+# Лампа приймає по мережі лише прошивку з підписом (tools/ota_signing.py). Перевіряємо й тут,
+# щоб людина побачила причину одразу, а не чекала, поки лампа завантажить файл і відмовиться.
+_SIGNATURE_MAGIC = b"SLFWSIG1"
+_TRAILER_SIZE = len(_SIGNATURE_MAGIC) + 64
+_PUBLIC_KEY_PATH = Path(__file__).resolve().parents[1] / "core" / "ota_public_key.txt"
+
+
+def _load_public_key() -> Optional[ec.EllipticCurvePublicKey]:
+    try:
+        raw = bytes.fromhex(_PUBLIC_KEY_PATH.read_text("ascii").strip())
+    except OSError:
+        return None                                   # ключа ще не створювали: лампа теж не вимагає підпису
+    return ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), raw)
+
+
+def check_signature(path: str, public_key: Optional[ec.EllipticCurvePublicKey]) -> None:
+    if public_key is None:
+        return
+    size = os.path.getsize(path) - _TRAILER_SIZE
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        left = max(0, size)
+        while left > 0 and (chunk := f.read(min(65_536, left))):
+            digest.update(chunk)
+            left -= len(chunk)
+        trailer = f.read(_TRAILER_SIZE + 1)
+    if len(trailer) != _TRAILER_SIZE or not trailer.startswith(_SIGNATURE_MAGIC):
+        raise HTTPException(status_code=400, detail="Прошивка без підпису, лампа її не прийме. Збери її на комп'ютері, де лежить твій ключ.")
+    r, s = (int.from_bytes(part, "big") for part in (trailer[8:40], trailer[40:72]))
+    try:
+        public_key.verify(encode_dss_signature(r, s), digest.digest(), ec.ECDSA(Prehashed(hashes.SHA256())))
+    except InvalidSignature:
+        raise HTTPException(status_code=400, detail="Підпис прошивки не збігається: її підписано іншим ключем або файл пошкоджено.") from None
+
+
 class OtaService:
-    __slots__ = ("last_uploaded_at", "last_sha256", "last_size", "_upload_lock")
+    __slots__ = ("last_uploaded_at", "last_sha256", "last_size", "_upload_lock", "public_key")
 
     MIN_FW_SIZE = 150_000
     STREAM_CHUNK_SIZE = 65_536
@@ -27,6 +67,7 @@ class OtaService:
         self.last_sha256: str = ""
         self.last_size: int = 0
         self._upload_lock = threading.Lock()
+        self.public_key = _load_public_key()
         self._restore_existing_metadata()
 
     @classmethod
@@ -79,6 +120,7 @@ class OtaService:
         return host.rstrip("/")
 
     def _finalize_and_enqueue(self, tmp_path: str, total_size: int, sha256_hex: str, base_url: str) -> Dict[str, Any]:
+        check_signature(tmp_path, self.public_key)
         # Архівуємо попередню прошивку перед заміною, щоб підтримувати віддалений rollback
         if os.path.exists(settings.FIRMWARE_PATH) and sha256_hex != self.last_sha256:
             try:

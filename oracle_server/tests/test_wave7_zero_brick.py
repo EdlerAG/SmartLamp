@@ -12,6 +12,9 @@ os.environ.setdefault("TG_BOT_TOKEN", "123456:TESTTOKEN_FOR_UNIT_TESTS")
 os.environ.setdefault("DASHBOARD_PASSWORD", "strong-admin-password-test")
 os.environ.setdefault("OWNER_PASSWORD", "owner-pass-wave7")
 
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
@@ -35,6 +38,11 @@ def _make_valid_s3_firmware(size: int = 160_000, fill: int = 0x55) -> bytes:
     return bytes(buf)
 
 
+def _signed(image: bytes, key: ec.EllipticCurvePrivateKey) -> bytes:
+    r, s = decode_dss_signature(key.sign(image, ec.ECDSA(hashes.SHA256())))
+    return image + b"SLFWSIG1" + r.to_bytes(32, "big") + s.to_bytes(32, "big")
+
+
 class TestWave7ZeroBrick(unittest.TestCase):
     def setUp(self) -> None:
         self.client = TestClient(app)
@@ -48,6 +56,8 @@ class TestWave7ZeroBrick(unittest.TestCase):
 
     def test_ota_rejects_wrong_chip_and_archives_previous(self) -> None:
         svc = OtaService()
+        signing_key = ec.generate_private_key(ec.SECP256R1())
+        svc.public_key = signing_key.public_key()
 
         # Non-S3 firmware (e.g. ESP32 original chip_id = 0x0000) must be rejected
         bad_chip = bytearray(_make_valid_s3_firmware())
@@ -64,9 +74,20 @@ class TestWave7ZeroBrick(unittest.TestCase):
             svc.save_binary_bytes(bytes(bad_desc), "https://box.example.com")
         self.assertEqual(ctx2.exception.status_code, 400)
 
+        # Unsigned, foreign-signed and altered images must be rejected before they reach the lamp
+        unsigned = _make_valid_s3_firmware(fill=0x11)
+        foreign = _signed(unsigned, ec.generate_private_key(ec.SECP256R1()))
+        altered = bytearray(_signed(unsigned, signing_key))
+        altered[100_000] ^= 1
+        for bad in (unsigned, foreign, bytes(altered)):
+            with self.assertRaises(HTTPException) as refused:
+                svc.save_binary_bytes(bad, "https://box.example.com")
+            self.assertEqual(refused.exception.status_code, 400)
+            self.assertIn("підпис", refused.exception.detail.lower())
+
         # Valid S3 firmware 1 & 2 -> archives previous_firmware.bin
-        fw1 = _make_valid_s3_firmware(fill=0x11)
-        fw2 = _make_valid_s3_firmware(fill=0x22)
+        fw1 = _signed(unsigned, signing_key)
+        fw2 = _signed(_make_valid_s3_firmware(fill=0x22), signing_key)
         res1 = svc.save_binary_bytes(fw1, "https://box.example.com")
         self.assertTrue(res1["ok"])
         res2 = svc.save_binary_bytes(fw2, "https://box.example.com")
@@ -79,11 +100,6 @@ class TestWave7ZeroBrick(unittest.TestCase):
         corrupt = b"not-an-image-and-not-a-valid-mp4-stream-0123456789"
         with self.assertRaises(ValueError):
             MediaService._process_media_sync(corrupt, save_name="corrupt_test")
-
-    def test_spotify_slots_include_last_pushed_lyric(self) -> None:
-        sp = SpotifyService()
-        sp._last_pushed_lyric = "Hello Wave 7"
-        self.assertEqual(sp._last_pushed_lyric, "Hello Wave 7")
 
     def test_rbac_blocks_owner_from_privileged_commands_and_system_actions(self) -> None:
         # Owner attempting to inject ota_url via /api/v5/command must get 403
@@ -279,7 +295,7 @@ class TestWave7ZeroBrick(unittest.TestCase):
             raw = asyncio.run(sp.ensure_vinyl_ready())
 
         self.assertIsNotNone(raw)
-        self.assertEqual(len(raw), 39040)
+        self.assertEqual(len(raw), 36992)
         self.assertTrue(os.path.isfile(settings.SPOTIFY_VINYL_PATH))
         self.assertTrue(os.path.isfile(sp._persisted_vinyl_path()))
 

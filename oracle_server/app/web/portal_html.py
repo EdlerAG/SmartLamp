@@ -1,28 +1,33 @@
 # Файл: oracle_server/app/web/portal_html.py
-"""Sovereign Web Portal HTML Loader v5.0.
+"""Сторінка Студії.
 
-Завантажує оптимізований статичний шаблон portal.html, який модульно
-підключає portal.css, portal.js, PWA manifest.json та Service Worker.
+Підставляє в portal.html версію сервера та відбиток статичних файлів. Відбиток змінюється разом
+із вмістом, тож браузер і service worker ніколи не показують стару сторінку після оновлення.
 """
+import hashlib
 from pathlib import Path
+
 from app.core.config import settings
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
-_PORTAL_HTML_FILE = _STATIC_DIR / "portal.html"
 
 
-def _load_portal_html() -> str:
-    if _PORTAL_HTML_FILE.exists():
-        try:
-            raw = _PORTAL_HTML_FILE.read_text(encoding="utf-8")
-            return raw.replace("{{APP_VERSION}}", settings.VERSION)
-        except Exception:
-            pass
-    return (
-        "<!DOCTYPE html><html lang=\"uk\"><head><meta charset=\"utf-8\">"
-        "<title>SmartLamp Studio</title></head><body>"
-        "<h1>SmartLamp Sovereign Studio</h1></body></html>"
-    )
+def _asset_fingerprint() -> str:
+    digest = hashlib.sha256()
+    for name in ("portal.html", "portal.css", "portal.js", "sw.js", "fonts/onest.woff2"):
+        path = _STATIC_DIR / name
+        if path.exists():
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:10]
 
 
-PORTAL_HTML: str = _load_portal_html()
+ASSET_VERSION: str = f"{settings.VERSION}-{_asset_fingerprint()}"
+
+
+def render_static(name: str) -> str:
+    """Текстовий файл зі static/ з підставленими версіями."""
+    raw = (_STATIC_DIR / name).read_text(encoding="utf-8")
+    return raw.replace("{{APP_VERSION}}", settings.VERSION).replace("{{ASSET_VERSION}}", ASSET_VERSION)
+
+
+PORTAL_HTML: str = render_static("portal.html")

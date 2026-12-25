@@ -2,22 +2,26 @@
 import asyncio
 import os
 import re
-import secrets
 import time
 from typing import Any, Dict, Optional, Tuple
 
 import orjson
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response
 
 from app.core.config import settings
 from app.core.events import realtime_hub
+from app.core.lamp import current_lamp, use_lamp
 from app.core.logger import logger
-from app.core.security import sign_box_url, verify_access, verify_box_download
+from app.core.security import has_valid_session, is_https_request, verify_access, verify_box_download
+from app.core.tasks import spawn
 from app.domain.schemas import BoxTelemetryPayload
 from app.services.blackout_service import blackout_service
+from app.services.bot_service import bot_service
+from app.services.chimes import chime_url
 from app.services.database_service import db_service
 from app.services.google_calendar_service import google_calendar_service
+from app.services.lamp_service import lamp_service
 from app.services.media_service import media_service
 from app.services.ota_service import ota_service
 from app.services.routine_service import routine_service
@@ -29,17 +33,20 @@ from app.services.weather_ai_service import weather_ai_service
 router = APIRouter(tags=["ESP32-S3 Box Gateway v5.0"])
 
 
-_cal_cache: Dict[str, Any] = {"event": None, "ts": 0.0}
-_saver_retrigger_state: Dict[str, Any] = {"name": "", "ts": 0.0}
+_saver_sent: Dict[str, Tuple[str, float]] = {}      # лампа -> (заставка, коли востаннє надіслали)
 _SAVER_RETRIGGER_COOLDOWN_SEC = 120.0
 
 
-async def _get_cached_calendar_event() -> Optional[Dict[str, Any]]:
-    now = time.time()
-    if now - _cal_cache["ts"] > 30.0:
-        _cal_cache["event"] = await google_calendar_service.get_next_event()
-        _cal_cache["ts"] = now
-    return _cal_cache["event"]
+# Лампа вибирає піктограму за цим словом. Порядок важливий: «гроза з градом» раніше за «дощ»
+_WEATHER_WORDS = (
+    ("гроз", "Гроза"), ("сніг", "Сніг"), ("снігопад", "Сніг"), ("крупа", "Сніг"), ("злив", "Злива"),
+    ("дощ", "Дощ"), ("мряк", "Дощ"), ("туман", "Туман"), ("паморозь", "Туман"), ("ясн", "Ясно"),
+)
+
+
+def _short_weather(desc: str) -> str:
+    low = desc.lower()
+    return next((word for part, word in _WEATHER_WORDS if part in low), "Хмарно")
 
 
 def _store_batch_telemetry(points: list, default_light: int = 0) -> int:
@@ -66,15 +73,6 @@ def _store_batch_telemetry(points: list, default_light: int = 0) -> int:
     return cnt
 
 
-def invalidate_calendar_cache() -> None:
-    _cal_cache["ts"] = 0.0
-
-
-def _read_file_bytes_sync(path: str) -> bytes:
-    with open(path, "rb") as f:
-        return f.read()
-
-
 async def build_box_sync_response(
     payload: BoxTelemetryPayload,
     defer_pop: bool = False,
@@ -91,36 +89,21 @@ async def build_box_sync_response(
     # 1. Обробка команд плеєра Spotify з кнопок лампи (миттєвий фоновий запуск без блокування WS)
     if payload.sp_act > 0:
         if payload.sp_act == 1:
-            asyncio.create_task(spotify_service.player_action("next"))
+            spawn(spotify_service.player_action("next"))
         elif payload.sp_act == 2:
-            asyncio.create_task(spotify_service.player_action("previous"))
+            spawn(spotify_service.player_action("previous"))
         elif payload.sp_act == 3:
-            asyncio.create_task(spotify_service.player_action("play"))
+            spawn(spotify_service.player_action("play"))
         elif payload.sp_act == 4:
-            asyncio.create_task(spotify_service.player_action("pause"))
+            spawn(spotify_service.player_action("pause"))
 
     # 2. Якщо лампа повідомила про скидання будильника фізичною кнопкою
     if payload.alarm_off:
         routine_service.dismiss_alarm()
 
-    # 3. Двостороння синхронізація режиму Pomodoro
-    has_pomo_cmd = any("pomo_action" in cmd for cmd in state_service.command_queue)
-    if not has_pomo_cmd:
-        cur_pomo = routine_service.get_pomodoro_status()
-        if payload.pomo:
-            routine_service.sync_pomodoro_from_box(
-                active=True,
-                remaining_sec=payload.pomo_rem,
-                is_break=payload.pomo_brk,
-                duration_min=payload.pomo_dur,
-            )
-        elif cur_pomo.get("active", False):
-            routine_service.sync_pomodoro_from_box(
-                active=False,
-                remaining_sec=0,
-                is_break=False,
-                duration_min=payload.pomo_dur,
-            )
+    # 3. Таймер показує сама лампа, доки до неї не йде нова команда
+    if not any("timer_min" in cmd for cmd in state_service.command_queue):
+        routine_service.sync_timer(payload.tmr, payload.tmr_s, payload.tmr_p, payload.tmr_m)
 
     # 4. Demand-driven опитування Spotify
     sp_data = await spotify_service.get_sync_state(
@@ -142,13 +125,13 @@ async def build_box_sync_response(
     resp["sp_linked"] = spotify_service.is_linked()
     if sp_data:
         box_sp = dict(sp_data)
-        box_sp.pop("lyrics", None)
         resp["spotify"] = box_sp
     elif spotify_service.is_linked():
-        resp["spotify"] = spotify_service.get_cached_state(include_lyrics=False)
+        resp["spotify"] = spotify_service.get_cached_state()
 
     # 5. Перевірка світанкового будильника
     alarm_st = routine_service.check_alarm_state()
+    alarm_key = ""
     if alarm_st.get("active"):
         resp["has_cmd"] = True
         resp["alarm_active"] = True
@@ -160,52 +143,30 @@ async def build_box_sync_response(
         elif alarm_st.get("phase") == "alarm_ring":
             resp["set_mode"] = 0  # Теплий затишок 100%
             resp["set_brt"] = "3"
-            resp["msg"] = "ДОБРОГО РАНКУ!"
-            resp["play_url"] = sign_box_url(f"{settings.PUBLIC_SERVER_URL}/api/v1/media/sound/alarm.mp3", ttl_sec=3600)
+            resp["msg"] = "Доброго ранку!"
+            resp["play_url"] = await asyncio.to_thread(chime_url, "alarm")
+            alarm_key = alarm_st["key"]
 
     # 6. Перевірка тихих годин
     resp["quiet_hours"] = routine_service.is_quiet_hours_now()
 
-    # 7. Перевірка найближчої події календаря для Smart Hub (з швидким RAM TTL-кешем 30с)
-    cal_ev = await _get_cached_calendar_event()
-    resp["cal_event"] = cal_ev
+    # 7. Перевірка найближчої події календаря для Smart Hub (сервіс кешує її сам)
+    resp["cal_event"] = await google_calendar_service.get_next_event()
 
     # 8. Компактна бітова маска кроків налаштування ('su') та активна тема ('mood')
     resp["su"] = setup_service.get_setup_bitmask()
     resp["mood"] = db_service.get_theme_mood()
+    bot_name = bot_service.public_name()
+    if bot_name is not None:
+        resp["bot"] = bot_name
     resp["ts"] = int(time.time())
 
     # 9. Погода за вікном для головного циферблата (Screen 1 Climate)
-    w_cache = getattr(weather_ai_service, "_weather_cache", {})
-    if not w_cache:
-        try:
-            w_cache = await weather_ai_service.get_combined_weather()
-        except Exception:
-            pass
-    if w_cache and "outdoor_temp" in w_cache:
+    w_cache = weather_ai_service.get_outdoor_nowait()
+    if w_cache:
         resp["out_t"] = round(float(w_cache["outdoor_temp"]), 1)
-        raw_desc = str(w_cache.get("weather_desc", ""))
-        clean_desc = (
-            raw_desc.replace("☀️", "").replace("🌤", "").replace("⛅", "").replace("☁️", "")
-            .replace("🌫", "").replace("🌦", "").replace("🌧", "").replace("🌨", "")
-            .replace("⛈", "").strip()
-        )
-        low = clean_desc.lower()
-        if "хмарн" in low or "похмур" in low:
-            clean_desc = "Хмарно"
-        elif "ясн" in low:
-            clean_desc = "Ясно"
-        elif "злив" in low:
-            clean_desc = "Злива"
-        elif "дощ" in low or "мряк" in low:
-            clean_desc = "Дощ"
-        elif "сніг" in low:
-            clean_desc = "Сніг"
-        elif "туман" in low or "памороз" in low:
-            clean_desc = "Туман"
-        elif "гроз" in low:
-            clean_desc = "Гроза"
-        resp["out_w"] = clean_desc if clean_desc else "Хмарно"
+        resp["out_w"] = _short_weather(str(w_cache.get("weather_desc", "")))
+    resp["sp_view"] = int(db_service.get_setting("spotify_view", 0) or 0)
     resp["cl_bg"] = int(db_service.get_setting("climate_bg_style", "0") or 0)
 
     # 10. Синхронізація постійної заставки Вікна 2 з анти-циклічним cooldown (120 с)
@@ -216,17 +177,18 @@ async def build_box_sync_response(
         and not any(cmd.get("media_name") == active_saver_name for cmd in state_service.command_queue)
     ):
         now_ts = time.time()
-        same_saver = _saver_retrigger_state["name"] == active_saver_name
-        if not same_saver or (now_ts - _saver_retrigger_state["ts"] >= _SAVER_RETRIGGER_COOLDOWN_SEC):
+        sent_name, sent_at = _saver_sent.get(current_lamp(), ("", 0.0))
+        if sent_name != active_saver_name or now_ts - sent_at >= _SAVER_RETRIGGER_COOLDOWN_SEC:
             saver_info = db_service.get_media_by_name(active_saver_name)
             if saver_info and os.path.exists(saver_info.get("file_path", "")):
-                _saver_retrigger_state["name"] = active_saver_name
-                _saver_retrigger_state["ts"] = now_ts
+                _saver_sent[current_lamp()] = (active_saver_name, now_ts)
                 media_service.trigger_saved_media(active_saver_name, set_as_saver=True)
     elif payload.sav_f and payload.sav_f > 0:
-        _saver_retrigger_state["name"] = ""
-        _saver_retrigger_state["ts"] = 0.0
+        _saver_sent.pop(current_lamp(), None)
 
+    # Службове поле для того, хто надсилає відповідь: дзвінок зарахуємо лише після доставки
+    if alarm_key:
+        resp["_alarm_key"] = alarm_key
     return qid, resp
 
 
@@ -240,24 +202,34 @@ async def sync_box(
 ):
     state_service.remember_request_base_url(str(request.base_url))
     prev_seen = state_service.update_telemetry(payload)
-    await blackout_service.on_box_ping(prev_seen, ack=bool(payload.ack), ping_type=payload.ping or 0)
+    await blackout_service.on_box_ping(prev_seen, ack=bool(payload.ack))
 
     if not state_service.command_queue and wait > 0:
         await realtime_hub.wait_for_command(timeout=wait)
 
     _, resp = await build_box_sync_response(payload, defer_pop=False)
+    alarm_key = resp.pop("_alarm_key", "")
+    if alarm_key:
+        routine_service.confirm_alarm_delivered(alarm_key)
+    new_key = lamp_service.key_to_issue(current_lamp(), request.headers.get("x-device-key") or "")
+    if new_key:
+        resp["lamp_key"] = new_key
     return resp
 
 
 @router.websocket("/ws/box")
 async def box_websocket_endpoint(ws: WebSocket):
     """Постійний двосторонній WebSocket-канал для ESP32-S3 (латентність 15 мс, чистий orjson JSON + сирі бінарні вініли)."""
+    # Ключ в адресі шле лише прошивка до v8.2
     key = ws.headers.get("x-device-key") or ws.query_params.get("key") or ""
-    if not key or not secrets.compare_digest(key, settings.API_KEY):
+    lamp_id = lamp_service.authenticate(key, ws.headers.get("x-lamp-id") or "")
+    if lamp_id is None:
         await ws.close(code=1008)
         return
+    use_lamp(lamp_id)
 
     await realtime_hub.register_box_ws(ws)
+    realtime_hub.link.secure = is_https_request(ws)
     await ws.send_text(orjson.dumps({
         "type": "hello",
         "bot_managed": settings.SERVER_MANAGES_BOT,
@@ -266,6 +238,9 @@ async def box_websocket_endpoint(ws: WebSocket):
         "v": 1,
         "ts": time.time(),
     }).decode("utf-8"))
+    new_key = lamp_service.key_to_issue(lamp_id, key)
+    if new_key:
+        await realtime_hub.push_to_box({"type": "lamp_key", "lamp_key": new_key, "has_cmd": False, "has_more": False})
     try:
         while True:
             try:
@@ -330,16 +305,19 @@ async def box_websocket_endpoint(ws: WebSocket):
             )
             payload = BoxTelemetryPayload(**data)
             prev_seen = state_service.update_telemetry(payload)
-            await blackout_service.on_box_ping(prev_seen, ack=bool(payload.ack), ping_type=payload.ping or 0)
+            await blackout_service.on_box_ping(prev_seen, ack=bool(payload.ack))
 
-            # Зовнішні HTTP-запити (Spotify/Open-Meteo/Calendar) виконуються ПОЗА _drain_lock,
+            # Зовнішні HTTP-запити (Spotify/Open-Meteo/Calendar) виконуються ПОЗА drain_lock,
             # щоб не блокувати миттєві команди з Telegram/Studio!
             _, resp = await build_box_sync_response(payload, defer_pop=True, skip_queue_peek=True)
-            async with realtime_hub._drain_lock:
+            alarm_key = resp.pop("_alarm_key", "")
+            async with realtime_hub.link.drain_lock:
                 qid, cmd_resp = state_service.peek_next_sync_response(box_ota_sha=str(payload.ota_sha or ""))
                 if qid is not None:
-                    resp.update(cmd_resp)
+                    resp.update({k: v for k, v in cmd_resp.items() if not (alarm_key and k in ("play_url", "msg"))})
                 sent_ok = await realtime_hub.push_to_box(resp)
+                if sent_ok and alarm_key:
+                    routine_service.confirm_alarm_delivered(alarm_key)
                 if sent_ok and qid is not None:
                     state_service.confirm_pop_front(qid)
     except WebSocketDisconnect:
@@ -353,6 +331,9 @@ async def box_websocket_endpoint(ws: WebSocket):
 @router.get("/api/v5/spotify/login_redirect")
 async def spotify_login_redirect(request: Request):
     """Компактний 307 Redirect для простого та легкого QR-коду на екрані плати."""
+    # QR потрібен лише для першого підключення. Коли акаунт уже є, чужа людина не має змоги його підмінити
+    if spotify_service.is_linked() and not has_valid_session(request):
+        raise HTTPException(status_code=403, detail="Spotify вже підключено. Змінити акаунт можна у Студії")
     auth_url = spotify_service.get_authorize_url(str(request.base_url))
     if not auth_url:
         raise HTTPException(status_code=400, detail="Spotify client credentials not configured")
@@ -365,10 +346,9 @@ async def download_spotify_vinyl(
     track_id: Optional[str] = Query(None, description="Track ID"),
     _: str = Depends(verify_box_download),
 ):
-    """Віддає 36992/39040 байтів обкладинки вінілу 136x136 RGB565 з RAM-диска (з авто-відновленням!)."""
-    if not os.path.exists(settings.SPOTIFY_VINYL_PATH):
-        await spotify_service.ensure_vinyl_ready()
-    if not os.path.exists(settings.SPOTIFY_VINYL_PATH):
+    """Віддає 36992 байти платівки 136x136 RGB565 з RAM-диска (з авто-відновленням!)."""
+    # Перевіряє, що платівка належить саме поточному треку, і за потреби малює нову
+    if not await spotify_service.ensure_vinyl_ready():
         reason = spotify_service.last_vinyl_error
         detail = f"Spotify vinyl art not ready ({reason})" if reason else "Spotify vinyl art not ready"
         raise HTTPException(status_code=404, detail=detail)
@@ -380,20 +360,13 @@ async def download_spotify_vinyl(
     )
 
 
-@router.get("/api/v5/spotify/offset")
-async def get_spotify_lyric_offset(_: str = Depends(verify_access)):
-    """Повертає поточний час випередження слів пісні в мілісекундах."""
-    return {"ok": True, "offset_ms": spotify_service.get_lyric_offset_ms()}
-
-
-@router.post("/api/v5/spotify/offset")
-async def set_spotify_lyric_offset(
-    ms: int = Query(..., description="Зсув випередження в мс (наприклад 2500 або 3000)"),
-    _: str = Depends(verify_access),
-):
-    """Встановлює зсув випередження слів пісні для ідеальної синхронізації з аудіо."""
-    spotify_service.set_lyric_offset_ms(ms)
-    return {"ok": True, "offset_ms": ms, "message": f"Зсув слів пісні встановлено на {ms} мс"}
+@router.get("/api/v5/spotify/cover.rgb565")
+async def download_spotify_cover(t: str = Query("", description="Трек, обкладинку якого чекає лампа"), _: str = Depends(verify_box_download)):
+    """Обкладинка поточного треку на весь екран: 240x240 RGB565, 115200 байтів."""
+    cover = await spotify_service.ensure_cover_ready(t)
+    if not cover:
+        raise HTTPException(status_code=404, detail="Cover not ready")
+    return Response(cover, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/v5/media/live.mbx")
@@ -443,7 +416,7 @@ async def download_ram_audio(filename: str, _: str = Depends(verify_box_download
 
 @router.get("/api/v1/media/sound/{name}")
 async def download_custom_sound(name: str, _: str = Depends(verify_box_download)):
-    """Роздача MP3, OGG та WAV звуків реакцій та збережених голосових пресетів."""
+    """Роздача MP3, OGG та WAV звуків та збережених голосових пресетів."""
     safe_name = re.sub(r"[^a-zA-Z0-9_.-]", "", name)[:36].lower()
     if not safe_name or safe_name in (".", ".."):
         raise HTTPException(status_code=404, detail="Sound not found")

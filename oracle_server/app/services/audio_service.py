@@ -6,7 +6,7 @@ import threading
 import time
 import zlib
 import asyncio
-from typing import Dict, Any, Optional, Tuple, List
+from typing import Dict, Any, Tuple, List
 from fastapi import UploadFile, HTTPException
 
 from app.core.config import settings
@@ -26,7 +26,7 @@ _CLEAN_TTS_RE = re.compile(
 class AudioService:
     """
     Надшвидкий аудіо-конвеєр v4.5:
-    - Підтримка власного клонованого голосу Ярослава (ElevenLabs / Fish Audio API).
+    - Підтримка власного клонованого голосу (ElevenLabs / Fish Audio API).
     - Базовий безкоштовний нейро-голос Edge-TTS з можливістю перемикання між Ostap та Polina.
     - Тимчасові TTS та голосові потоки зберігаються у RAM-диску (/dev/shm) в LRU-буфері на 8 слотів.
     - Банк голосових заміток та пресетів у storage/sounds/ з миттєвим повтором.
@@ -36,13 +36,6 @@ class AudioService:
 
     RAM_RING_SLOTS = 8
     DEFAULT_VOICE = "uk-UA-OstapNeural" # Чоловічий голос за замовчуванням
-    REACTION_SLOTS = {
-        2: "fire",
-        3: "zap",
-        4: "cat",
-        5: "ufo",
-        6: "crown",
-    }
 
     def __init__(self) -> None:
         self._slot_seq: int = 0
@@ -120,7 +113,7 @@ class AudioService:
         fname, out_path = self._next_ram_slot_path("tts", "mp3")
         generated_successfully = False
 
-        # 1. Провайдер ElevenLabs (Клонований голос Ярослава)
+        # 1. Провайдер ElevenLabs (свій клонований голос)
         if provider == "elevenlabs" and api_key and voice_id:
             try:
                 url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
@@ -241,7 +234,6 @@ class AudioService:
             frames=1,
             fps=0,
             byte_size=len(out_bytes),
-            reaction_slot=0,
         )
         host = state_service.resolve_public_url(base_url)
         return sign_box_url(f"{host}/api/v1/media/sound/voice_{safe_name}.{out_ext}?c={crc_hex}", ttl_sec=86400)
@@ -282,13 +274,9 @@ class AudioService:
         name: str = "",
         sender: str = "Telegram",
         base_url: str = "",
-        reaction_slot: int = 0,
     ) -> str:
         safe_name = re.sub(r"[^a-zA-Z0-9_-]", "", name)[:24].lower()
         host = state_service.resolve_public_url(base_url)
-
-        if reaction_slot in self.REACTION_SLOTS:
-            safe_name = self.REACTION_SLOTS[reaction_slot]
 
         if safe_name:
             out_path = os.path.join(settings.SOUNDS_DIR, f"{safe_name}.mp3")
@@ -303,7 +291,6 @@ class AudioService:
                 frames=1,
                 fps=0,
                 byte_size=len(raw_mp3),
-                reaction_slot=reaction_slot,
             )
             audio_url = sign_box_url(f"{host}/api/v1/media/sound/{safe_name}.mp3?c={crc_hex}", ttl_sec=3600)
         else:
@@ -317,16 +304,6 @@ class AudioService:
             "msg": f"🎵 Аудіо: {safe_name or 'MP3'}",
         })
         return audio_url
-
-    def get_reaction_sound_url(self, react_code: int, base_url: str = "") -> Optional[str]:
-        sound_name = self.REACTION_SLOTS.get(react_code)
-        if not sound_name:
-            return None
-        path = os.path.join(settings.SOUNDS_DIR, f"{sound_name}.mp3")
-        if os.path.exists(path):
-            host = state_service.resolve_public_url(base_url)
-            return sign_box_url(f"{host}/api/v1/media/sound/{sound_name}.mp3", ttl_sec=3600)
-        return None
 
     async def save_custom_sound_upload(self, name: str, file: UploadFile, base_url: str = "") -> Dict[str, Any]:
         raw = await file.read(2 * 1024 * 1024 + 1)

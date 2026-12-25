@@ -51,6 +51,8 @@ class Wave5And6Tests(unittest.TestCase):
         self.assertEqual(summer_utc.astimezone(KYIV_TZ).strftime("%H:%M"), "13:00")
 
     def test_03_google_oauth_next_event_indentation_fixed(self) -> None:
+        soon = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=2)
+        soon = soon.replace(hour=10, minute=0, second=0, microsecond=0)
         svc = GoogleCalendarService()
         svc._access_token = "fake_token"
         svc._token_expires_at = 9999999999.0
@@ -61,7 +63,7 @@ class Wave5And6Tests(unittest.TestCase):
             "items": [{
                 "id": "ev_oauth_1",
                 "summary": "Зустріч у Києві",
-                "start": {"dateTime": "2026-07-15T10:00:00Z"},
+                "start": {"dateTime": soon.strftime("%Y-%m-%dT%H:%M:%SZ")},
             }]
         }
         fake_client = MagicMock()
@@ -73,11 +75,11 @@ class Wave5And6Tests(unittest.TestCase):
         with patch.object(GoogleCalendarService, "is_linked", return_value=True), \
              patch.object(GoogleCalendarService, "ical_url", new_callable=lambda: property(lambda self: "")), \
              patch("app.services.google_calendar_service.http_pool", fake_pool):
-            ev = asyncio.run(svc._fetch_google_next_event())
+            ev = asyncio.run(svc.get_next_event())
             self.assertIsNotNone(ev)
             self.assertEqual(ev["id"], "ev_oauth_1")
             self.assertEqual(ev["summary"], "Зустріч у Києві")
-            self.assertEqual(ev["time"], "13:00")
+            self.assertEqual(ev["time"], soon.astimezone(KYIV_TZ).strftime("%H:%M"))
 
     def test_04_sw_js_and_portal_html_dynamic_version_and_no_qrserver(self) -> None:
         r_sw = self.client.get("/sw.js")

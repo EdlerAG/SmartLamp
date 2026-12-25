@@ -4,6 +4,7 @@ from typing import Dict, Any, Optional, Deque, Tuple
 
 from app.core.config import settings
 from app.core.events import realtime_hub
+from app.core.lamp import current_lamp
 from app.core.logger import logger
 from app.domain.schemas import BoxTelemetryPayload, CommandPayload
 from app.services.database_service import db_service
@@ -20,7 +21,8 @@ MODES_UA = (
     "⚡ Кібер-комета",
     "🌈 Веселка",
     "🌑 Вимкнено",
-    "🎵 Spotify AmbiLight",
+    "🎵 Світло зі Spotify",
+    "🎨 Свій колір",
 )
 
 _RESET_REASON_CODES: Dict[str, int] = {
@@ -38,7 +40,7 @@ _SINGLETON_REPLACE_GROUPS: Tuple[Tuple[str, ...], ...] = (
     ("ota_url",),
     ("media_url", "img_url"),
     ("play_url",),
-    ("pomo_action",),
+    ("timer_min",),
     ("sys_cmd",),
     ("led_cal_px",),
 )
@@ -50,28 +52,53 @@ _COALESCE_STATE_KEYS = frozenset({
     "custom_r", "custom_g", "custom_b", "custom_w",
     "set_mode", "set_screen", "screen_angle", "scr_angle",
     "volume", "muted", "touch_beep", "touch_profile", "dnd", "sleep",
-    "clear_saver", "cl_bg", "sp_bg",
+    "clear_saver", "cl_bg", "sp_view",
     "set_led_topology", "bottom_count", "back_count", "front_offset", "reversed", "max_ma",
     "led_count", "led_offset", "led_reverse", "led_max_ma",
     "t_off", "h_off", "p_off", "temp_offset", "hum_offset", "pres_offset",
 })
 
+_CUSTOM_COLOR_KEYS = ("custom_r", "custom_g", "custom_b", "custom_w")
+
 _NON_COALESCIBLE_KEYS = frozenset({
     "msg", "media_url", "img_url", "play_url", "ota_url",
-    "stop_media", "react", "birthday_celebrate", "pomo_action",
+    "stop_media", "birthday_celebrate", "timer_min",
     "sys_cmd", "led_cal_px",
 })
 
 
+class LampState:
+    """Живий стан однієї лампи: останні показники й черга команд, які ще не дійшли."""
+
+    __slots__ = (
+        "last_seen", "latest_telemetry", "last_history_sample", "last_health_sample", "last_known_rst",
+        "_last_saved_pres", "command_queue", "_next_qid",
+    )
+
+    def __init__(self) -> None:
+        self.last_seen: float = 0.0
+        self.latest_telemetry: Dict[str, Any] = {}
+        self.last_history_sample: float = 0.0
+        self.last_health_sample: float = 0.0
+        self.last_known_rst: str = ""
+        self._last_saved_pres: Optional[float] = None
+        self._next_qid: int = 1
+        # Невідправлені команди переживають перезапуск сервера, але без дублів
+        self.command_queue: Deque[Dict[str, Any]] = deque(maxlen=32)
+        for cmd in StateService._deduplicate_loaded_queue(db_service.load_pending_commands()):
+            cmd["_qid"] = self._next_qid
+            self._next_qid += 1
+            self.command_queue.append(cmd)
+
+
+def _of_lamp(name: str) -> property:
+    """Поле поточної лампи: state_service.latest_telemetry завжди про ту, з якою працює запит."""
+    return property(lambda self: getattr(self.lamp, name), lambda self, value: setattr(self.lamp, name, value))
+
+
 class StateService:
     __slots__ = (
-        "last_seen",
-        "latest_telemetry",
-        "last_history_sample",
-        "last_health_sample",
-        "last_known_rst",
-        "command_queue",
-        "_next_qid",
+        "_lamps",
         "admin_id",
         "girl_id",
         "detected_base_url",
@@ -79,8 +106,16 @@ class StateService:
         "ai_system_prompt",
         "ai_temperature",
         "boot_time",
-        "_last_saved_pres",
     )
+
+    last_seen = _of_lamp("last_seen")
+    latest_telemetry = _of_lamp("latest_telemetry")
+    last_history_sample = _of_lamp("last_history_sample")
+    last_health_sample = _of_lamp("last_health_sample")
+    last_known_rst = _of_lamp("last_known_rst")
+    _last_saved_pres = _of_lamp("_last_saved_pres")
+    command_queue = _of_lamp("command_queue")
+    _next_qid = _of_lamp("_next_qid")
 
     DEFAULT_AI_PROMPT = (
         "Ти — теплий, дотепний і турботливий дух розумної шкатулки MagicBox. "
@@ -90,20 +125,7 @@ class StateService:
 
     def __init__(self) -> None:
         self.boot_time: float = time.time()
-        self.last_seen: float = 0.0
-        self.latest_telemetry: Dict[str, Any] = {}
-        self.last_history_sample: float = 0.0
-        self.last_health_sample: float = 0.0
-        self.last_known_rst: str = ""
-        self._last_saved_pres: Optional[float] = None
-        self._next_qid: int = 1
-
-        # Відновлення персистентної черги команд після перезавантаження сервера + дедуплікація старих дублів
-        loaded_cmds = self._deduplicate_loaded_queue(db_service.load_pending_commands())
-        self.command_queue: Deque[Dict[str, Any]] = deque(maxlen=32)
-        for cmd in loaded_cmds:
-            cmd["_qid"] = self._alloc_qid()
-            self.command_queue.append(cmd)
+        self._lamps: Dict[str, LampState] = {}
 
         self.admin_id: str = db_service.get_setting("admin_id", settings.TG_ADMIN_ID) or settings.TG_ADMIN_ID
         self.girl_id: str = db_service.get_setting("girl_id", settings.TG_GIRL_ID) or settings.TG_GIRL_ID
@@ -112,6 +134,17 @@ class StateService:
         self.ai_persona_name: str = db_service.get_setting("ai_persona_name", "Дух MagicBox")
         self.ai_system_prompt: str = db_service.get_setting("ai_system_prompt", self.DEFAULT_AI_PROMPT)
         self.ai_temperature: float = float(db_service.get_setting("ai_temperature", 0.75))
+
+    @property
+    def lamp(self) -> LampState:
+        lamp_id = current_lamp()
+        state = self._lamps.get(lamp_id)
+        if state is None:
+            state = self._lamps[lamp_id] = LampState()
+        return state
+
+    def forget_lamp(self, lamp_id: str) -> None:
+        self._lamps.pop(lamp_id, None)
 
     def _alloc_qid(self) -> int:
         qid = self._next_qid
@@ -169,7 +202,7 @@ class StateService:
         prev_seen = self.last_seen
         self.last_seen = now
 
-        dump = payload.model_dump(exclude={"ack", "ping"})
+        dump = payload.model_dump(exclude={"ack"})
         dump["m_name"] = MODES_UA[payload.m % len(MODES_UA)]
         self.latest_telemetry = dump
 
@@ -249,9 +282,9 @@ class StateService:
     def enqueue_raw(self, data: Dict[str, Any]) -> int:
         """
         Розумна черга команд із 3-рівневим контролем (Latest-Wins + TTL + Coalescing):
-        1. Singleton-групи (ota_url, media_url, play_url, pomo_action, sys_cmd, led_cal_px):
+        1. Singleton-групи (ota_url, media_url, play_url, timer_min, sys_cmd, led_cal_px):
            нова команда ЗАМІНЮЄ всі попередні невідправлені команди тієї ж групи (10 OTA офлайн -> 1 остання!).
-        2. Короткий TTL для живих/аудіо подій (sys_cmd/led_cal_px: 30с, play_url: 60с, msg/react: 180с).
+        2. Короткий TTL для живих/аудіо подій (sys_cmd/led_cal_px: 30с, play_url: 60с, msg: 180с).
         3. Коалесинг налаштувань строго в останній не-дискретний пакет хвоста черги (збереження хронології).
         """
         item = dict(data)
@@ -263,10 +296,18 @@ class StateService:
                 item["ttl_sec"] = 30.0
             elif "play_url" in item:
                 item["ttl_sec"] = 60.0
-            elif any(k in item for k in ("msg", "react")):
+            elif "msg" in item:
                 item["ttl_sec"] = 180.0
             else:
                 item["ttl_sec"] = 86400.0
+
+        # Лампа звіряє ці налаштування з сервером під час кожної синхронізації
+        for command, setting in (("sp_view", "spotify_view"), ("cl_bg", "climate_bg_style")):
+            if command in item:
+                db_service.set_setting(setting, int(item[command]))
+        if item.get("clear_saver"):
+            # Інакше сервер на наступній синхронізації знову надіслав би стару заставку
+            db_service.set_active_saver("")
 
         # 1. Singleton Latest-Wins Replacement (наприклад, нова прошивка OTA або нова гіфка витісняє старі в черзі)
         replaced_any = False
@@ -288,6 +329,12 @@ class StateService:
         if not is_non_coalescible and self.command_queue and any(k in item for k in _COALESCE_STATE_KEYS):
             tail = self.command_queue[-1]
             if not any(k in tail for k in _NON_COALESCIBLE_KEYS):
+                # Режим і свій колір виключають одне одного: лишається те, що вибрали останнім
+                if "set_mode" in item and not any(k in item for k in _CUSTOM_COLOR_KEYS):
+                    for k in _CUSTOM_COLOR_KEYS:
+                        tail.pop(k, None)
+                elif "set_mode" not in item and any(k in item for k in _CUSTOM_COLOR_KEYS):
+                    tail.pop("set_mode", None)
                 tail.update(item)
                 tail["created_at"] = now
                 self._persist_queue()

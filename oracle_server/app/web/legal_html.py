@@ -1,207 +1,102 @@
-# Файл: oracle_server/app/web/legal_html.py
+"""Сторінки «Приватність» та «Умови»: їх вимагають Google і Spotify для входу через свої акаунти."""
 
-_LEGAL_STYLE = """
-    :root {
-        --bg-grad: radial-gradient(circle at 50% 10%, #1e1b4b 0%, #030712 100%);
-        --card-bg: rgba(17, 24, 39, 0.75);
-        --card-border: rgba(255, 255, 255, 0.1);
-        --text-primary: #f9fafb;
-        --text-secondary: #9ca3af;
-        --accent: #818cf8;
-        --accent-glow: rgba(129, 140, 248, 0.25);
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-        background: #030712;
-        background-image: var(--bg-grad);
-        color: var(--text-primary);
-        min-height: 100vh;
-        padding: 40px 20px;
-        line-height: 1.6;
-        display: flex;
-        justify-content: center;
-    }
-    .container {
-        max-width: 780px;
-        width: 100%;
-        background: var(--card-bg);
-        border: 1px solid var(--card-border);
-        border-radius: 24px;
-        padding: 36px 32px;
-        backdrop-filter: blur(16px);
-        -webkit-backdrop-filter: blur(16px);
-        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5), 0 0 40px var(--accent-glow);
-    }
-    .header {
-        display: flex;
-        align-items: center;
-        gap: 16px;
-        margin-bottom: 24px;
-        padding-bottom: 20px;
-        border-bottom: 1px solid var(--card-border);
-    }
-    .logo-badge {
-        width: 48px;
-        height: 48px;
-        border-radius: 14px;
-        background: linear-gradient(135deg, #6366f1, #a855f7);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 24px;
-        box-shadow: 0 4px 15px rgba(99, 102, 241, 0.4);
-    }
-    h1 {
-        font-size: 24px;
-        font-weight: 700;
-        letter-spacing: -0.02em;
-    }
-    .meta {
-        font-size: 13px;
-        color: var(--text-secondary);
-        margin-top: 2px;
-    }
-    h2 {
-        font-size: 18px;
-        font-weight: 600;
-        margin-top: 28px;
-        margin-bottom: 10px;
-        color: #c7d2fe;
-    }
-    p, ul {
-        font-size: 15px;
-        color: #d1d5db;
-        margin-bottom: 14px;
-    }
-    ul {
-        padding-left: 24px;
-    }
-    li {
-        margin-bottom: 6px;
-    }
-    a {
-        color: var(--accent);
-        text-decoration: none;
-    }
-    a:hover {
-        text-decoration: underline;
-    }
-    .back-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        margin-top: 32px;
-        padding: 10px 20px;
-        border-radius: 12px;
-        background: rgba(255, 255, 255, 0.06);
-        border: 1px solid var(--card-border);
-        color: var(--text-primary);
-        font-size: 14px;
-        font-weight: 500;
-        transition: background 0.2s;
-    }
-    .back-btn:hover {
-        background: rgba(255, 255, 255, 0.12);
-        text-decoration: none;
-    }
-"""
-
-PRIVACY_POLICY_HTML = f"""<!DOCTYPE html>
+_PAGE = """<!DOCTYPE html>
 <html lang="uk">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Політика конфіденційності | MagicBox</title>
-    <style>{_LEGAL_STYLE}</style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>%(title)s | MagicBox</title>
+<style>
+@font-face { font-family: Onest; src: url(/static/fonts/onest.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
+* { box-sizing: border-box; margin: 0; }
+body { background: radial-gradient(90%% 420px at 50%% -60px, #5a3a22, transparent) no-repeat, #1b1714; color: #faf4ea;
+  font: 17px/1.6 Onest, system-ui, sans-serif; padding: 48px 20px 64px; }
+main { max-width: 42rem; margin: 0 auto; }
+h1 { font-size: 2rem; font-weight: 600; line-height: 1.2; }
+h2 { font-size: 1.25rem; font-weight: 600; margin: 2.25rem 0 .6rem; }
+p, li { color: #d9cfc1; }
+p + p { margin-top: .8rem; }
+ul { padding-left: 1.25rem; }
+li + li { margin-top: .5rem; }
+b { color: #faf4ea; font-weight: 600; }
+a { color: #eec48f; }
+.date { color: #c3b6a6; font-size: .9375rem; margin-top: .4rem; }
+.back { display: inline-block; margin-top: 2.5rem; padding: .8rem 1.5rem; border-radius: 999px; background: #eec48f;
+  color: #241a10; font-weight: 600; text-decoration: none; }
+</style>
 </head>
 <body>
-    <div class="container">
-        <div class="header">
-            <div class="logo-badge">✨</div>
-            <div>
-                <h1>Політика конфіденційності</h1>
-                <div class="meta">MagicBox Companion • Останнє оновлення: 31 жовтня 2026 р.</div>
-            </div>
-        </div>
-
-        <h2>1. Загальні положення</h2>
-        <p>Ця Політика конфіденційності регулює порядок збору, використання та захисту інформації додатком <strong>MagicBox Companion</strong> (розумний світильник-компаньйон та персональний хаб). Додаток є суто некомерційним приватним сервісом, створеним для домашнього затишку та персонального використання.</p>
-
-        <h2>2. Які дані обробляються</h2>
-        <p>MagicBox обробляє мінімально необхідний обсяг даних виключно для забезпечення роботи своїх функцій:</p>
-        <ul>
-            <li><strong>Кліматична телеметрія:</strong> температура, вологість та атмосферний тиск із вбудованих датчиків пристрою для відображення на екрані.</li>
-            <li><strong>Spotify API:</strong> назва треку, автор, обкладинка альбому та статус відтворення для відображення медіа-статусу на екрані пристрою та керування відтворенням з дозволу користувача.</li>
-            <li><strong>Google Calendar API:</strong> назви та час найближчих запланованих подій користувача для виведення нагадувань на екран шкатулки.</li>
-            <li><strong>Технічна діагностика:</strong> рівень сигналу Wi-Fi, вільна пам'ять пристрою, статус зв'язку та стабільність електроживлення (фіксація відключень світла).</li>
-        </ul>
-
-        <h2>3. Мета використання даних</h2>
-        <p>Всі отримані дані використовуються виключно для взаємодії між пристроєм MagicBox, персональним Telegram-ботом та веб-інтерфейсом власника. Ми <strong>ніколи не передаємо</strong>, не продаємо, не орендуємо та не розкриваємо ваші персональні дані третім особам, рекламним мережам чи аналітичним платформам.</p>
-
-        <h2>4. Інтеграції з Google та Spotify</h2>
-        <p>Підключення сторонніх сервісів є повністю добровільним і здійснюється через стандартні безпечні протоколи <em>OAuth 2.0</em>. Токени доступу зберігаються в зашифрованому вигляді на приватному сервері. MagicBox запитує доступ тільки до необхідних областей (read-only для календаря та керування відтворенням для Spotify).</p>
-
-        <h2>5. Керування та видалення даних</h2>
-        <p>Власник пристрою зберігає повний контроль над своїми даними:</p>
-        <ul>
-            <li>Ви можете в будь-який момент відключити Spotify або Google Calendar одним натисканням у меню налаштувань.</li>
-            <li>Ви можете відкликати доступ безпосередньо в налаштуваннях безпеки Google (<a href="https://myaccount.google.com/permissions" target="_blank">Google Security</a>) та Spotify (<a href="https://www.spotify.com/account/apps/" target="_blank">Spotify Apps</a>).</li>
-            <li>Ви можете повністю очистити всі збережені дані та розірвати зв'язок із пристроєм за допомогою команди скидання.</li>
-        </ul>
-
-        <h2>6. Безпека даних</h2>
-        <p>Для захисту зв'язку використовується сучасне шифрування TLS/HTTPS та WSS, криптографічні хеші SHA-256 для токенів сесій та апаратна автентифікація.</p>
-
-        <a href="/" class="back-btn">← Повернутися до MagicBox</a>
-    </div>
+<main>
+<h1>%(title)s</h1>
+<p class="date">MagicBox, оновлено 25 грудня 2026 року</p>
+%(body)s
+<a class="back" href="/">Відкрити студію</a>
+</main>
 </body>
-</html>
-"""
+</html>"""
 
-TERMS_OF_SERVICE_HTML = f"""<!DOCTYPE html>
-<html lang="uk">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Умови використання | MagicBox</title>
-    <style>{_LEGAL_STYLE}</style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <div class="logo-badge">📜</div>
-            <div>
-                <h1>Умови використання</h1>
-                <div class="meta">MagicBox Companion • Останнє оновлення: 31 жовтня 2026 р.</div>
-            </div>
-        </div>
+PRIVACY_POLICY_HTML = _PAGE % {"title": "Політика конфіденційності", "body": """
+<h2>Коротко</h2>
+<p>MagicBox це домашня лампа з екраном, приватний некомерційний проєкт. Дані потрібні лише для її роботи, лежать на
+приватному сервері власника, не продаються й не йдуть у рекламу чи аналітику.</p>
 
-        <h2>1. Прийняття умов</h2>
-        <p>Використовуючи розумний пристрій <strong>MagicBox</strong>, його веб-панель керування або супутнього Telegram-бота, ви погоджуєтесь із цими Умовами використання.</p>
+<h2>Що зберігається</h2>
+<ul>
+<li><b>Покази лампи:</b> температура, вологість, тиск, рівень Wi-Fi, відключення світла.</li>
+<li><b>Музика зі Spotify:</b> назва, виконавець і обкладинка пісні, що грає, щоб показати її на екрані, та керування
+відтворенням на твою команду.</li>
+<li><b>Google Календар:</b> назва й час найближчих подій, щоб нагадати про них на екрані. Додає або видаляє
+подію MagicBox лише на твою команду.</li>
+<li><b>Те, що ти надсилаєш лампі:</b> повідомлення, гіфки, фото й голосові.</li>
+</ul>
 
-        <h2>2. Опис сервісу</h2>
-        <p>MagicBox — це персональний затишний пристрій-компаньйон, що забезпечує атмосферне підсвічування, відображення корисного віджета на екрані (погода, розклад дня, поточна музика), таймер фокусування та приватне спілкування.</p>
+<h2>Куди звертається сервер</h2>
+<p>Деякі можливості працюють через інші сервіси, і кожен отримує лише те, без чого не впорається:</p>
+<ul>
+<li><b>Telegram:</b> усе, що проходить через бота.</li>
+<li><b>Open-Meteo:</b> приблизні координати, щоб дізнатися погоду.</li>
+<li><b>Gemini від Google:</b> покази датчиків, погода й твоя примітка, коли ти просиш пораду на день.</li>
+<li><b>Озвучення:</b> текст, який лампа має прочитати вголос.</li>
+<li><b>Deezer:</b> назва пісні, щоб дізнатися її темп.</li>
+<li><b>Сповіщення в браузері,</b> якщо їх увімкнено: через службу твого браузера, у зашифрованому вигляді.</li>
+</ul>
+<p>Події з Google Календаря нікому з них не передаються, крім нагадувань, які бот надсилає тобі в Telegram.</p>
 
-        <h2>3. Права та обов'язки користувача</h2>
-        <ul>
-            <li>Сервіс надається для некомерційного, персонального використання.</li>
-            <li>Користувач має право самостійно обирати, які інтеграції (Spotify, Google Calendar) підключати, змінювати теми оформлення та налаштовувати тихі години.</li>
-            <li>Користувач несе відповідальність за збереження свого доступу до Telegram-акаунту, з якого здійснюється керування пристроєм.</li>
-        </ul>
+<h2>Доступ до Google та Spotify</h2>
+<p>Підключати їх не обов'язково. Вхід відбувається на їхніх сторінках, пароля MagicBox не бачить, а ключі доступу
+зберігає зашифрованими. Використання даних, отриманих через Google API, відповідає
+<a href="https://developers.google.com/terms/api-services-user-data-policy">правилам Google щодо даних користувачів</a>,
+зокрема вимогам обмеженого використання.</p>
 
-        <h2>4. Інтеграції зі сторонніми платформами</h2>
-        <p>При підключенні Google Calendar або Spotify ви також приймаєте умови надання послуг відповідних провайдерів. MagicBox використовує офіційні API виключно в межах наданих вами дозволів і не несе відповідальності за можливі збої чи зміни правил на стороні сторонніх сервісів.</p>
+<h2>Як усе видалити</h2>
+<ul>
+<li>Відключи Spotify чи календар у студії, вкладка «Ще».</li>
+<li>Відклич доступ у налаштуваннях <a href="https://myaccount.google.com/permissions">Google</a> або
+<a href="https://www.spotify.com/account/apps/">Spotify</a>.</li>
+<li>Команда /reset у боті відключає ці акаунти або стирає всі дані разом із прив'язкою лампи.</li>
+</ul>
+"""}
 
-        <h2>5. Доступність сервісу</h2>
-        <p>Сервіс надається на умовах «як є» (as is). Оскільки пристрій працює з локальними датчиками та мережевими інтерфейсами, періодично можуть проводитися планові оновлення програмного забезпечення для підвищення стабільності та додавання нових можливостей.</p>
+TERMS_OF_SERVICE_HTML = _PAGE % {"title": "Умови використання", "body": """
+<h2>Що це</h2>
+<p>MagicBox це домашня лампа: світло, годинник, погода в кімнаті, музика, таймер, розклад і повідомлення. Керувати нею
+можна зі студії в браузері та через Telegram-бота. Користуючись ними, ти погоджуєшся з цими умовами.</p>
 
-        <h2>6. Зміни до умов</h2>
-        <p>Ці умови можуть час від часу оновлюватися. Актуальна редакція завжди доступна на цій сторінці.</p>
+<h2>Твоя частина</h2>
+<ul>
+<li>Сервіс для особистого, некомерційного користування.</li>
+<li>Що підключати, вирішуєш ти: Spotify і календар не обов'язкові.</li>
+<li>Бережи доступ до свого Telegram і пароль від студії: хто їх має, той керує лампою.</li>
+</ul>
 
-        <a href="/" class="back-btn">← Повернутися до MagicBox</a>
-    </div>
-</body>
-</html>
-"""
+<h2>Інші сервіси</h2>
+<p>Для Spotify, Google і Telegram діють їхні власні правила. MagicBox використовує лише офіційний доступ у межах твого
+дозволу й не відповідає за збої на їхньому боці.</p>
+
+<h2>Без гарантій</h2>
+<p>Сервіс надається «як є». Лампа та сервер час від часу оновлюються, тоді зв'язок може ненадовго зникати. Не покладайся
+на MagicBox там, де пропущений сигнал може комусь зашкодити.</p>
+
+<h2>Зміни</h2>
+<p>Чинна редакція завжди на цій сторінці.</p>
+"""}

@@ -21,14 +21,11 @@ class TestSpotifyVinylGeneration(unittest.TestCase):
 
         raw_bytes, ambi_rgb, ambi2_rgb, ambi3_rgb, is_mono = spotify_service._create_vinyl_art_bytes(img_bytes)
 
-        # 1. Розмір буфера: 136*136*2 (36992 вініл) + 32*32*2 (2048 blur) = 39040 байтів
-        vinyl_len = 136 * 136 * 2
-        expected_len = vinyl_len + 32 * 32 * 2
-        self.assertEqual(len(raw_bytes), expected_len)
+        self.assertEqual(len(raw_bytes), 136 * 136 * 2)
         self.assertFalse(is_mono)
 
         # 2. Відсутність білого переповнення (жодного випадкового 0xFFFF у чистому чорному або середніх тонах)
-        pixels = np.frombuffer(raw_bytes[:vinyl_len], dtype=">u2").reshape((136, 136))
+        pixels = np.frombuffer(raw_bytes, dtype=">u2").reshape((136, 136))
         
         # Зовнішній радіус r > 67 px має бути суворо чорним (0x0000 прозора маска)
         self.assertEqual(int(pixels[0, 0]), 0)
@@ -61,7 +58,7 @@ class TestSpotifyVinylGeneration(unittest.TestCase):
 
         raw_bytes, ambi_rgb, ambi2_rgb, ambi3_rgb, is_mono = spotify_service._create_vinyl_art_bytes(img_bytes)
 
-        self.assertEqual(len(raw_bytes), 136 * 136 * 2 + 32 * 32 * 2)
+        self.assertEqual(len(raw_bytes), 136 * 136 * 2)
         # Синій колір повинен домінувати
         self.assertGreater(ambi_rgb[2], 200)
         self.assertLess(ambi_rgb[0], 60)

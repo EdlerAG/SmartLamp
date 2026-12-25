@@ -172,7 +172,6 @@ class MediaService:
         ambi3_rgb: Tuple[int, int, int],
         media_type: str,
         save_name: str,
-        reaction_slot: int,
         persist_without_name: bool = False,
     ) -> Dict[str, Any]:
         num_frames = len(frames_bytes)
@@ -193,11 +192,11 @@ class MediaService:
 
         ascii_candidate = re.sub(r"[^a-zA-Z0-9_-]", "", save_name)[:28].lower()
         prefix = "vn" if media_type == "video_note" else "live"
-        safe_name = ascii_candidate or (f"custom_slot_{reaction_slot}" if reaction_slot > 0 else f"{prefix}_{crc_hex[:6]}")
+        safe_name = ascii_candidate or f"{prefix}_{crc_hex[:6]}"
         default_title = f"Стікер {crc_hex[:4]}" if media_type == "sticker" else f"Гіфка {crc_hex[:4]}"
         title = save_name.strip() if save_name else ("" if media_type == "video_note" else default_title)
 
-        if persist_without_name or save_name or reaction_slot > 0:
+        if persist_without_name or save_name:
             perm_path = os.path.join(settings.STICKERS_DIR, f"{safe_name}.mbx")
             with open(perm_path, "wb") as f:
                 f.write(full_mbx)
@@ -212,7 +211,6 @@ class MediaService:
                 fps=fps,
                 byte_size=len(full_mbx),
                 ambi_rgb=ambi_rgb,
-                reaction_slot=reaction_slot,
             )
 
         memory_guard.trim_ram()
@@ -234,14 +232,14 @@ class MediaService:
         cls,
         raw_bytes: bytes,
         save_name: str = "",
-        reaction_slot: int = 0,
         allow_video_fallback: bool = True,
+        persist: bool = False,
     ) -> Dict[str, Any]:
         from PIL import Image
 
         is_video = (len(raw_bytes) > 8 and raw_bytes[4:8] == b"ftyp") or raw_bytes[:4] == b"\x1a\x45\xdf\xa3"
         if is_video and allow_video_fallback:
-            return cls._process_video_note_sync(raw_bytes, save_name, reaction_slot)
+            return cls._process_video_note_sync(raw_bytes, save_name)
 
         frames_bytes: List[bytes] = []
         ambi_rgb: Tuple[int, int, int] = (56, 189, 248)
@@ -253,7 +251,7 @@ class MediaService:
             img = Image.open(io.BytesIO(raw_bytes))
         except Exception as img_err:
             if allow_video_fallback:
-                return cls._process_video_note_sync(raw_bytes, save_name, reaction_slot)
+                return cls._process_video_note_sync(raw_bytes, save_name)
             raise ValueError(f"Unsupported or corrupted media format: {img_err}") from img_err
 
         with img:
@@ -261,11 +259,16 @@ class MediaService:
             total_src_frames = getattr(img, "n_frames", 1) if is_anim else 1
 
             if is_anim:
-                duration_ms = img.info.get("duration", 66) or 66
-                fps = max(6, min(25, int(round(1000.0 / max(20.0, float(duration_ms))))))
-                max_f = min(settings.GIF_MAX_FRAMES, 18)
-                step = max(1, total_src_frames // max_f)
-                frame_indices = list(range(0, total_src_frames, step))[:max_f]
+                # Кадрів на лампу влазить обмежено, тому беремо їх рівномірно з усієї анімації,
+                # а швидкість рахуємо від її справжньої тривалості: гіфка не обривається й не прискорюється
+                total_ms = 0.0
+                for f_idx in range(total_src_frames):
+                    img.seek(f_idx)
+                    dur = float(img.info.get("duration", 0) or 0)
+                    total_ms += dur if dur >= 20.0 else 100.0  # так само роблять браузери
+                count = min(total_src_frames, settings.GIF_MAX_FRAMES, 18)
+                frame_indices = [int(i * total_src_frames / count) for i in range(count)]
+                fps = max(4, min(25, int(round(count * 1000.0 / total_ms))))
                 mid_idx = len(frame_indices) // 2
 
                 for idx_pos, f_idx in enumerate(frame_indices):
@@ -281,7 +284,8 @@ class MediaService:
 
         media_type = "gif" if len(frames_bytes) > 1 else "sticker"
         return cls._finalize_and_store_mbx(
-            frames_bytes, fps, ambi_rgb, ambi2_rgb, ambi3_rgb, media_type, save_name, reaction_slot
+            frames_bytes, fps, ambi_rgb, ambi2_rgb, ambi3_rgb, media_type, save_name,
+            persist_without_name=persist,  # постійна заставка має пережити перезапуск, навіть без назви
         )
 
     @classmethod
@@ -289,7 +293,6 @@ class MediaService:
         cls,
         raw_bytes: bytes,
         save_name: str = "",
-        reaction_slot: int = 0,
     ) -> Dict[str, Any]:
         import subprocess, tempfile, glob
         from PIL import Image
@@ -300,9 +303,20 @@ class MediaService:
                 f.write(raw_bytes)
             out_pattern = os.path.join(tmpdir, "frame_%03d.png")
 
+            # Telegram надсилає гіфки як mp4: коротку показуємо цілком, довгу з меншою частотою кадрів
+            video_fps = 10
+            try:
+                probe = subprocess.run(
+                    ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", in_mp4],
+                    capture_output=True, text=True, timeout=10.0,
+                )
+                video_fps = max(4, min(15, int(18 / max(0.5, float(probe.stdout.strip())))))
+            except Exception:
+                pass
+
             cmd = [
                 "ffmpeg", "-y", "-i", in_mp4,
-                "-vf", "fps=10,scale=240:240:force_original_aspect_ratio=increase,crop=240:240",
+                "-vf", f"fps={video_fps},scale=240:240:force_original_aspect_ratio=increase,crop=240:240",
                 "-frames:v", "18",
                 out_pattern,
             ]
@@ -317,7 +331,7 @@ class MediaService:
             except Exception as ff_err:
                 try:
                     return cls._process_media_sync(
-                        raw_bytes, save_name, reaction_slot, allow_video_fallback=False
+                        raw_bytes, save_name, allow_video_fallback=False
                     )
                 except Exception:
                     raise ValueError(f"Failed to decode video or image media: {ff_err}") from ff_err
@@ -325,7 +339,7 @@ class MediaService:
             frame_files = sorted(glob.glob(os.path.join(tmpdir, "frame_*.png")))
             if not frame_files:
                 return cls._process_media_sync(
-                    raw_bytes, save_name, reaction_slot, allow_video_fallback=False
+                    raw_bytes, save_name, allow_video_fallback=False
                 )
 
             frames_bytes: List[bytes] = []
@@ -342,8 +356,8 @@ class MediaService:
                     frames_bytes.append(cls._rgb_array_to_rgb565_bytes(arr))
 
             return cls._finalize_and_store_mbx(
-                frames_bytes, 10, ambi_rgb, ambi2_rgb, ambi3_rgb,
-                "video_note", save_name, reaction_slot, persist_without_name=True,
+                frames_bytes, video_fps, ambi_rgb, ambi2_rgb, ambi3_rgb,
+                "video_note", save_name, persist_without_name=True,
             )
 
     @staticmethod
@@ -377,11 +391,10 @@ class MediaService:
         raw_bytes: bytes,
         base_url: str = "",
         save_name: str = "",
-        reaction_slot: int = 0,
         set_as_saver: bool = False,
         media_timer_min: Optional[int] = None,
     ) -> Dict[str, Any]:
-        meta = await asyncio.to_thread(self._process_video_note_sync, raw_bytes, save_name, reaction_slot)
+        meta = await asyncio.to_thread(self._process_video_note_sync, raw_bytes, save_name)
         host = self._resolve_media_host(base_url)
         media_url = sign_box_url(f"{host}/api/v5/media/{meta['name']}.mbx?c={meta['crc']}", ttl_sec=86400)
         frame_url = sign_box_url(f"{host}/api/v1/media/frame.rgb565?v={int(time.time())}", ttl_sec=86400)
@@ -394,13 +407,12 @@ class MediaService:
         raw_bytes: bytes,
         base_url: str = "",
         save_name: str = "",
-        reaction_slot: int = 0,
         set_as_saver: bool = False,
         media_timer_min: Optional[int] = None,
     ) -> Dict[str, Any]:
-        meta = await asyncio.to_thread(self._process_media_sync, raw_bytes, save_name, reaction_slot)
+        meta = await asyncio.to_thread(self._process_media_sync, raw_bytes, save_name, True, set_as_saver)
         host = self._resolve_media_host(base_url)
-        slug = meta["name"] if (save_name or reaction_slot > 0) else "live"
+        slug = meta["name"] if (save_name or set_as_saver) else "live"
         media_url = sign_box_url(f"{host}/api/v5/media/{slug}.mbx?c={meta['crc']}", ttl_sec=86400)
         frame_url = sign_box_url(f"{host}/api/v1/media/frame.rgb565?v={int(time.time())}", ttl_sec=86400)
         cmd_dict = self._build_media_cmd(meta, media_url, frame_url, set_as_saver, media_timer_min)
@@ -471,15 +483,17 @@ class MediaService:
         file: UploadFile,
         base_url: str = "",
         save_name: str = "",
-        reaction_slot: int = 0,
         set_as_saver: bool = False,
         media_timer_min: Optional[int] = None,
     ) -> Dict[str, Any]:
-        raw = await file.read(10 * 1024 * 1024)
+        limit = 10 * 1024 * 1024
+        raw = await file.read(limit + 1)
         if not raw:
             raise HTTPException(status_code=400, detail="Порожній файл")
+        if len(raw) > limit:
+            raise HTTPException(status_code=413, detail="Файл більший за 10 МБ")
         try:
-            return await self.process_and_enqueue(raw, base_url, save_name, reaction_slot, set_as_saver, media_timer_min)
+            return await self.process_and_enqueue(raw, base_url, save_name, set_as_saver, media_timer_min)
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Помилка конвертації медіа: {e}")
 

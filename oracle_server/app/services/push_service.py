@@ -4,6 +4,7 @@ import logging
 from typing import Dict, Any, Optional
 import orjson
 
+from app.core.config import settings
 from app.services.database_service import db_service
 
 logger = logging.getLogger("magicbox.push")
@@ -22,6 +23,7 @@ class PushService:
     def __init__(self):
         self._public_b64: Optional[str] = None
         self._private_pem: Optional[str] = None
+        self._vapid: Any = None
         self._init_keys()
 
     def _init_keys(self) -> None:
@@ -97,16 +99,19 @@ class PushService:
 
         def _sync_send() -> bool:
             try:
+                if self._vapid is None:
+                    # webpush розуміє рядок лише як DER, а в базі лежить PEM, тому передаємо готовий об'єкт
+                    self._vapid = Vapid.from_pem(str(self._private_pem).encode("utf-8"))
                 webpush(
                     subscription_info=sub,
                     data=payload,
-                    vapid_private_key=self._private_pem,
+                    vapid_private_key=self._vapid,
                     vapid_claims={"sub": settings.VAPID_SUBJECT},
                     timeout=5,
                 )
                 return True
             except WebPushException as ex:
-                status_code = getattr(ex.response, "status_code", 0) if hasattr(ex, "response") else 0
+                status_code = getattr(getattr(ex, "response", None), "status_code", 0)
                 if status_code in (404, 410):
                     logger.info("Removing expired push subscription (%s): %s", status_code, endpoint[:40])
                     db_service.delete_push_subscription(endpoint)

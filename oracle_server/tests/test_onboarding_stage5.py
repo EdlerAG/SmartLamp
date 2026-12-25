@@ -1,8 +1,7 @@
 import unittest
-from unittest.mock import AsyncMock, patch
 import time
+from unittest.mock import patch
 
-from app.core.config import settings
 from app.services.database_service import db_service
 from app.services.setup_service import setup_service
 from app.services.state_service import state_service
@@ -73,9 +72,18 @@ class TestOnboardingStage5(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(state_service.is_online())
         routine_service.set_quiet_hours(False)
 
+        # Без ключів сервісу кнопка нікуди не веде, тож і нагадувати нема про що
+        with patch.object(type(spotify_service), "client_id", ""), patch.object(type(google_calendar_service), "client_id", ""):
+            self.assertFalse(await reminder_service.check_and_send_reminders(force_check=True))
+
+        for service in (spotify_service, google_calendar_service):
+            keys = patch.object(type(service), "client_id", "test-client")
+            keys.start()
+            self.addCleanup(keys.stop)
         sent = await reminder_service.check_and_send_reminders(force_check=True)
         self.assertTrue(sent)
-        self.assertGreater(len(self.sent_messages), 0)
+        link = self.sent_messages[-1]["payload"]["reply_markup"]["inline_keyboard"][0][0]["url"]
+        self.assertIn("/connect/spotify?", link)
 
         # Перевіряємо, що збережено лічильник і timestamp
         count = int(db_service.get_setting("reminder_count_spotify", 0))

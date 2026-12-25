@@ -10,7 +10,6 @@ from app.core.config import settings
 from app.services.database_service import db_service
 from app.services.state_service import state_service
 from app.services.spotify_service import spotify_service
-from app.services.google_calendar_service import google_calendar_service
 from app.services.maintenance_service import maintenance_service
 from main import app
 
@@ -72,7 +71,7 @@ class TestStage1AndStage2(unittest.TestCase):
         self.assertFalse(spotify_service.is_linked())
 
     def test_05_sandbox_reset_for_nastya(self):
-        """Перевірка передподарункового скидання та прив'язки Насті (1294097414)."""
+        """Перевірка передподарункового скидання та прив'язки власника."""
         # Додаємо тестовий семпл клімату та блекаут
         db_service.add_climate_sample(23.5, 45.0, 755.0, 60)
         db_service.record_outage(1000.0, 1100.0, 100.0)
@@ -81,7 +80,7 @@ class TestStage1AndStage2(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         self.assertTrue(data.get("ok"))
-        self.assertEqual(state_service.girl_id, "1294097414")
+        self.assertEqual(state_service.girl_id, settings.TG_GIRL_ID)
 
     def test_06_event_audit_log_and_health(self):
         """Перевірка журналу подій event_log та телеметрії здоров'я плати."""

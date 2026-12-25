@@ -1,16 +1,18 @@
 # Файл: oracle_server/app/services/google_calendar_service.py
+import asyncio
 import ipaddress
 import socket
 import time
 import datetime
 import urllib.parse
 import secrets
-import re
+import zlib
 from typing import Dict, Any, Optional, List
 from zoneinfo import ZoneInfo
 
 from app.core.config import settings
 from app.core.http_client import http_pool
+from app.core.ical import parse_events
 from app.core.logger import logger
 from app.core.security import generate_oauth_state
 from app.services.database_service import db_service
@@ -54,14 +56,25 @@ KYIV_TZ: datetime.tzinfo = _get_kyiv_tz()
 
 class GoogleCalendarService:
     """
-    Уніфікований сервіс Календаря Насті (v5.5):
+    Уніфікований сервіс календаря (v5.5):
     - Підтримка Google Calendar iCal 1-клік синхронізації (без потреби в Google Cloud Console).
     - Підтримка Google Calendar OAuth2 (читання + запис подій).
     - Вбудована SQLite база подій для швидкого додавання через Telegram-бота.
     - Автоматичне злиття та дедуплікація подій: найближча подія миттєво з'являється на лампі (Smart Hub).
     """
 
-    __slots__ = ("_access_token", "_token_expires_at", "_cached_event", "_last_poll_time")
+    __slots__ = (
+        "_access_token",
+        "_token_expires_at",
+        "_cached_event",
+        "_last_poll_time",
+        "_external",
+        "_external_ts",
+        "_external_key",
+    )
+
+    NEXT_EVENT_TTL_SEC = 60.0
+    EXTERNAL_TTL_SEC = 300.0
 
     AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
     TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
@@ -92,6 +105,8 @@ class GoogleCalendarService:
         clean = (url or "").strip()
         if not clean:
             raise ValueError("URL iCal не може бути порожнім")
+        if clean.lower().startswith("webcal://"):
+            clean = "https://" + clean[len("webcal://"):]  # Apple та Outlook дають посилання webcal://
         parsed = urllib.parse.urlparse(clean)
         if parsed.scheme.lower() not in ("http", "https"):
             raise ValueError("Дозволені лише http:// або https:// посилання iCal")
@@ -131,14 +146,27 @@ class GoogleCalendarService:
         """Зберігає приватне iCal-посилання Google Календаря для 1-клік синхронізації без OAuth."""
         clean = self.validate_ical_url(url)
         db_service.set_setting("google_calendar_ical_url", clean)
-        self._cached_event = None
-        db_service.log_event("system", "google", "save_ical_url", {"url": clean[:30]})
+        self.invalidate()
+        db_service.log_event("system", "google", "save_ical_url", {"host": urllib.parse.urlparse(clean).hostname or ""})
 
     def __init__(self) -> None:
         self._access_token: Optional[str] = None
         self._token_expires_at: float = 0.0
         self._cached_event: Optional[Dict[str, Any]] = None
         self._last_poll_time: float = 0.0
+        self._external: List[Dict[str, Any]] = []   # останній вдалий список із Google або iCal
+        self._external_ts: float = 0.0
+        self._external_key: str = ""
+
+    def invalidate(self) -> None:
+        """Скидає кеш подій: наступний запит піде по свіжі дані."""
+        self._cached_event = None
+        self._last_poll_time = 0.0
+        self._external_ts = 0.0
+
+    @property
+    def cached_event(self) -> Optional[Dict[str, Any]]:
+        return self._cached_event
 
     def _get_redirect_uri(self, base_url: str = "") -> str:
         if settings.GOOGLE_REDIRECT_URI:
@@ -202,8 +230,8 @@ class GoogleCalendarService:
             saved = db_service.get_setting("google_calendar_tokens", {})
             saved["refresh_token"] = payload.get("refresh_token", saved.get("refresh_token", ""))
             db_service.set_setting("google_calendar_tokens", saved)
-            self._cached_event = None
-            logger.info("Google Calendar successfully linked for Nastya!")
+            self.invalidate()
+            logger.info("Google Calendar linked")
             return True
         except Exception as e:
             logger.error("Google callback exception: %s", e)
@@ -214,7 +242,8 @@ class GoogleCalendarService:
         db_service.set_setting("google_calendar_ical_url", "")
         db_service.purge_google_calendar_events()
         self._access_token = None
-        self._cached_event = None
+        self._external = []
+        self.invalidate()
         db_service.log_event("system", "calendar", "disconnect", {"status": "unlinked_and_purged"})
         logger.info("Google Calendar disconnected and events purged")
 
@@ -246,176 +275,150 @@ class GoogleCalendarService:
             logger.warning("Google token refresh exception: %s", e)
             return False
 
-    async def _fetch_ical_events(self) -> List[Dict[str, Any]]:
+    @staticmethod
+    def _make_event(ev_id: str, summary: str, start: datetime.datetime, all_day: bool, source: str) -> Dict[str, Any]:
+        local = start.astimezone(KYIV_TZ)
+        return {
+            "id": ev_id,
+            "summary": (summary or "Подія без назви")[:90],
+            "time": "весь день" if all_day else local.strftime("%H:%M"),
+            "date": local.strftime("%d.%m"),
+            "start_ts": local.timestamp(),
+            "all_day": all_day,
+            "source": source,
+        }
+
+    @staticmethod
+    def _with_timing(ev: Dict[str, Any]) -> Dict[str, Any]:
+        """Додає поля, що залежать від поточного часу: скільки лишилось, чи скоро, чи сьогодні."""
+        now = time.time()
+        diff_sec = float(ev.get("start_ts", now)) - now
+        start = datetime.datetime.fromtimestamp(float(ev.get("start_ts", now)), KYIV_TZ)
+        return {
+            **ev,
+            "is_today": start.date() == datetime.datetime.now(KYIV_TZ).date(),
+            "is_soon": not ev.get("all_day") and 0 <= diff_sec <= 900,
+            "min_until": max(0, int(diff_sec // 60)),
+        }
+
+    async def _fetch_ical_events(self) -> Optional[List[Dict[str, Any]]]:
+        """Події з iCal-посилання або None, якщо календар зараз недоступний."""
         url = self.ical_url
         if not url:
             return []
         try:
-            import asyncio
-            await asyncio.to_thread(self.validate_ical_url, url)
-            client = http_pool.get()
-            res = await client.get(url, timeout=10.0, follow_redirects=False)
-            if res.status_code in (301, 302, 303, 307, 308):
+            for _ in range(4):
+                url = await asyncio.to_thread(self.validate_ical_url, url)
+                res = await http_pool.get().get(url, timeout=10.0, follow_redirects=False)
+                if res.status_code not in (301, 302, 303, 307, 308):
+                    break
                 loc = res.headers.get("location", "")
                 if not loc:
-                    return []
-                next_url = urllib.parse.urljoin(url, loc)
-                await asyncio.to_thread(self.validate_ical_url, next_url)
-                res = await client.get(next_url, timeout=10.0, follow_redirects=False)
+                    return None
+                url = urllib.parse.urljoin(url, loc)
             if res.status_code != 200:
-                return []
-            content = res.text
+                logger.warning("iCal calendar returned HTTP %s", res.status_code)
+                return None
+            now = datetime.datetime.now(KYIV_TZ)
+            parsed = await asyncio.to_thread(parse_events, res.text, now, KYIV_TZ)
         except Exception as e:
-            logger.warning("Failed to fetch iCal: %s", e)
-            return []
+            logger.warning("Failed to fetch iCal: %s", type(e).__name__)
+            return None
+        return [
+            self._make_event(
+                f"ical_{int(ev['start'].timestamp())}_{zlib.crc32((ev['uid'] + ev['summary']).encode('utf-8')) & 0xFFFFFFFF:08x}",
+                ev["summary"], ev["start"], ev["all_day"], "google",
+            )
+            for ev in parsed
+        ]
 
-        events: List[Dict[str, Any]] = []
-        raw_events = re.findall(r"BEGIN:VEVENT(.*?)END:VEVENT", content, re.DOTALL)
-        now_ts = time.time()
-
-        for ev_str in raw_events:
-            summary_m = re.search(r"SUMMARY:(.*?)(?:\r?\n[A-Z]|\r?\nEND)", ev_str, re.DOTALL)
-            summary = summary_m.group(1).strip() if summary_m else "Подія"
-            summary = re.sub(r"\r?\n\s+", "", summary)
-
-            dtstart_m = re.search(r"DTSTART(?:;[^:]+)?:(\d{8}(?:T\d{6}Z?)?)", ev_str)
-            if not dtstart_m:
-                continue
-            raw_start = dtstart_m.group(1)
-
+    async def _fetch_google_events(self) -> Optional[List[Dict[str, Any]]]:
+        """Події через Google Calendar API або None, якщо Google зараз недоступний."""
+        now = time.time()
+        for attempt in range(2):
+            if not self._access_token or time.time() >= self._token_expires_at:
+                if not await self._refresh_access_token():
+                    return None
+            params = {
+                "timeMin": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 1800)),
+                "maxResults": "40",
+                "singleEvents": "true",
+                "orderBy": "startTime",
+            }
             try:
-                if len(raw_start) == 8:
-                    dt = datetime.datetime.strptime(raw_start, "%Y%m%d").replace(tzinfo=KYIV_TZ)
-                elif raw_start.endswith("Z"):
-                    dt = datetime.datetime.strptime(raw_start, "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc)
-                else:
-                    dt = datetime.datetime.strptime(raw_start, "%Y%m%dT%H%M%S").replace(tzinfo=KYIV_TZ)
-            except Exception:
+                res = await http_pool.get().get(
+                    self.CALENDAR_API, params=params,
+                    headers={"Authorization": f"Bearer {self._access_token}"}, timeout=8.0,
+                )
+            except Exception as e:
+                logger.warning("Google Calendar fetch error: %s", e)
+                return None
+            if res.status_code == 401 and attempt == 0:
+                self._access_token = None
                 continue
+            break
+        if res.status_code != 200:
+            logger.warning("Google Calendar returned HTTP %s", res.status_code)
+            return None
 
-            start_ts = dt.timestamp()
-            if start_ts < (now_ts - 1800):
+        today = datetime.datetime.now(KYIV_TZ).date()
+        events: List[Dict[str, Any]] = []
+        for item in res.json().get("items", []):
+            start = item.get("start") or {}
+            all_day = "dateTime" not in start
+            raw = start.get("dateTime") or start.get("date")
+            if not raw or item.get("status") == "cancelled":
                 continue
-
-            kyiv_dt = dt.astimezone(KYIV_TZ)
-            time_str = kyiv_dt.strftime("%H:%M")
-            date_str = kyiv_dt.strftime("%d.%m")
-            diff_sec = start_ts - now_ts
-            min_until = int(diff_sec // 60)
-
-            events.append({
-                "id": f"ical_{int(start_ts)}",
-                "summary": summary[:32],
-                "time": time_str,
-                "date": date_str,
-                "start_ts": start_ts,
-                "min_until": max(0, min_until),
-                "is_soon": (0 <= diff_sec <= 900),
-                "source": "google",
-            })
-
-        events.sort(key=lambda x: x["start_ts"])
+            try:
+                at = datetime.datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if at.tzinfo is None:
+                at = at.replace(tzinfo=KYIV_TZ)
+            # Google віддає й ті, що ще тривають: давно розпочаті «найближчими» не вважаємо
+            if (all_day and at.date() < today) or (not all_day and at.timestamp() < now - 1800):
+                continue
+            events.append(self._make_event(item.get("id", ""), item.get("summary", ""), at, all_day, "google"))
         return events
 
-    async def _fetch_google_next_event(self) -> Optional[Dict[str, Any]]:
-        """Отримує найближчу подію з iCal або Google Calendar API."""
+    async def _external_events(self) -> List[Dict[str, Any]]:
+        """Події з Google/iCal із кешем на 5 хв. Якщо джерело не відповіло, лишаються останні відомі."""
         if not self.is_linked():
-            return None
-
-        if self.ical_url:
-            ical_evs = await self._fetch_ical_events()
-            return ical_evs[0] if ical_evs else None
-
+            return []
         now = time.time()
-        if not self._access_token or now >= self._token_expires_at:
-            ok = await self._refresh_access_token()
-            if not ok:
-                return None
-
-        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
-        params = {
-            "timeMin": now_iso,
-            "maxResults": "1",
-            "singleEvents": "true",
-            "orderBy": "startTime",
-        }
-        headers = {"Authorization": f"Bearer {self._access_token}"}
-
-        try:
-            client = http_pool.get()
-            res = await client.get(self.CALENDAR_API, params=params, headers=headers, timeout=6.0)
-            if res.status_code != 200:
-                return None
-            items = res.json().get("items", [])
-            if not items:
-                return None
-
-            item = items[0]
-            summary = item.get("summary", "Подія")
-            start_raw = item.get("start", {}).get("dateTime") or item.get("start", {}).get("date")
-
-            start_ts = now
-            time_display = "--:--"
-            date_display = ""
-            if start_raw:
-                try:
-                    dt = datetime.datetime.fromisoformat(str(start_raw).replace("Z", "+00:00"))
-                    if dt.tzinfo is None:
-                        dt = dt.replace(tzinfo=KYIV_TZ)
-                    kyiv_dt = dt.astimezone(KYIV_TZ)
-                    start_ts = kyiv_dt.timestamp()
-                    time_display = kyiv_dt.strftime("%H:%M")
-                    date_display = kyiv_dt.strftime("%d.%m")
-                except Exception:
-                    if "T" in str(start_raw):
-                        time_display = str(start_raw).split("T")[1][:5]
-
-            diff_sec = start_ts - now
-            min_until = int(diff_sec // 60)
-
-            return {
-                "id": item.get("id", f"g_{int(start_ts)}"),
-                "summary": summary[:32],
-                "time": time_display,
-                "date": date_display,
-                "start_ts": start_ts,
-                "is_today": True,
-                "is_soon": (0 <= diff_sec <= 900),  # <= 15 хвилин
-                "min_until": max(0, min_until),
-                "source": "google",
-            }
-        except Exception as e:
-            logger.warning("Google Calendar fetch error: %s", e)
-            return None
+        key = self.ical_url or "oauth"
+        if key != self._external_key:
+            self._external, self._external_ts, self._external_key = [], 0.0, key
+        if now - self._external_ts >= self.EXTERNAL_TTL_SEC:
+            self._external_ts = now
+            fresh = await (self._fetch_ical_events() if self.ical_url else self._fetch_google_events())
+            if fresh is None:
+                self._external_ts = now - self.EXTERNAL_TTL_SEC + 60.0  # повторимо за хвилину
+            else:
+                self._external = fresh
+        day_start = datetime.datetime.now(KYIV_TZ).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        return [ev for ev in self._external if ev["start_ts"] >= (day_start if ev["all_day"] else now - 1800)]
 
     async def get_next_event(self) -> Optional[Dict[str, Any]]:
         """
-        Уніфікований пошук найближчої події:
-        Порівнює події з Google Calendar та локальної SQLite бази, повертаючи найбільш актуальну.
-        Кешується на 90 секунд.
+        Найближча подія з Google Calendar та власної бази (кеш 60 с, порожній результат теж кешується).
+        Подія з часом важливіша за цілоденну: та показується, лише коли на сьогодні нічого іншого немає.
         """
         now = time.time()
-        if self._cached_event and (now - self._last_poll_time < 90.0):
-            # Перераховуємо динамічні прапорці diff_sec та is_soon
-            diff_sec = self._cached_event.get("start_ts", now) - now
-            self._cached_event["is_soon"] = (0 <= diff_sec <= 900)
-            self._cached_event["min_until"] = max(0, int(diff_sec // 60))
-            return self._cached_event
-
-        google_ev = await self._fetch_google_next_event() if self.is_linked() else None
-        db_ev = db_service.get_next_calendar_event()
-
-        chosen = None
-        if google_ev and db_ev:
-            chosen = google_ev if google_ev["start_ts"] <= db_ev["start_ts"] else db_ev
-        elif google_ev:
-            chosen = google_ev
-        elif db_ev:
-            chosen = db_ev
-
-        self._cached_event = chosen
-        self._last_poll_time = now
-        return chosen
+        if now - self._last_poll_time >= self.NEXT_EVENT_TTL_SEC:
+            self._last_poll_time = now
+            events = await self._external_events()
+            db_ev = db_service.get_next_calendar_event()
+            if db_ev:
+                events = events + [db_ev]
+            events.sort(key=lambda x: x["start_ts"])
+            timed = next((e for e in events if not e.get("all_day")), None)
+            whole = next((e for e in events if e.get("all_day")), None)
+            chosen = timed or whole
+            if timed and whole and not self._with_timing(timed)["is_today"] and self._with_timing(whole)["is_today"]:
+                chosen = whole
+            self._cached_event = chosen
+        return self._with_timing(self._cached_event) if self._cached_event else None
 
     async def create_event(
         self,
@@ -440,7 +443,7 @@ class GoogleCalendarService:
         event_id = f"ev_{int(start_ts)}_{secrets.token_hex(4)}"
 
         # 1. Запис у Google Calendar (якщо прив'язано)
-        if self.is_linked():
+        if self.get_link_type() == "oauth":
             now = time.time()
             if not self._access_token or now >= self._token_expires_at:
                 await self._refresh_access_token()
@@ -475,8 +478,8 @@ class GoogleCalendarService:
             source=source,
         )
 
-        # Очищуємо кеш найближчої події для миттєвого відображення на лампі
-        self._cached_event = None
+        # Скидаємо кеш, щоб подія одразу з'явилась на лампі
+        self.invalidate()
         return saved
 
     async def delete_event(self, event_id: str) -> bool:
@@ -485,67 +488,19 @@ class GoogleCalendarService:
         if self.is_linked() and self._access_token and not event_id.startswith("ev_"):
             try:
                 headers = {"Authorization": f"Bearer {self._access_token}"}
-                url = f"{self.CALENDAR_API}/{event_id}"
+                url = f"{self.CALENDAR_API}/{urllib.parse.quote(event_id, safe='')}"
                 await http_pool.get().delete(url, headers=headers, timeout=8.0)
             except Exception as e:
                 logger.warning("Failed to delete event from Google Calendar: %s", e)
 
-        self._cached_event = None
+        self._external = [ev for ev in self._external if ev["id"] != event_id]
+        self.invalidate()
         return True
 
     async def get_upcoming_events(self, max_results: int = 15) -> List[Dict[str, Any]]:
         """Повертає об'єднаний список майбутніх подій із сортуванням за часом."""
-        events: List[Dict[str, Any]] = []
-
         # 1. Події з iCal або Google Calendar
-        if self.ical_url:
-            ical_evs = await self._fetch_ical_events()
-            events.extend(ical_evs[:max_results])
-        elif self.is_linked():
-            now = time.time()
-            if not self._access_token or now >= self._token_expires_at:
-                await self._refresh_access_token()
-
-            if self._access_token:
-                now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
-                params = {
-                    "timeMin": now_iso,
-                    "maxResults": str(min(30, max_results)),
-                    "singleEvents": "true",
-                    "orderBy": "startTime",
-                }
-                headers = {"Authorization": f"Bearer {self._access_token}"}
-                try:
-                    client = http_pool.get()
-                    res = await client.get(self.CALENDAR_API, params=params, headers=headers, timeout=8.0)
-                    if res.status_code == 200:
-                        for item in res.json().get("items", []):
-                            summary = item.get("summary", "Без назви")
-                            start_raw = item.get("start", {}).get("dateTime") or item.get("start", {}).get("date")
-                            time_display = "--:--"
-                            date_display = ""
-                            start_ts = now
-                            if start_raw:
-                                try:
-                                    dt = datetime.datetime.fromisoformat(str(start_raw).replace("Z", "+00:00"))
-                                    if dt.tzinfo is None:
-                                        dt = dt.replace(tzinfo=KYIV_TZ)
-                                    kyiv_dt = dt.astimezone(KYIV_TZ)
-                                    start_ts = kyiv_dt.timestamp()
-                                    time_display = kyiv_dt.strftime("%H:%M")
-                                    date_display = kyiv_dt.strftime("%d.%m")
-                                except Exception:
-                                    pass
-                            events.append({
-                                "id": item.get("id", ""),
-                                "summary": summary,
-                                "date": date_display,
-                                "time": time_display,
-                                "start_ts": start_ts,
-                                "source": "google",
-                            })
-                except Exception as e:
-                    logger.warning("Error fetching upcoming Google events: %s", e)
+        events: List[Dict[str, Any]] = list(await self._external_events())
 
         # 2. Події з локальної SQLite бази (додані з Telegram / окремого бота)
         db_events = db_service.list_upcoming_calendar_events(limit=max_results)
@@ -553,9 +508,10 @@ class GoogleCalendarService:
             events.append({
                 "id": ev["id"],
                 "summary": ev["summary"],
-                "date": ev.get("date_str", ""),
+                "date": datetime.datetime.fromtimestamp(ev["start_ts"], KYIV_TZ).strftime("%d.%m"),
                 "time": ev.get("time_str", "--:--"),
                 "start_ts": ev["start_ts"],
+                "all_day": False,
                 "source": ev.get("source", "manual"),
             })
 

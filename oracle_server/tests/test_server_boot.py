@@ -11,7 +11,6 @@ from app.core.config import settings
 from app.api.endpoints_control import router as control_router
 from app.api.endpoints_box import router as box_router
 from app.services.routine_service import routine_service
-from app.services.state_service import state_service
 from app.services.infographic_service import infographic_service
 from app.domain.schemas import VolumeControlRequest, VoiceConfigRequest, BoxTelemetryPayload
 
@@ -70,10 +69,10 @@ class TestServerBootAndContracts(unittest.TestCase):
             "muted": False,
             "t_beep": True,
             "dnd": False,
-            "pomo": False,
-            "pomo_rem": 0,
-            "pomo_brk": False,
-            "pomo_dur": 25,
+            "tmr": False,
+            "tmr_s": 0,
+            "tmr_p": False,
+            "tmr_m": 25,
             "sleep_m": 0,
             "media_m": 0,
             "scr": 0,
@@ -110,29 +109,20 @@ class TestServerBootAndContracts(unittest.TestCase):
         self.assertEqual(voice_req.voice_name, "uk-UA-OstapNeural")
 
     def test_alarm_dismiss(self):
-        """Перевірка скидання будильника на день."""
-        today = routine_service.get_kyiv_now().strftime("%Y-%m-%d")
-        routine_service.dismiss_alarm()
-        self.assertEqual(routine_service._alarm_dismissed_date, today)
-
-        # check_alarm_state повинен повертати active: False
-        st = routine_service.check_alarm_state()
-        self.assertFalse(st.get("active", False))
-
-    def test_pomodoro_work_duration_preservation(self):
-        """Перевірка збереження тривалості роботи після перерви."""
-        routine_service.start_pomodoro(work_min=45)
-        self.assertEqual(routine_service._pomodoro_work_duration_min, 45)
-        self.assertEqual(routine_service._pomodoro_duration_min, 45)
-
-        # Імітація переходу на перерву
-        routine_service._pomodoro_mode = "break"
-        routine_service._pomodoro_duration_min = 5
-        self.assertEqual(routine_service._pomodoro_work_duration_min, 45)
-
-        # Зупинка
-        routine_service.stop_pomodoro()
-        self.assertEqual(routine_service._pomodoro_duration_min, 45)
+        """Скасування найближчого дзвінка зі Студії: сьогоднішній не дзвонить, завтрашній лишається."""
+        import datetime
+        from unittest.mock import patch
+        now = datetime.datetime(2026, 12, 23, 6, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=2)))
+        routine_service.set_alarm_config(True, "07:30", [0, 1, 2, 3, 4, 5, 6])
+        try:
+            with patch.object(type(routine_service), "get_kyiv_now", return_value=now) as clock:
+                routine_service.dismiss_alarm(upcoming=True)
+                clock.return_value = now.replace(hour=7, minute=30)
+                self.assertFalse(routine_service.check_alarm_state()["active"])
+                clock.return_value = now.replace(day=24, hour=7, minute=30)
+                self.assertEqual(routine_service.check_alarm_state().get("phase"), "alarm_ring")
+        finally:
+            routine_service.set_alarm_config(False, "07:30", [0, 1, 2, 3, 4])
 
     def test_box_telemetry_alarm_off(self):
         """Перевірка парсингу поля alarm_off у телеметрії."""

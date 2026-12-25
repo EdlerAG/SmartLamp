@@ -1,7 +1,6 @@
 import os
 import sys
 import unittest
-import time
 
 # Ensure oracle_server directory is in Python path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -14,84 +13,46 @@ from app.services.routine_service import routine_service
 class TestRoutineAndSync(unittest.TestCase):
     def setUp(self):
         state_service.command_queue.clear()
-        routine_service.stop_pomodoro()
+        routine_service.stop_timer()
         state_service.command_queue.clear()
 
-    def test_pomodoro_start_lifecycle(self):
-        """Перевірка старту Pomodoro та відсутності сміття в черзі."""
-        status = routine_service.start_pomodoro(work_min=25)
-        self.assertTrue(status["active"])
-        self.assertEqual(status["mode"], "work")
-        self.assertGreater(status["remaining_sec"], 1400)
+    def test_timer_starts_on_the_lamp_and_stops(self):
+        timer = routine_service.start_timer(45)
+        self.assertTrue(timer["active"])
+        self.assertEqual(timer["minutes"], 45)
+        self.assertGreater(timer["remaining_sec"], 44 * 60)
+        self.assertEqual(state_service.command_queue[-1]["timer_min"], 45)
 
-        # Перевірка поставленої команди
-        self.assertGreater(len(state_service.command_queue), 0)
-        cmd = state_service.command_queue[-1]
-        self.assertEqual(cmd.get("pomo_action"), "start")
-        self.assertEqual(cmd.get("pomo_min"), "25")
-        self.assertEqual(cmd.get("set_mode"), 2)
-        # Гарантуємо відсутність полів msg та sender, що викликали хибні сповіщення
-        self.assertNotIn("msg", cmd)
-        self.assertNotIn("sender", cmd)
+        self.assertFalse(routine_service.stop_timer()["active"])
+        # Стара команда «почати» не наздожене «зупинити»
+        self.assertEqual([c["timer_min"] for c in state_service.command_queue if "timer_min" in c], [0])
 
-    def test_pomodoro_transition_to_break(self):
-        """Перевірка автоматичного переходу фокусу на 5-хвилинну перерву зі статусом pomo_break."""
-        routine_service.start_pomodoro(work_min=25)
+    def test_timer_length_has_limits(self):
+        self.assertEqual(routine_service.start_timer(999)["minutes"], 180)
+
+    def test_lamp_knows_better_what_its_timer_shows(self):
+        """Таймер із кнопок лампи видно у студії, а на паузі він не тане."""
+        routine_service.sync_timer(True, 600, True, 25)
+        timer = routine_service.get_timer()
+        self.assertTrue(timer["paused"])
+        self.assertEqual(timer["remaining_sec"], 600)
+        routine_service.sync_timer(False, 0, False, 25)
+        self.assertFalse(routine_service.get_timer()["active"])
+
+    def test_lamp_report_does_not_undo_a_timer_that_is_on_its_way(self):
+        from fastapi.testclient import TestClient
+        from app.core.config import settings
+        from main import app
+
+        client, headers = TestClient(app), {"X-Device-Key": settings.API_KEY}
         state_service.command_queue.clear()
-
-        # Симулюємо завершення робочого інтервалу фокусу
-        routine_service._pomodoro_end_time = time.time() - 1
-        status = routine_service.get_pomodoro_status()
-
-        self.assertTrue(status["active"])
-        self.assertEqual(status["mode"], "break")
-        self.assertEqual(status["remaining_min"], 5)
-
-        # Перевіряємо, що сервер поставив команду перерви з прапорцем pomo_break
-        self.assertGreater(len(state_service.command_queue), 0)
-        cmd = state_service.command_queue[-1]
-        self.assertEqual(cmd.get("pomo_action"), "start")
-        self.assertTrue(cmd.get("pomo_break"))
-        self.assertEqual(cmd.get("pomo_min"), "5")
-        self.assertEqual(cmd.get("set_mode"), 7)  # Океанський спокійний бриз
-
-    def test_pomodoro_stop_clean(self):
-        """Перевірка зупинки Pomodoro без примусового скидання режиму світла на 0."""
-        routine_service.start_pomodoro(work_min=25)
-        state_service.command_queue.clear()
-
-        status = routine_service.stop_pomodoro()
-        self.assertFalse(status["active"])
-        self.assertEqual(status["mode"], "idle")
-
-        self.assertGreater(len(state_service.command_queue), 0)
-        cmd = state_service.command_queue[-1]
-        self.assertEqual(cmd.get("pomo_action"), "stop")
-        self.assertTrue(cmd.get("stop_media"))
-        # Режим світла не повинен примусово перетиратися
-        self.assertNotIn("set_mode", cmd)
-
-    def test_pomodoro_sync_from_box(self):
-        """Перевірка синхронізації стану Pomodoro, запущеного кнопками на шкатулці."""
-        routine_service.sync_pomodoro_from_box(
-            active=True,
-            remaining_sec=1200,
-            is_break=False,
-            duration_min=25
-        )
-        status = routine_service.get_pomodoro_status()
-        self.assertTrue(status["active"])
-        self.assertEqual(status["mode"], "work")
-        self.assertGreaterEqual(status["remaining_sec"], 1195)
-
-        # Синхронізація вимкнення з лампи
-        routine_service.sync_pomodoro_from_box(
-            active=False,
-            remaining_sec=0,
-            is_break=False
-        )
-        status = routine_service.get_pomodoro_status()
-        self.assertFalse(status["active"])
+        r = client.post("/api/v5/timer", json={"minutes": 10}, headers=headers)
+        self.assertTrue(r.json()["timer"]["active"], r.text)
+        old = {"t": 21.0, "h": 45, "p": 748, "m": 0, "tmr": False}
+        got = client.post("/api/v5/box/sync", json=old, headers=headers).json()
+        self.assertEqual(got.get("timer_min"), 10)
+        self.assertTrue(routine_service.get_timer()["active"])
+        self.assertEqual(client.post("/api/v5/timer", json={"minutes": 181}, headers=headers).status_code, 422)
 
     def test_sunrise_alarm_brightness_preset_mapping(self):
         """Перевірка мапінгу відсотків світанку на дискретні індекси яскравості лампи (0..3)."""
@@ -121,7 +82,7 @@ class TestRoutineAndSync(unittest.TestCase):
             self.assertEqual(resp.get("sys_cmd"), act)
 
     def test_box_telemetry_payload_validation(self):
-        """Перевірка парсингу повної телеметрії з новими полями rst, pomo та sp_act."""
+        """Перевірка парсингу повної телеметрії з новими полями rst, tmr та sp_act."""
         raw_telemetry = {
             "fw": "v5.3-Hallmark",
             "t": 22.4,
@@ -130,10 +91,10 @@ class TestRoutineAndSync(unittest.TestCase):
             "m": 2,
             "vol": 14,
             "dnd": False,
-            "pomo": True,
-            "pomo_rem": 1200,
-            "pomo_brk": False,
-            "pomo_dur": 25,
+            "tmr": True,
+            "tmr_s": 1200,
+            "tmr_p": False,
+            "tmr_m": 25,
             "sp_act": 1,
             "rst": "POWERON",
             "heap": 180000,
@@ -142,7 +103,7 @@ class TestRoutineAndSync(unittest.TestCase):
         parsed = BoxTelemetryPayload(**raw_telemetry)
         self.assertEqual(parsed.fw, "v5.3-Hallmark")
         self.assertEqual(parsed.rst, "POWERON")
-        self.assertEqual(parsed.pomo_dur, 25)
+        self.assertEqual(parsed.tmr_m, 25)
         self.assertEqual(parsed.sp_act, 1)
 
 

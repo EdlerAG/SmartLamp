@@ -9,10 +9,13 @@ from typing import Any, Dict, List, Optional
 
 import orjson
 from fastapi import Cookie, Header, HTTPException, Request, status
+from starlette.requests import HTTPConnection
 
 from app.core.config import settings
+from app.core.lamp import use_lamp
 from app.core.logger import logger
 from app.services.database_service import db_service
+from app.services.lamp_service import lamp_service
 
 # Rate limiter для невдалих спроб логіну (IP -> список timestamps)
 _login_failures: Dict[str, List[float]] = {}
@@ -24,6 +27,11 @@ except ImportError:  # pragma: no cover
     InvalidToken = Exception  # type: ignore[assignment,misc]
 
 _ENC_PREFIX = "enc:v1:"
+
+
+def same_secret(given: str, expected: str) -> bool:
+    """Порівнює за сталий час. Кодує в байти, бо compare_digest падає на кирилиці, а пароль може бути й українською."""
+    return secrets.compare_digest(given.encode("utf-8", "surrogatepass"), expected.encode("utf-8", "surrogatepass"))
 
 
 def _make_fernet(secret_seed: str) -> Optional["Fernet"]:
@@ -111,7 +119,7 @@ def verify_signed_box_request(request: Request) -> bool:
     if exp < int(time.time()):
         return False
     expected = _hmac_hex("box-url", f"{request.url.path}:{exp}", length=16)
-    return secrets.compare_digest(sig, expected)
+    return same_secret(sig, expected)
 
 
 def generate_oauth_state(provider: str) -> str:
@@ -135,7 +143,7 @@ def verify_oauth_state(provider: str, state: Optional[str], max_age_sec: int = 9
     if ts > now + 60 or (now - ts) > max_age_sec:
         return False
     expected = _hmac_hex(f"oauth:{provider}", f"{nonce}.{ts_raw}", length=24)
-    return secrets.compare_digest(sig, expected)
+    return same_secret(sig, expected)
 
 
 def validate_telegram_init_data(init_data: str, max_age_sec: int = 86400) -> Dict[str, Any]:
@@ -165,7 +173,7 @@ def validate_telegram_init_data(init_data: str, max_age_sec: int = 86400) -> Dic
     secret_key = hmac.new(b"WebAppData", settings.TG_BOT_TOKEN.encode("utf-8"), hashlib.sha256).digest()
     calc_hash = hmac.new(secret_key, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest()
 
-    if not secrets.compare_digest(hash_val, calc_hash):
+    if not same_secret(hash_val, calc_hash):
         raise HTTPException(status_code=401, detail="Невалідний підпис Telegram")
 
     try:
@@ -190,9 +198,9 @@ def get_client_ip(request: Request) -> str:
     return peer
 
 
-def is_https_request(request: Request) -> bool:
+def is_https_request(request: HTTPConnection) -> bool:
     """Визначає HTTPS навіть за реверс-проксі / Cloudflare Tunnel."""
-    if request.url.scheme == "https":
+    if request.url.scheme in ("https", "wss"):
         return True
     proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
     return proto == "https"
@@ -238,6 +246,23 @@ async def verify_access(
     authorization: Optional[str] = Header(None),
 ) -> str:
     """
+    Перевіряє доступ і запам'ятовує, про яку лампу запит: лампу видає її ключ, Студія називає вибрану в X-Lamp.
+    """
+    role = await _verify_role(request, x_device_key, mb_session, authorization)
+    if role != "device":
+        wanted = request.headers.get("x-lamp") or ""
+        if wanted and lamp_service.exists(wanted):
+            use_lamp(wanted)
+    return role
+
+
+async def _verify_role(
+    request: Request,
+    x_device_key: Optional[str],
+    mb_session: Optional[str],
+    authorization: Optional[str],
+) -> str:
+    """
     Універсальна перевірка доступу (Device, Session або Admin API-Key):
     - Для плати ESP32-S3: заголовок X-Device-Key
     - Для Web Studio: випадковий криптографічний токен у Cookie 'mb_session'
@@ -269,26 +294,23 @@ async def verify_access(
         )
 
     # 2. Апаратний ключ плати (X-Device-Key) НІКОЛИ не ескалується в admin, навіть якщо паролі співпадають
-    if x_device_key and secrets.compare_digest(x_device_key, settings.API_KEY):
-        clear_login_failures(client_ip)
-        return "device"
+    if x_device_key:
+        lamp_id = lamp_service.authenticate(x_device_key, request.headers.get("x-lamp-id") or "")
+        if lamp_id is not None:
+            use_lamp(lamp_id)
+            clear_login_failures(client_ip)
+            return "device"
 
     # 3. Пряма перевірка пароля панелі адміністратора
-    if secrets.compare_digest(token, settings.DASHBOARD_PASSWORD):
+    if same_secret(token, settings.DASHBOARD_PASSWORD):
         if is_direct_secret:
             clear_login_failures(client_ip)
         return "admin"
 
     # 4. Якщо запит надійшов із заголовком Authorization: Bearer <API_KEY> (адміністративний API-доступ)
-    if bearer_token and secrets.compare_digest(bearer_token, settings.API_KEY):
+    if bearer_token and same_secret(bearer_token, settings.API_KEY):
         clear_login_failures(client_ip)
         return "admin"
-
-    # 5. Fallback апаратного ключа плати
-    if secrets.compare_digest(token, settings.API_KEY):
-        if is_direct_secret:
-            clear_login_failures(client_ip)
-        return "device"
 
     if is_direct_secret:
         record_login_failure(client_ip)
@@ -296,6 +318,12 @@ async def verify_access(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Unauthorized: Недійсний ключ доступу або сесію завершено",
     )
+
+
+def has_valid_session(request: Request) -> bool:
+    """Чи прийшов запит із браузера, де вже увійшли у Студію."""
+    token = request.cookies.get("mb_session") or ""
+    return bool(token and db_service.validate_session(token))
 
 
 async def verify_box_download(

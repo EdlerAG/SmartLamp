@@ -15,7 +15,6 @@ from fastapi.testclient import TestClient
 
 from main import app
 from app.core.config import settings
-from app.core.events import realtime_hub
 from app.core.security import (
     generate_oauth_state,
     sign_box_url,
@@ -53,7 +52,7 @@ class TestWave1SecurityAndWave2Queue(unittest.TestCase):
             "/api/v1/ota/firmware.bin",
             "/api/v5/media/live.mbx",
             "/api/v5/spotify/vinyl.rgb565",
-            "/api/v5/spotify/offset",
+            "/api/v5/spotify/cover.rgb565",
             "/api/v1/ota/latest",
         ):
             r = self.client.get(path)
@@ -86,7 +85,7 @@ class TestWave1SecurityAndWave2Queue(unittest.TestCase):
         if not settings.TG_BOT_TOKEN:
             self.skipTest("TG_BOT_TOKEN not set")
         old_ts = str(int(time.time()) - 200000)
-        user_json = orjson.dumps({"id": 1047202957, "first_name": "Admin"}).decode("utf-8")
+        user_json = orjson.dumps({"id": int(settings.TG_ADMIN_ID), "first_name": "Admin"}).decode("utf-8")
         pairs = {"auth_date": old_ts, "user": user_json}
         check_str = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
         secret = hmac.new(b"WebAppData", settings.TG_BOT_TOKEN.encode("utf-8"), hashlib.sha256).digest()

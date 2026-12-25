@@ -5,19 +5,21 @@ import secrets
 import asyncio
 from typing import Optional, Dict, Any
 from fastapi import APIRouter, Body, Depends, UploadFile, File, Request, Response, HTTPException, Query, Cookie, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
 import orjson
 
-from app.core.config import settings
+from app.core.config import settings, weak_secrets
+from app.core.lamp import current_lamp, for_lamp, use_lamp
 from app.core.logger import logger
 from app.core.events import realtime_hub
 from app.core.security import (
+    same_secret,
     verify_access,
     verify_admin_access,
     verify_system_admin_access,
     verify_oauth_state,
+    verify_signed_box_request,
     validate_telegram_init_data,
-    sign_box_url,
     get_client_ip,
     is_https_request,
     check_login_rate_limit,
@@ -30,16 +32,21 @@ from app.domain.schemas import (
     LedLayoutRequest,
     AiPersonaConfigRequest,
     AiAskRequest,
+    LampNameRequest,
+    TimerRequest,
+    BirthdayRequest,
     LoginRequest,
     SpotifyActionRequest,
     VolumeControlRequest,
     VoiceConfigRequest,
     CreateCalendarEventRequest,
 )
+from app.core.tasks import spawn
 from app.services.database_service import db_service
 from app.services.state_service import state_service
 from app.services.blackout_service import blackout_service
 from app.services.ota_service import ota_service
+from app.services.lamp_service import lamp_service
 from app.services.media_service import media_service
 from app.services.weather_ai_service import weather_ai_service
 from app.services.audio_service import audio_service
@@ -51,6 +58,7 @@ from app.services.google_calendar_service import google_calendar_service
 from app.services.maintenance_service import maintenance_service
 from app.services.server_updater import server_updater
 from app.services.setup_service import setup_service
+from app.web.notice_html import notice_page
 from app.web.portal_html import PORTAL_HTML
 from app.web.legal_html import PRIVACY_POLICY_HTML, TERMS_OF_SERVICE_HTML
 
@@ -106,11 +114,11 @@ async def login_dashboard(req: LoginRequest, request: Request, response: Respons
 
     # Ролі доступу: admin за API_KEY або DASHBOARD_PASSWORD; owner лише за окремим OWNER_PASSWORD із .env
     role = None
-    if secrets.compare_digest(req.password, settings.API_KEY):
+    if same_secret(req.password, settings.API_KEY):
         role = "admin"
-    elif secrets.compare_digest(req.password, settings.DASHBOARD_PASSWORD):
+    elif same_secret(req.password, settings.DASHBOARD_PASSWORD):
         role = "admin"
-    elif settings.OWNER_PASSWORD and secrets.compare_digest(req.password, settings.OWNER_PASSWORD):
+    elif settings.OWNER_PASSWORD and same_secret(req.password, settings.OWNER_PASSWORD):
         role = "owner"
 
     if role:
@@ -187,9 +195,9 @@ async def login_telegram_webapp(request: Request, response: Response):
             "spotify": spotify_service.get_cached_state(),
             "quiet_hours": routine_service.get_quiet_hours(),
             "alarm": routine_service.get_alarm_config(),
-            "pomodoro": routine_service.get_pomodoro_status(),
+            "timer": routine_service.get_timer(),
             "google_calendar_linked": google_calendar_service.is_linked(),
-            "next_calendar_event": google_calendar_service._cached_event,
+            "next_calendar_event": google_calendar_service.cached_event,
             "custom_media": db_service.list_custom_media(),
             "voice_presets": audio_service.list_voice_presets(),
             "ai_persona": {
@@ -226,6 +234,49 @@ async def save_calendar_ical(request: Request, role: str = Depends(verify_access
     return {"ok": True, "events_count": len(evs), "sample": evs[:2]}
 
 
+def _dashboard_state(role: str, cal_event: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Легкий стан для Студії: усе, що показує головний екран."""
+    return {
+        "server_version": settings.VERSION,
+        "user_role": role,
+        "is_online": state_service.is_online(),
+        "seconds_since_last_ping": state_service.seconds_since_seen(),
+        "lamp": current_lamp(),
+        "lamps": [{"id": lamp_id, "name": lamp_service.name(lamp_id)} for lamp_id in lamp_service.ids()],
+        "mood": db_service.get_theme_mood(),
+        "pending_commands": len(state_service.command_queue),
+        "telemetry": state_service.latest_telemetry,
+        "spotify": spotify_service.get_cached_state(),
+        "quiet_hours": routine_service.get_quiet_hours(),
+        "alarm": routine_service.get_alarm_config(),
+        "timer": routine_service.get_timer(),
+        "google_calendar_linked": google_calendar_service.is_linked(),
+        "next_calendar_event": cal_event,
+        "setup": setup_service.summary(),
+        "spotify_view": int(db_service.get_setting("spotify_view", 0) or 0),
+        "active_saver": db_service.get_setting("active_saver_name", "") or "",
+        "resources": memory_guard.get_telemetry(),
+    }
+
+
+def _dashboard_library() -> Dict[str, Any]:
+    """Рідко змінювана частина стану: гіфки, голоси, характер помічника."""
+    return {
+        "custom_media": db_service.list_custom_media(),
+        "voice_presets": audio_service.list_voice_presets(),
+        "ai_persona": {
+            "name": state_service.ai_persona_name,
+            "prompt": state_service.ai_system_prompt,
+            "temperature": state_service.ai_temperature,
+        },
+        "tts_config": {
+            "provider": db_service.get_setting("tts_provider", settings.TTS_PROVIDER),
+            "edge_voice": db_service.get_setting("tts_edge_voice", settings.TTS_EDGE_VOICE),
+            "clone_voice_id": db_service.get_setting("voice_clone_id", settings.VOICE_CLONE_ID),
+        },
+    }
+
+
 @router.get("/api/v1/box/state")
 @router.get("/api/v5/state")
 async def get_full_cloud_state(hours: int = 24, fast: bool = False, role: str = Depends(verify_access)):
@@ -234,42 +285,68 @@ async def get_full_cloud_state(hours: int = 24, fast: bool = False, role: str = 
         if spotify_service.is_linked():
             await spotify_service.fetch_current_playback()
     else:
-        cal_event = getattr(google_calendar_service, "_cached_event", None)
+        cal_event = google_calendar_service.cached_event
 
-    resp = {
-        "ok": True,
-        "server_version": settings.VERSION,
-        "user_role": role,
-        "is_online": state_service.is_online(),
-        "mood": db_service.get_theme_mood(),
-        "seconds_since_last_ping": state_service.seconds_since_seen(),
-        "pending_commands": len(state_service.command_queue),
-        "telemetry": state_service.latest_telemetry,
-        "blackout": blackout_service.get_status(),
-        "spotify": spotify_service.get_cached_state(),
-        "quiet_hours": routine_service.get_quiet_hours(),
-        "alarm": routine_service.get_alarm_config(),
-        "pomodoro": routine_service.get_pomodoro_status(),
-        "google_calendar_linked": google_calendar_service.is_linked(),
-        "next_calendar_event": cal_event,
-        "resources": memory_guard.get_telemetry(),
-    }
+    resp = {"ok": True, "blackout": blackout_service.get_status(), **_dashboard_state(role, cal_event)}
     if not fast:
         resp["climate_history"] = db_service.get_climate_series(hours=hours)
-        resp["custom_media"] = db_service.list_custom_media()
-        resp["voice_presets"] = audio_service.list_voice_presets()
-        resp["ai_persona"] = {
-            "name": state_service.ai_persona_name,
-            "prompt": state_service.ai_system_prompt,
-            "temperature": state_service.ai_temperature,
-        }
-        resp["tts_config"] = {
-            "provider": db_service.get_setting("tts_provider", settings.TTS_PROVIDER),
-            "edge_voice": db_service.get_setting("tts_edge_voice", settings.TTS_EDGE_VOICE),
-            "clone_voice_id": db_service.get_setting("voice_clone_id", settings.VOICE_CLONE_ID),
-        }
+        resp.update(_dashboard_library())
     return resp
 
+
+
+@router.get("/api/v5/lamps")
+async def list_lamps(_: str = Depends(verify_access)):
+    lamps = []
+    for lamp_id in lamp_service.ids():
+        with for_lamp(lamp_id):
+            t = state_service.latest_telemetry
+            lamps.append({
+                "id": lamp_id,
+                "name": lamp_service.name(lamp_id),
+                "online": state_service.is_online(),
+                "seen_ago": state_service.seconds_since_seen(),
+                "fw": t.get("fw", ""),
+            })
+    return {"ok": True, "lamps": lamps}
+
+
+@router.get("/api/v5/admin/security")
+async def security_check(request: Request, _: str = Depends(verify_system_admin_access)):
+    """Що захищено, а що варто виправити. Нічого не блокує, лише підказує."""
+    weak_key, weak_password = weak_secrets()
+    signed = state_service.latest_telemetry.get("sig")
+    checks = [
+        (is_https_request(request), "Студія відкрита через HTTPS", "Студія відкрита без HTTPS",
+         "Пароль можна підгледіти в тій самій мережі. Потрібен домен із сертифікатом."),
+        (realtime_hub.link.secure, "Зв'язок лампи із сервером зашифровано", "Лампа говорить із сервером без шифрування",
+         "Адреса сервера в лампі має починатися з https."),
+        (None if signed is None and not state_service.latest_telemetry else signed == 1,
+         "Лампа приймає лише підписану прошивку", "Лампа прийме будь-яку прошивку", "Онови її: підпис перевіряється з версії 8.2."),
+        (lamp_service.has_own_key(current_lamp()), "У лампи власний ключ", "Лампа користується спільним ключем",
+         "Власний видається сам, щойно лампа оновиться до версії 8.2."),
+        (not weak_password, "Пароль студії надійний", "Пароль студії простий", "Зміни DASHBOARD_PASSWORD у файлі .env на сервері: від 10 символів."),
+        (not weak_key, "Спільний ключ надійний", "Спільний ключ простий", "Зміни MAGICBOX_KEY у файлі .env на сервері й у лампі: від 16 символів."),
+    ]
+    return {"ok": True, "checks": [{"ok": ok, "text": good if ok else bad, "hint": "" if ok else hint}
+                                   for ok, good, bad, hint in checks if ok is not None]}
+
+
+@router.post("/api/v5/lamps/{lamp_id}/name")
+async def rename_lamp(lamp_id: str, req: LampNameRequest, _: str = Depends(verify_admin_access)):
+    if not lamp_service.rename(lamp_id, req.name):
+        raise HTTPException(status_code=400, detail="Така назва не підходить")
+    return {"ok": True, "name": lamp_service.name(lamp_id)}
+
+
+@router.delete("/api/v5/lamps/{lamp_id}")
+async def forget_lamp(lamp_id: str, _: str = Depends(verify_system_admin_access)):
+    if not lamp_service.forget(lamp_id):
+        raise HTTPException(status_code=400, detail="Першу лампу прибрати не можна")
+    state_service.forget_lamp(lamp_id)
+    blackout_service.forget_lamp(lamp_id)
+    await realtime_hub.disconnect_lamp(lamp_id)
+    return {"ok": True}
 
 
 @router.post("/api/v5/auth/ws-ticket")
@@ -281,6 +358,22 @@ async def create_ws_ticket(role: str = Depends(verify_access)):
     ticket = secrets.token_urlsafe(32)
     db_service.create_session(ticket, role=role, duration_sec=60)
     return {"ok": True, "ticket": ticket}
+
+
+# Єдиний список для WebSocket і HTTP: що може кожен користувач Студії, а що лише адміністратор
+_USER_CMD_KEYS = frozenset({
+    "set_mode", "set_brt", "brt_pct", "brt_preset", "speed", "set_speed",
+    "custom_r", "custom_g", "custom_b", "custom_w", "set_screen", "sleep",
+    "volume", "muted", "touch_beep", "touch_profile", "dnd", "silent",
+    "stop_media", "media_timer", "sender", "msg", "clear_saver", "screen_angle",
+    "cl_bg", "sp_view", "timer_min",
+})
+_ADMIN_CMD_KEYS = frozenset({
+    "sys_cmd", "ota_url", "ota_sha256", "set_oracle_url", "set_oracle_key",
+    "led_cal_px", "set_led_topology", "bottom_count", "back_count", "front_offset",
+    "reversed", "max_ma", "led_count", "led_offset", "led_reverse", "led_max_ma",
+    "t_off", "h_off", "p_off", "temp_offset", "hum_offset", "pres_offset", "birthday_celebrate",
+})
 
 
 @router.websocket("/ws/dashboard")
@@ -306,7 +399,7 @@ async def dashboard_websocket(ws: WebSocket):
     token = ws.cookies.get("mb_session") or ticket_param or ws.query_params.get("token") or ws.query_params.get("key") or ""
     role = None
     if token:
-        if secrets.compare_digest(token, settings.API_KEY) or secrets.compare_digest(token, settings.DASHBOARD_PASSWORD):
+        if same_secret(token, settings.API_KEY) or same_secret(token, settings.DASHBOARD_PASSWORD):
             role = "admin"
         else:
             role = db_service.validate_session(token)
@@ -322,41 +415,16 @@ async def dashboard_websocket(ws: WebSocket):
     if ws.query_params.get("token") or ws.query_params.get("key"):
         logger.debug("Dashboard WS connected via query param; recommend cookies or /api/v5/auth/ws-ticket")
 
+    wanted_lamp = ws.query_params.get("lamp") or ""
+    if lamp_service.exists(wanted_lamp):
+        use_lamp(wanted_lamp)
     await realtime_hub.register_dashboard_ws(ws)
     if spotify_service.is_linked():
-        asyncio.create_task(spotify_service.fetch_current_playback())
+        spawn(spotify_service.fetch_current_playback())
     try:
         # 1. Відправляємо швидкий початковий стан при підключенні
         cal_ev = await google_calendar_service.get_next_event()
-        fast_init = {
-            "type": "init",
-            "state": {
-                "user_role": role,
-                "is_online": state_service.is_online(),
-                "mood": db_service.get_theme_mood(),
-                "telemetry": state_service.latest_telemetry,
-                "spotify": spotify_service.get_cached_state(),
-                "quiet_hours": routine_service.get_quiet_hours(),
-                "alarm": routine_service.get_alarm_config(),
-                "pomodoro": routine_service.get_pomodoro_status(),
-                "google_calendar_linked": google_calendar_service.is_linked(),
-                "next_calendar_event": cal_ev,
-                "pending_commands": len(state_service.command_queue),
-                "resources": memory_guard.get_telemetry(),
-                "custom_media": db_service.list_custom_media(),
-                "voice_presets": audio_service.list_voice_presets(),
-                "ai_persona": {
-                    "name": state_service.ai_persona_name,
-                    "prompt": state_service.ai_system_prompt,
-                    "temperature": state_service.ai_temperature,
-                },
-                "tts_config": {
-                    "provider": db_service.get_setting("tts_provider", settings.TTS_PROVIDER),
-                    "edge_voice": db_service.get_setting("tts_edge_voice", settings.TTS_EDGE_VOICE),
-                    "clone_voice_id": db_service.get_setting("voice_clone_id", settings.VOICE_CLONE_ID),
-                },
-            }
-        }
+        fast_init = {"type": "init", "state": {**_dashboard_state(role, cal_ev), **_dashboard_library()}}
         await ws.send_text(orjson.dumps(fast_init).decode("utf-8"))
 
         while True:
@@ -372,20 +440,7 @@ async def dashboard_websocket(ws: WebSocket):
                 if act == "cmd":
                     payload = data.get("payload", {})
                     if payload and isinstance(payload, dict):
-                        user_ws_keys = {
-                            "set_mode", "set_brt", "brt_pct", "brt_preset", "speed", "set_speed",
-                            "custom_r", "custom_g", "custom_b", "custom_w", "set_screen", "sleep",
-                            "volume", "muted", "touch_beep", "touch_profile", "dnd", "silent",
-                            "stop_media", "media_timer", "react", "sender", "msg", "clear_saver",
-                            "cl_bg", "sp_bg", "pomo_action", "pomo_min", "pomo_break",
-                        }
-                        admin_ws_keys = {
-                            "sys_cmd", "led_cal_px", "set_led_topology", "bottom_count", "back_count",
-                            "front_offset", "reversed", "max_ma", "led_count", "led_offset",
-                            "led_reverse", "led_max_ma", "screen_angle", "t_off", "h_off", "p_off",
-                            "temp_offset", "hum_offset", "pres_offset", "birthday_celebrate",
-                        }
-                        allowed_keys = (user_ws_keys | admin_ws_keys) if role == "admin" else user_ws_keys
+                        allowed_keys = (_USER_CMD_KEYS | _ADMIN_CMD_KEYS) if role == "admin" else _USER_CMD_KEYS
                         filtered = {k: v for k, v in payload.items() if k in allowed_keys}
                         if not filtered:
                             await ws.send_text(orjson.dumps({"type": "error", "action": "cmd", "error": "Forbidden or unsupported command keys"}).decode("utf-8"))
@@ -396,9 +451,10 @@ async def dashboard_websocket(ws: WebSocket):
                 elif act == "spotify":
                     sp_act = str(data.get("action_name", ""))
                     if sp_act:
-                        await spotify_service.player_action(sp_act)
-                        cur_sp = spotify_service.get_cached_state()
-                        await realtime_hub.broadcast_to_dashboards({"type": "spotify", "spotify": cur_sp})
+                        ok = await spotify_service.player_action(sp_act)
+                        await ws.send_text(orjson.dumps({
+                            "type": "spotify_ack", "ok": ok, "error": spotify_service.last_action_error,
+                        }).decode("utf-8"))
 
                 elif act == "volume":
                     vol = data.get("volume")
@@ -414,18 +470,6 @@ async def dashboard_websocket(ws: WebSocket):
                     if cmd:
                         state_service.enqueue_raw(cmd)
                     await ws.send_text(orjson.dumps({"type": "volume_ack", "ok": True}).decode("utf-8"))
-
-                elif act == "pomo":
-                    pomo_sub = str(data.get("sub_action", ""))
-                    try:
-                        dur = int(data.get("duration_min", 25))
-                    except (ValueError, TypeError):
-                        dur = 25
-                    if pomo_sub == "start":
-                        res = routine_service.start_pomodoro(dur)
-                    else:
-                        res = routine_service.stop_pomodoro()
-                    await ws.send_text(orjson.dumps({"type": "pomo_ack", "pomodoro": res}).decode("utf-8"))
 
                 elif act == "dnd":
                     enabled_arg = None if "enabled" not in data else bool(data["enabled"])
@@ -443,21 +487,7 @@ async def dashboard_websocket(ws: WebSocket):
 
                 elif act == "get_state":
                     cal_ev = await google_calendar_service.get_next_event()
-                    st = {
-                        "type": "state",
-                        "user_role": role,
-                        "is_online": state_service.is_online(),
-                        "mood": db_service.get_theme_mood(),
-                        "telemetry": state_service.latest_telemetry,
-                        "spotify": spotify_service.get_cached_state(),
-                        "quiet_hours": routine_service.get_quiet_hours(),
-                        "alarm": routine_service.get_alarm_config(),
-                        "pomodoro": routine_service.get_pomodoro_status(),
-                        "google_calendar_linked": google_calendar_service.is_linked(),
-                        "next_calendar_event": cal_ev,
-                        "pending_commands": len(state_service.command_queue),
-                        "resources": memory_guard.get_telemetry(),
-                    }
+                    st = {"type": "state", "state": _dashboard_state(role, cal_ev)}
                     await ws.send_text(orjson.dumps(st).decode("utf-8"))
             except Exception as act_err:
                 logger.warning("Error processing dashboard WS action %s: %s", act, act_err)
@@ -472,20 +502,12 @@ async def dashboard_websocket(ws: WebSocket):
 
 
 
-_ADMIN_ONLY_CMD_FIELDS = (
-    "ota_url", "ota_sha256", "sys_cmd", "set_oracle_url", "set_oracle_key",
-    "led_cal_px", "set_led_topology", "bottom_count", "back_count", "front_offset",
-    "reversed", "max_ma", "led_count", "led_offset", "led_reverse", "led_max_ma",
-    "t_off", "h_off", "p_off",
-)
-
-
 @router.post("/api/v1/box/command")
 @router.post("/api/v5/command")
 async def enqueue_command(cmd: CommandPayload, role: str = Depends(verify_access)):
     if role != "admin":
         payload_dict = cmd.model_dump(exclude_none=True)
-        forbidden = [k for k in _ADMIN_ONLY_CMD_FIELDS if k in payload_dict]
+        forbidden = sorted(k for k in payload_dict if k in _ADMIN_CMD_KEYS)
         if forbidden:
             raise HTTPException(
                 status_code=403,
@@ -496,7 +518,7 @@ async def enqueue_command(cmd: CommandPayload, role: str = Depends(verify_access
 
 
 @router.post("/api/v5/led/topology")
-async def set_led_topology(req: LedLayoutRequest, _: str = Depends(verify_access)):
+async def set_led_topology(req: LedLayoutRequest, _: str = Depends(verify_system_admin_access)):
     """Встановлює топологію та ліміти живлення стрічки SK6812."""
     cmd = {
         "led_count": req.led_count,
@@ -537,7 +559,6 @@ async def update_ai_persona(req: AiPersonaConfigRequest, _: str = Depends(verify
 async def upload_custom_media(
     request: Request,
     save_name: str = "",
-    reaction_slot: int = 0,
     set_as_saver: bool = False,
     timer_min: int = Query(0, description="Таймер показу в хвилинах (0 = безкінечно)"),
     file: UploadFile = File(...),
@@ -547,7 +568,6 @@ async def upload_custom_media(
         file,
         str(request.base_url),
         save_name=save_name,
-        reaction_slot=reaction_slot,
         set_as_saver=set_as_saver,
         media_timer_min=timer_min if timer_min > 0 else None,
     )
@@ -571,12 +591,6 @@ async def trigger_saved_media(
     )
 
 
-@router.post("/api/v5/media/bind")
-async def bind_media_to_slot(name: str, slot: int, _: str = Depends(verify_access)):
-    ok = db_service.bind_media_to_reaction_slot(name, slot)
-    return {"ok": ok, "name": name, "slot": slot}
-
-
 @router.delete("/api/v5/media/{name}")
 async def delete_custom_media(name: str, _: str = Depends(verify_access)):
     import re
@@ -587,12 +601,16 @@ async def delete_custom_media(name: str, _: str = Depends(verify_access)):
             os.remove(fpath)
         except OSError:
             pass
-    thumb_path = os.path.join(settings.STICKERS_DIR, f"{safe_name}_thumb.png")
-    if os.path.exists(thumb_path):
-        try:
-            os.remove(thumb_path)
-        except OSError:
-            pass
+    for derived in (f"{safe_name}_thumb.png", f"{safe_name}_preview.webp"):
+        derived_path = os.path.join(settings.STICKERS_DIR, derived)
+        if os.path.exists(derived_path):
+            try:
+                os.remove(derived_path)
+            except OSError:
+                pass
+    if db_service.get_setting("active_saver_name", "") == name:
+        db_service.set_active_saver("")
+        state_service.enqueue_raw({"clear_saver": True})
     memory_guard.recalculate_disk_usage()
     return {"ok": True, "deleted": name}
 
@@ -634,13 +652,58 @@ async def get_media_thumbnail(name: str, _: str = Depends(verify_access)):
     return FileResponse(thumb_path, media_type="image/png", headers=headers)
 
 
+def _make_preview(file_path: str, out_path: str, fps: int) -> None:
+    """Збирає анімований WebP рівно з тих кадрів, які показує лампа."""
+    import numpy as np
+    from PIL import Image
+
+    frame_bytes = 240 * 240 * 2
+    count = min((os.path.getsize(file_path) - 16) // frame_bytes, 60)
+    if count < 1:
+        return
+    frames = []
+    with open(file_path, "rb") as f:
+        f.seek(16)
+        for _ in range(count):
+            u16 = np.frombuffer(f.read(frame_bytes), dtype=">u2").reshape((240, 240))
+            rgb = np.stack([
+                ((u16 >> 11) & 0x1F) * 255 // 31,
+                ((u16 >> 5) & 0x3F) * 255 // 63,
+                (u16 & 0x1F) * 255 // 31,
+            ], axis=-1).astype(np.uint8)
+            frames.append(Image.fromarray(rgb, "RGB"))
+    tmp_path = out_path + ".tmp"
+    frames[0].save(
+        tmp_path, "WEBP", save_all=True, append_images=frames[1:],
+        duration=max(40, 1000 // max(1, fps)), loop=0, quality=72, method=2,
+    )
+    os.replace(tmp_path, out_path)
+
+
+@router.get("/api/v5/media/preview/{name}")
+async def get_media_preview(name: str, _: str = Depends(verify_access)):
+    """Анімоване прев'ю гіфки для Студії (той самий вигляд, що й на екрані лампи)."""
+    import re
+    safe_name = re.sub(r"[^a-zA-Z0-9_-]", "", name)
+    info = db_service.get_media_by_name(safe_name)
+    file_path = os.path.join(settings.STICKERS_DIR, f"{safe_name}.mbx")
+    if not info or not os.path.exists(file_path):
+        raise HTTPException(status_code=404, detail="Гіфку не знайдено")
+    out_path = os.path.join(settings.STICKERS_DIR, f"{safe_name}_preview.webp")
+    if not os.path.exists(out_path) or os.path.getmtime(out_path) < os.path.getmtime(file_path):
+        await asyncio.to_thread(_make_preview, file_path, out_path, int(info["fps"] or 10))
+    if not os.path.exists(out_path):
+        raise HTTPException(status_code=400, detail="Файл гіфки пошкоджено")
+    return FileResponse(out_path, media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"})
+
+
 @router.post("/api/v5/spotify/seek")
 async def spotify_seek(request: Request, _: str = Depends(verify_access)):
     """Перемотування треку Spotify на вказану секунду (Seek)."""
     body = await request.json()
     pos_ms = int(body.get("position_ms", 0))
     ok = await spotify_service.seek_track(pos_ms)
-    return {"ok": ok, "position_ms": pos_ms}
+    return {"ok": ok, "position_ms": pos_ms, "error": spotify_service.last_action_error}
 
 
 @router.get("/api/v5/spotify/login")
@@ -661,16 +724,22 @@ async def save_spotify_credentials(request: Request, _: str = Depends(verify_adm
     return {"ok": True, "auth_url": url}
 
 
+@router.get("/connect/{service}", include_in_schema=False)
+async def connect_service(service: str, request: Request):
+    """Підписане посилання з бота. Вхід у Spotify чи Google живе 15 хвилин, тож адресу створюємо в мить натискання."""
+    if not verify_signed_box_request(request):
+        return notice_page("Посилання застаріло", "Напиши боту /setup, і він надішле свіже.", ok=False)
+    provider = {"spotify": spotify_service, "calendar": google_calendar_service}.get(service)
+    url = provider.get_authorize_url(state_service.resolve_public_url(str(request.base_url))) if provider else None
+    if not url:
+        return notice_page("Ще не налаштовано", "Адміністратор має додати ключі цього сервісу на сервері.", ok=False)
+    return RedirectResponse(url, status_code=307)
+
+
 @router.get("/api/v5/spotify/callback", response_class=HTMLResponse)
 async def spotify_oauth_callback(code: str, request: Request, state: Optional[str] = Query(None)):
     if not verify_oauth_state("spotify", state):
-        return HTMLResponse(
-            "<html><body style='background:#08090C;color:#E63946;font-family:sans-serif;text-align:center;padding:50px;'>"
-            "<h2>⛔ Недійсний або застарілий OAuth state</h2>"
-            "<p>Повторіть вхід у Spotify зі Студії або Telegram-бота.</p>"
-            "</body></html>",
-            status_code=400,
-        )
+        return notice_page("Посилання застаріло", "Почни підключення Spotify ще раз зі Студії або з бота.", ok=False)
     ok = await spotify_service.handle_callback(code, str(request.base_url))
     if ok:
         try:
@@ -679,31 +748,20 @@ async def spotify_oauth_callback(code: str, request: Request, state: Optional[st
             for tid in target_notify_ids:
                 await bot_service._api("sendMessage", {
                     "chat_id": tid,
-                    "text": "✨ <b>Spotify успішно підключено!</b> 🎵\nМузика та альбомні обкладинки тепер транслюються на дисплей шкатулки.",
+                    "text": "<b>Spotify підключено.</b>\nУвімкни музику, і обкладинка з'явиться на лампі.",
                     "parse_mode": "HTML",
                 })
+            await bot_service.refresh_setup()
         except Exception as notify_err:
             logger.warning("Telegram notification error on Spotify connect: %s", notify_err)
-        return HTMLResponse(
-            "<html><body style='background:#08090C;color:#52B788;font-family:sans-serif;text-align:center;padding:50px;'>"
-            "<h2>✨ Spotify успішно підключено!</h2>"
-            "<p>Тепер альбомні обкладинки транслюються на вінілову заставку шкатулки.</p>"
-            "<script>setTimeout(() => window.location.href='/', 1500);</script>"
-            "</body></html>"
-        )
-    return HTMLResponse(
-        "<html><body style='background:#08090C;color:#E63946;font-family:sans-serif;text-align:center;padding:50px;'>"
-        "<h2>❌ Помилка авторизації Spotify</h2>"
-        "<p>Перевірте Client ID та Client Secret у налаштуваннях.</p>"
-        "</body></html>",
-        status_code=400,
-    )
+        return notice_page("Spotify підключено", "Обкладинка й назва треку з'являться на лампі, щойно заграє музика.")
+    return notice_page("Spotify не підключився", "Перевір Client ID та Client Secret у налаштуваннях сервера і спробуй ще раз.", ok=False)
 
 
 @router.post("/api/v5/spotify/action")
 async def spotify_action(req: SpotifyActionRequest, _: str = Depends(verify_access)):
     ok = await spotify_service.player_action(req.action)
-    return {"ok": ok, "state": spotify_service.get_cached_state()}
+    return {"ok": ok, "state": spotify_service.get_cached_state(), "error": spotify_service.last_action_error}
 
 
 @router.get("/api/v5/spotify/state")
@@ -819,6 +877,8 @@ async def configure_voice(req: VoiceConfigRequest, _: str = Depends(verify_acces
         db_service.set_setting("tts_edge_voice", req.voice_name)
     if req.voice_id:
         db_service.set_setting("voice_clone_id", req.voice_id)
+    if req.api_key:
+        db_service.set_setting("voice_clone_api_key", req.api_key.strip())
     return {
         "ok": True,
         "provider": norm_provider or db_service.get_setting("tts_provider", settings.TTS_PROVIDER),
@@ -868,13 +928,7 @@ async def save_google_credentials(request: Request, _: str = Depends(verify_admi
 @router.get("/api/v5/google/callback", response_class=HTMLResponse)
 async def google_oauth_callback(code: str, request: Request, state: Optional[str] = Query(None)):
     if not verify_oauth_state("google", state):
-        return HTMLResponse(
-            "<html><body style='background:#08090C;color:#E63946;font-family:sans-serif;text-align:center;padding:50px;'>"
-            "<h2>⛔ Недійсний або застарілий OAuth state</h2>"
-            "<p>Повторіть підключення Google Календаря зі Студії або Telegram-бота.</p>"
-            "</body></html>",
-            status_code=400,
-        )
+        return notice_page("Посилання застаріло", "Почни підключення Google Календаря ще раз зі Студії або з бота.", ok=False)
     ok = await google_calendar_service.handle_callback(code, str(request.base_url))
     if ok:
         try:
@@ -883,25 +937,14 @@ async def google_oauth_callback(code: str, request: Request, state: Optional[str
             for tid in target_notify_ids:
                 await bot_service._api("sendMessage", {
                     "chat_id": tid,
-                    "text": "📅 <b>Google Календар успішно підключено!</b>\nНайближчі плани тепер синхронізуються зі шкатулкою.",
+                    "text": "<b>Google Календар підключено.</b>\nНайближча справа з'явиться на лампі.",
                     "parse_mode": "HTML",
                 })
+            await bot_service.refresh_setup()
         except Exception as notify_err:
             logger.warning("Telegram notification error on Google connect: %s", notify_err)
-        return HTMLResponse(
-            "<html><body style='background:#08090C;color:#52B788;font-family:sans-serif;text-align:center;padding:50px;'>"
-            "<h2>📅 Google Календар успішно підключено!</h2>"
-            "<p>Найближчі події тепер делікатно нагадуватимуться на шкатулці.</p>"
-            "<script>setTimeout(() => window.location.href='/', 1800);</script>"
-            "</body></html>"
-        )
-    return HTMLResponse(
-        "<html><body style='background:#08090C;color:#E63946;font-family:sans-serif;text-align:center;padding:50px;'>"
-        "<h2>❌ Помилка підключення Google Календаря</h2>"
-        "<p>Перевірте налаштування GOOGLE_CLIENT_ID та GOOGLE_CLIENT_SECRET.</p>"
-        "</body></html>",
-        status_code=400,
-    )
+        return notice_page("Google Календар підключено", "Лампа нагадуватиме про найближчі події.")
+    return notice_page("Google Календар не підключився", "Перевір GOOGLE_CLIENT_ID та GOOGLE_CLIENT_SECRET у налаштуваннях сервера і спробуй ще раз.", ok=False)
 
 
 @router.get("/api/v5/google/status")
@@ -969,9 +1012,7 @@ async def create_calendar_event(req: CreateCalendarEventRequest, _: str = Depend
         description=req.description or "",
         source=req.source or "api",
     )
-    from app.api.endpoints_box import invalidate_calendar_cache
-    invalidate_calendar_cache()
-    realtime_hub.emit_to_box_immediate()
+    realtime_hub.emit_calendar_to_box(await google_calendar_service.get_next_event())
     return {"ok": True, "event": saved}
 
 
@@ -979,17 +1020,16 @@ async def create_calendar_event(req: CreateCalendarEventRequest, _: str = Depend
 async def delete_calendar_event(event_id: str, _: str = Depends(verify_access)):
     """Видалити подію за її ідентифікатором."""
     ok = await google_calendar_service.delete_event(event_id)
-    from app.api.endpoints_box import invalidate_calendar_cache
-    invalidate_calendar_cache()
-    realtime_hub.emit_to_box_immediate()
+    realtime_hub.emit_calendar_to_box(await google_calendar_service.get_next_event())
     return {"ok": ok}
 
 
 @router.post("/api/v5/calendar/sync")
 async def force_calendar_sync(_: str = Depends(verify_access)):
     """Примусово оновити події з Google Calendar та оновити стан лампи."""
-    google_calendar_service._cached_event = None
+    google_calendar_service.invalidate()
     next_ev = await google_calendar_service.get_next_event()
+    realtime_hub.emit_calendar_to_box(next_ev)
     return {"ok": True, "next_event": next_ev}
 
 
@@ -1035,8 +1075,11 @@ async def update_quiet_hours(
     en = body_data.get("enabled", enabled if enabled is not None else True)
     st = body_data.get("start", start or "23:00")
     ed = body_data.get("end", end or "08:00")
-    routine_service.set_quiet_hours(en, st, ed)
-    return {"ok": True, "enabled": en, "start": st, "end": ed}
+    try:
+        routine_service.set_quiet_hours(en, st, ed)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    return {"ok": True, **routine_service.get_quiet_hours()}
 
 
 @router.get("/api/v5/routine/alarm")
@@ -1052,7 +1095,6 @@ async def update_alarm(
     enabled: Optional[bool] = Query(None),
     time_str: Optional[str] = Query(None),
     days: Optional[str] = Query(None),
-    snooze_min: Optional[int] = Query(None),
     _: str = Depends(verify_access),
 ):
     """Оновлення будильника (підтримує як JSON body, так і query-параметри)."""
@@ -1065,21 +1107,23 @@ async def update_alarm(
     en = body_data.get("enabled", enabled if enabled is not None else True)
     t_val = body_data.get("time", body_data.get("time_str", time_str or "07:30"))
     d_raw = body_data.get("days", days or "0,1,2,3,4")
-    sn = body_data.get("snooze_min", snooze_min or 9)
     if isinstance(d_raw, list):
         day_list = [int(x) for x in d_raw]
     else:
         day_list = [int(d.strip()) for d in str(d_raw).split(",") if d.strip().isdigit()]
 
-    routine_service.set_alarm_config(en, t_val, day_list, sn)
-    return {"ok": True, "enabled": en, "time": t_val, "days": day_list}
+    try:
+        routine_service.set_alarm_config(en, t_val, day_list)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    return {"ok": True, **routine_service.get_alarm_config()}
 
 
 @router.post("/api/v5/routine/alarm/dismiss")
 @router.post("/api/v5/nastya/alarm/dismiss", include_in_schema=False)
 async def dismiss_alarm(_: str = Depends(verify_access)):
-    """Вимкнути ранковий будильник/схід сонця на сьогодні."""
-    routine_service.dismiss_alarm()
+    """Скасувати найближчий дзвінок будильника (наступні за розкладом лишаються)."""
+    routine_service.dismiss_alarm(upcoming=True)
     state_service.enqueue_raw({
         "stop_media": True,
         "set_mode": 0,
@@ -1088,50 +1132,25 @@ async def dismiss_alarm(_: str = Depends(verify_access)):
     return {"ok": True, "dismissed": True}
 
 
-@router.post("/api/v5/routine/pomodoro/start")
-@router.post("/api/v5/nastya/pomodoro/start", include_in_schema=False)
-async def start_pomodoro(
-    request: Request,
-    work_min: Optional[int] = Query(None),
-    _: str = Depends(verify_access),
-):
-    """Запуск сесії фокусу Pomodoro (підтримує як JSON body, так і query-параметри)."""
-    body_data = {}
-    try:
-        body_data = await request.json()
-    except Exception:
-        pass
-    dur = body_data.get("duration_min", body_data.get("work_min", work_min or 25))
-    dur = max(5, min(120, int(dur)))
-    st = routine_service.start_pomodoro(dur)
-    return {"ok": True, **st}
-
-
-@router.post("/api/v5/routine/pomodoro/stop")
-@router.post("/api/v5/nastya/pomodoro/stop", include_in_schema=False)
-async def stop_pomodoro(_: str = Depends(verify_access)):
-    st = routine_service.stop_pomodoro()
-    return {"ok": True, **st}
-
-
-@router.get("/api/v5/routine/pomodoro/status")
-@router.get("/api/v5/nastya/pomodoro/status", include_in_schema=False)
-async def get_pomodoro(_: str = Depends(verify_access)):
-    return {"ok": True, **routine_service.get_pomodoro_status()}
+@router.post("/api/v5/timer")
+async def set_timer(req: TimerRequest, _: str = Depends(verify_access)):
+    """Запустити таймер на лампі; 0 хвилин зупиняє його."""
+    timer = routine_service.start_timer(req.minutes) if req.minutes else routine_service.stop_timer()
+    return {"ok": True, "timer": timer}
 
 
 @router.post("/api/v5/admin/routine/birthday-celebration")
 @router.post("/api/v5/admin/nastya/birthday-celebration", include_in_schema=False)
 @router.post("/api/v5/admin/birthday-trigger", include_in_schema=False)
-async def trigger_birthday_celebration(_: str = Depends(verify_admin_access)):
+async def trigger_birthday_celebration(req: Optional[BirthdayRequest] = None, _: str = Depends(verify_admin_access)):
     """Адміністративне святкове привітання з Днем Народження."""
     db_service.set_setting("birthday_greeted", True)
     cmd = CommandPayload(
         birthday_celebrate=True,
+        name=(req.name.strip() if req else "") or None,
         set_mode=4,
         set_brt="3",
         msg="З ДНЕМ НАРОДЖЕННЯ!",
-        play_url=sign_box_url(f"{settings.PUBLIC_SERVER_URL}/api/v1/media/sound/alarm.mp3", ttl_sec=3600) if settings.PUBLIC_SERVER_URL else None,
     )
     state_service.enqueue_command(cmd)
 
@@ -1251,7 +1270,7 @@ async def trigger_silent_push(request: Request, _: str = Depends(verify_admin_ac
         from app.services.bot_service import bot_service
         await bot_service._api("sendMessage", {
             "chat_id": target_user_id,
-            "text": f"💌 <b>Нове повідомлення на шкатулці:</b>\n<i>«{_html.escape(msg)}»</i>",
+            "text": f"💌 <b>Нове повідомлення на лампі:</b>\n<i>«{_html.escape(msg)}»</i>",
             "parse_mode": "HTML",
             "disable_notification": True,
         })
@@ -1271,7 +1290,7 @@ async def reset_sandbox_for_nastya(_: str = Depends(verify_system_admin_access))
     spotify_service.disconnect()
     google_calendar_service.disconnect()
     purged = db_service.purge_sandbox_test_data()
-    target_user = str(settings.TG_GIRL_ID or "1294097414")
+    target_user = str(settings.TG_GIRL_ID)
     state_service.save_auth_ids(girl_id=target_user)
     db_service.log_event("admin", "sandbox", "reset_sandbox", {"purged": purged, "target_user": target_user})
     return {
@@ -1305,7 +1324,7 @@ async def get_telemetry_rollups(
     days: int = Query(14, ge=1, le=60),
     _: str = Depends(verify_admin_access),
 ):
-    """Добова агрегована статистика мікроклімату, Pomodoro та блекаутів."""
+    """Добова агрегована статистика мікроклімату та блекаутів."""
     return {"ok": True, "rollups": db_service.get_daily_rollups(days=days)}
 
 
@@ -1457,10 +1476,7 @@ async def update_onboarding_step(step_id: str, payload: Dict[str, str], _: str =
 async def set_onboarding_mood(payload: Dict[str, str], _: str = Depends(verify_access)):
     """Встановлення колірної теми / настрою ('cozy', 'sakura', 'ocean', 'nordic', 'chornobyl')."""
     mood = payload.get("mood", "cozy")
-    saved_mood = setup_service.set_mood(mood)
-    mood_mode_map = {"cozy": 0, "sakura": 5, "ocean": 7, "nordic": 6, "chornobyl": 8, "chernobyl": 8}
-    mode_idx = mood_mode_map.get(saved_mood, 0)
-    state_service.enqueue_raw({"set_mode": mode_idx})
+    saved_mood = setup_service.choose_light(mood)
     return {"ok": True, "mood": saved_mood}
 
 

@@ -1,10 +1,9 @@
 # Файл: oracle_server/app/services/routine_service.py
 import time
 import datetime
-from typing import Dict, Any, List
-from app.core.config import settings
+from typing import Any, Dict, List, Optional, Tuple
+from app.core.lamp import current_lamp
 from app.core.logger import logger
-from app.core.security import sign_box_url
 from app.services.database_service import db_service
 from app.services.state_service import state_service
 
@@ -14,29 +13,24 @@ class RoutineService:
     Сервіси щоденного комфорту, циркадних біоритмів та фокусу:
     - Налаштовувані Тихі Години (Quiet Hours 23:00 - 08:00)
     - Розумний будильник «Схід Сонця» (Sunrise Alarm)
-    - Режим фокусу та навчання Pomodoro (25/5 хв)
+    - Таймер: відлік іде в самій лампі, сервер лише показує його в студії та боті
     - Ранкова метео-турбота «Що одягнути / чи брати парасольку»
     """
 
     __slots__ = (
-        "_pomodoro_active",
-        "_pomodoro_mode",
-        "_pomodoro_end_time",
-        "_pomodoro_duration_min",
-        "_pomodoro_work_duration_min",
-        "_last_alarm_date",
+        "_timers",
         "_alarm_dismissed_date",
         "_last_morning_brief_date",
     )
 
+    SUNRISE_MIN = 20       # світанок починається за стільки хвилин до будильника
+    TIMER_MAX_MIN = 180
+    ALARM_WINDOW_MIN = 10  # якщо лампа була офлайн, дзвонимо із запізненням, але не більшим за це
+
     def __init__(self) -> None:
-        self._pomodoro_active: bool = False
-        self._pomodoro_mode: str = "idle"  # "work", "break", "idle"
-        self._pomodoro_end_time: float = 0.0
-        self._pomodoro_duration_min: int = 25
-        self._pomodoro_work_duration_min: int = 25
-        self._last_alarm_date: str = ""
-        self._alarm_dismissed_date: str = ""
+        self._timers: Dict[str, Dict[str, Any]] = {}   # лампа -> її таймер
+        # Мітка «дата й час будильника», який вимкнули: дотик до однієї лампи вимикає його для всього дому
+        self._alarm_dismissed_date: str = str(db_service.get_setting("alarm_last_dismissed", "") or "")
         self._last_morning_brief_date: str = ""
 
     @staticmethod
@@ -48,6 +42,17 @@ class RoutineService:
         except Exception:
             return datetime.datetime.now()
 
+    @staticmethod
+    def normalize_time(value: Any) -> str:
+        """«7:5» → «07:05». Усе, що не схоже на час доби, відхиляється."""
+        try:
+            h, m = (int(x) for x in str(value).strip().split(":")[:2])
+        except ValueError:
+            raise ValueError(f"Некоректний час: {value}") from None
+        if not (0 <= h <= 23 and 0 <= m <= 59):
+            raise ValueError(f"Некоректний час: {value}")
+        return f"{h:02d}:{m:02d}"
+
     # --- 1. ТИХІ ГОДИНИ (QUIET HOURS) ---
     def get_quiet_hours(self) -> Dict[str, Any]:
         return {
@@ -57,9 +62,10 @@ class RoutineService:
         }
 
     def set_quiet_hours(self, enabled: bool, start: str = "23:00", end: str = "08:00") -> None:
+        start, end = self.normalize_time(start), self.normalize_time(end)
         db_service.set_setting("quiet_hours_enabled", bool(enabled))
-        db_service.set_setting("quiet_hours_start", str(start))
-        db_service.set_setting("quiet_hours_end", str(end))
+        db_service.set_setting("quiet_hours_start", start)
+        db_service.set_setting("quiet_hours_end", end)
         logger.info("Quiet hours updated: enabled=%s, %s - %s", enabled, start, end)
 
     def is_quiet_hours_now(self) -> bool:
@@ -91,177 +97,137 @@ class RoutineService:
             "enabled": bool(db_service.get_setting("alarm_enabled", False)),
             "time": str(db_service.get_setting("alarm_time", "07:30")),
             "days": db_service.get_setting("alarm_days", [0, 1, 2, 3, 4]),  # Пн-Пт
-            "snooze_min": int(db_service.get_setting("alarm_snooze_min", 9)),
         }
 
-    def set_alarm_config(self, enabled: bool, time_str: str, days: List[int], snooze_min: int = 9) -> None:
+    def set_alarm_config(self, enabled: bool, time_str: str, days: List[int]) -> None:
+        time_str = self.normalize_time(time_str)
+        days = sorted({int(d) for d in days if 0 <= int(d) <= 6})
         db_service.set_setting("alarm_enabled", bool(enabled))
-        db_service.set_setting("alarm_time", str(time_str))
-        db_service.set_setting("alarm_days", list(days))
-        db_service.set_setting("alarm_snooze_min", int(snooze_min))
+        db_service.set_setting("alarm_time", time_str)
+        db_service.set_setting("alarm_days", days)
         logger.info("Alarm config updated: enabled=%s at %s, days=%s", enabled, time_str, days)
+
+    def _current_alarm(self, ahead_min: Optional[float] = None) -> Optional[Tuple[str, float]]:
+        """
+        Будильник, у вікні якого ми зараз: (мітка, хвилин до дзвінка). Враховує перехід через північ.
+        ahead_min дозволяє зазирнути далі, ніж початок світанку.
+        """
+        ahead_min = self.SUNRISE_MIN if ahead_min is None else ahead_min
+        cfg = self.get_alarm_config()
+        if not cfg["enabled"]:
+            return None
+        h, m = map(int, self.normalize_time(cfg["time"]).split(":"))
+        now = self.get_kyiv_now()
+        for offset in (0, 1):
+            at = (now + datetime.timedelta(days=offset)).replace(hour=h, minute=m, second=0, microsecond=0)
+            left_min = (at - now).total_seconds() / 60.0
+            if at.weekday() in cfg["days"] and -self.ALARM_WINDOW_MIN < left_min <= ahead_min:
+                return at.strftime("%Y-%m-%d %H:%M"), left_min
+        return None
 
     def check_alarm_state(self) -> Dict[str, Any]:
         """
-        Перевіряє чи потрібно запустити плавний схід сонця (за 20 хв до пробудження)
-        або відтворити ранковий сигнал.
+        Світанок за 20 хвилин до будильника, а потім один дзвінок.
+        Дзвінок вважається зробленим лише після confirm_alarm_delivered(), тобто коли лампа його отримала.
         """
-        cfg = self.get_alarm_config()
-        if not cfg["enabled"]:
-            return {"active": False}
-
-        now = self.get_kyiv_now()
-        weekday = now.weekday()
-        if weekday not in cfg["days"]:
-            return {"active": False}
-
-        today_str = now.strftime("%Y-%m-%d")
-        if self._alarm_dismissed_date == today_str:
-            return {"active": False}
-
         try:
-            a_h, a_m = map(int, cfg["time"].split(":"))
-            alarm_total = a_h * 60 + a_m
-            cur_total = now.hour * 60 + now.minute
-
-            diff = alarm_total - cur_total
-
-            # Схід сонця: 20 хвилин до встановленого часу
-            if 0 < diff <= 20:
-                # Прогресія від 5% до 100%
-                ramp_pct = int(((20 - diff) / 20.0) * 100)
-                return {"active": True, "phase": "sunrise", "brightness_pct": max(5, ramp_pct)}
-
-            # Момент пробудження (хвилина в хвилину)
-            if diff == 0 and self._last_alarm_date != today_str:
-                self._last_alarm_date = today_str
-                return {"active": True, "phase": "alarm_ring"}
-
+            current = self._current_alarm()
         except Exception as e:
             logger.warning("Error evaluating alarm state: %s", e)
+            return {"active": False}
+        if not current:
+            return {"active": False}
 
-        return {"active": False}
+        key, left_min = current
+        # А дзвонить кожна лампа сама, тож «уже дзвонив» у кожної своє. У базі, щоб рестарт не дзвонив удруге
+        if key in (self._alarm_dismissed_date, db_service.get_setting("alarm_last_fired", "")):
+            return {"active": False}
+        if left_min > 0:
+            ramp_pct = int((self.SUNRISE_MIN - left_min) / self.SUNRISE_MIN * 100)
+            return {"active": True, "phase": "sunrise", "brightness_pct": max(5, ramp_pct)}
+        return {"active": True, "phase": "alarm_ring", "key": key}
 
-    def dismiss_alarm(self) -> None:
-        """Скидає будильник/схід сонця на сьогодні за дотиком до шкатулки або через інтерфейс."""
-        today_str = self.get_kyiv_now().strftime("%Y-%m-%d")
-        self._alarm_dismissed_date = today_str
-        logger.info("Alarm dismissed for today: %s", today_str)
+    def confirm_alarm_delivered(self, key: str) -> None:
+        db_service.set_setting("alarm_last_fired", key)
 
-    # --- 3. РЕЖИМ ФОКУСУ ТА НАВЧАННЯ (POMODORO) ---
-    def start_pomodoro(self, work_min: int = 25, break_min: int = 5) -> Dict[str, Any]:
-        now = time.time()
-        self._pomodoro_active = True
-        self._pomodoro_mode = "work"
-        self._pomodoro_duration_min = work_min
-        self._pomodoro_work_duration_min = work_min
-        self._pomodoro_end_time = now + (work_min * 60)
+    def dismiss_alarm(self, upcoming: bool = False) -> None:
+        """
+        Скасовує світанок і дзвінок, що йдуть зараз (дотик до лампи).
+        upcoming=True скасовує й найближчий дзвінок упродовж доби (кнопка у Студії).
+        """
+        current = self._current_alarm() or (self._current_alarm(ahead_min=24 * 60.0) if upcoming else None)
+        if current:
+            self._alarm_dismissed_date = current[0]
+            db_service.set_setting("alarm_last_dismissed", current[0])
+        logger.info("Alarm dismissed: %s", current[0] if current else "nothing scheduled now")
 
-        # Ставимо тепле затишне світло для концентрації (бурштин або камін)
-        state_service.enqueue_raw({
-            "pomo_action": "start",
-            "pomo_min": str(work_min),
-            "set_mode": 2,  # Бурштинова свічка
-            "set_brt": "2",  # 65%
-            "media_timer": work_min,
-        })
-        logger.info("Pomodoro started: %d min work", work_min)
-        return self.get_pomodoro_status()
+    # --- 3. ТАЙМЕР ---
+    def start_timer(self, minutes: int) -> Dict[str, Any]:
+        """Запускає відлік на поточній лампі. Світло не змінюється, у кінці лампа дзвонить сама, навіть без інтернету."""
+        minutes = max(1, min(self.TIMER_MAX_MIN, int(minutes)))
+        self.sync_timer(True, minutes * 60, False, minutes)
+        # Якщо лампи немає на зв'язку, запізнілий таймер лише заплутає
+        state_service.enqueue_raw({"timer_min": minutes, "ttl_sec": 60.0})
+        return self.get_timer()
 
-    def stop_pomodoro(self) -> Dict[str, Any]:
-        self._pomodoro_active = False
-        self._pomodoro_mode = "idle"
-        self._pomodoro_duration_min = self._pomodoro_work_duration_min
-        self._pomodoro_end_time = 0.0
-        state_service.enqueue_raw({
-            "pomo_action": "stop",
-            "stop_media": True,
-        })
-        logger.info("Pomodoro stopped")
-        return self.get_pomodoro_status()
+    def stop_timer(self) -> Dict[str, Any]:
+        self.sync_timer(False)
+        state_service.enqueue_raw({"timer_min": 0, "ttl_sec": 60.0})
+        return self.get_timer()
 
-    def get_pomodoro_status(self) -> Dict[str, Any]:
-        if not self._pomodoro_active:
-            return {"active": False, "mode": "idle", "remaining_sec": 0, "remaining_min": 0, "pct": 0}
+    def get_timer(self) -> Dict[str, Any]:
+        timer = self._timers.get(current_lamp())
+        left = 0
+        if timer:
+            left = timer["left"] if timer["paused"] else max(0, round(timer["ends_at"] - time.time()))
+        if left <= 0:
+            return {"active": False, "paused": False, "remaining_sec": 0, "minutes": timer["minutes"] if timer else 25}
+        return {"active": True, "paused": timer["paused"], "remaining_sec": left, "minutes": timer["minutes"]}
 
-        now = time.time()
-        rem = max(0, int(self._pomodoro_end_time - now))
-        total_sec = self._pomodoro_duration_min * 60
-        pct = int(((total_sec - rem) / max(1, total_sec)) * 100)
-
-        if rem == 0:
-            if self._pomodoro_mode == "work":
-                # Перехід на перерву 5 хвилин
-                self._pomodoro_mode = "break"
-                self._pomodoro_duration_min = 5
-                self._pomodoro_end_time = now + 300
-                rem = 300
-                pct = 0
-                box_in_break = state_service.latest_telemetry.get("pomo_brk", False)
-                if not box_in_break:
-                    state_service.enqueue_raw({
-                        "pomo_action": "start",
-                        "pomo_break": True,
-                        "pomo_min": "5",
-                        "set_mode": 7,  # Океанський спокійний бриз
-                        "media_timer": 5,
-                        "play_url": sign_box_url(f"{settings.PUBLIC_SERVER_URL}/api/v1/media/sound/notification.mp3", ttl_sec=3600) if settings.PUBLIC_SERVER_URL else "",
-                    })
-            else:
-                self.stop_pomodoro()
-                return {"active": False, "mode": "idle", "remaining_sec": 0, "remaining_min": 0, "pct": 100}
-
-        return {
-            "active": self._pomodoro_active,
-            "mode": self._pomodoro_mode,
-            "remaining_sec": rem,
-            "remaining_min": int(rem // 60),
-            "pct": min(100, pct),
+    def sync_timer(self, active: bool, remaining_sec: int = 0, paused: bool = False, minutes: int = 0) -> None:
+        """Лампа повідомила, що показує її таймер: його могли змінити кнопками."""
+        previous = self._timers.get(current_lamp(), {"minutes": 25})
+        self._timers[current_lamp()] = {
+            "minutes": minutes or previous["minutes"],
+            "paused": active and paused,
+            "left": remaining_sec if active else 0,
+            "ends_at": time.time() + remaining_sec if active else 0.0,
         }
-
-    def sync_pomodoro_from_box(self, active: bool, remaining_sec: int, is_break: bool, duration_min: int = 25) -> None:
-        """Синхронізація стану Pomodoro при зміні/запуску з фізичних кнопок шкатулки."""
-        self._pomodoro_active = active
-        if active:
-            self._pomodoro_mode = "break" if is_break else "work"
-            if not is_break:
-                self._pomodoro_work_duration_min = max(5, duration_min)
-            self._pomodoro_duration_min = 5 if is_break else max(5, duration_min)
-            self._pomodoro_end_time = time.time() + max(1, remaining_sec)
-        else:
-            self._pomodoro_mode = "idle"
-            self._pomodoro_duration_min = self._pomodoro_work_duration_min
-            self._pomodoro_end_time = 0.0
 
     # --- 4. РАНКОВИЙ МЕТЕО-ГІД «ЩО ОДЯГНУТИ» ---
     async def generate_morning_brief(self) -> str:
-        from app.services.weather_ai_service import weather_ai_service
+        from app.services.weather_ai_service import RAIN_CODES, SNOW_CODES, weather_ai_service
         try:
             weather = await weather_ai_service.get_combined_weather()
-            temp = float(weather.get("outdoor_temp", 15.0))
-            desc = weather.get("weather_desc", "ясно")
-            rain_prob = int(weather.get("rain_prob_6h", 0))
-            is_rain = rain_prob >= 45 or weather.get("weather_code", 0) >= 51
-            wind = float(weather.get("wind_kmh", 5.0))
+            if not weather["outdoor_available"]:
+                return "☀️ Доброго ранку! Прогноз зараз недоступний, а гарного дня ніхто не скасовував."
+            temp = float(weather["outdoor_temp"])
+            desc = weather["weather_desc"]
+            code = weather["weather_code"]
+            wind = float(weather["wind_kmh"] or 0.0)
 
-            clothes = ""
             if temp < 5:
                 clothes = "Одягайте найтепліше пальто або пуховик, шапку і шарф ❄️"
             elif temp < 12:
-                clothes = "Сьогодні прохолодно — чудово підійде тепле пальто або куртка з шарфом 🧥"
+                clothes = "Сьогодні прохолодно, стане в пригоді тепле пальто або куртка з шарфом 🧥"
             elif temp < 18:
-                clothes = "Погода комфортна: куртка, светр або тренч будуть якраз доречними ✨"
+                clothes = "Погода комфортна: куртка, светр або тренч будуть якраз ✨"
             else:
                 clothes = "На вулиці тепло! Можна сміливо вдягати легкий одяг ☀️"
 
-            umbrella = " Обов'язково візьміть парасольку — висока ймовірність дощу ☂️" if is_rain else " Дощу не очікується, парасолька не знадобиться."
+            if code in SNOW_CODES:
+                falls = " Йде сніг, взуття краще неслизьке 🌨"
+            elif code in RAIN_CODES or int(weather["rain_prob_6h"]) >= 45:
+                falls = " Візьміть парасольку, ймовірний дощ ☂️"
+            else:
+                falls = " Опадів не очікується."
             wind_tip = f" Вітряно ({wind:.0f} км/год), застібайтеся щільніше 💨" if wind > 20 else ""
 
             text = (
                 f"☀️ <b>Доброго ранку!</b>\n"
                 f"━━━━━━━━━━━━━━━━━━\n"
                 f"За вікном зараз: <b>{temp:+.1f}°C</b>, {desc}.\n"
-                f"{clothes}{umbrella}{wind_tip}\n\n"
+                f"{clothes}{falls}{wind_tip}\n\n"
                 f"Продуктивного та гарного дня!"
             )
             return text

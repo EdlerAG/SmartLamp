@@ -1,2554 +1,1890 @@
-// ⚡️ ZERO-COST DOM DIFFING & ELEMENT CACHING (Sovereign Engine v5.0)
-const _domElCache = new Map();
-const _domValCache = new Map();
+/* Студія лампи. Без залежностей: стан → малюнок, дії → команда на сервер. */
+'use strict';
 
-function getEl(id) {
-  let el = _domElCache.get(id);
-  if (!el) {
-    el = document.getElementById(id);
-    if (el) _domElCache.set(id, el);
+const $ = (id) => document.getElementById(id);
+const all = (sel, root = document) => [...root.querySelectorAll(sel)];
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const TAU = Math.PI * 2;
+const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+const wide = window.matchMedia('(min-width: 960px)');
+
+const store = {
+  get(key, fallback = null) { try { return JSON.parse(localStorage.getItem('lamp.' + key)) ?? fallback; } catch { return fallback; } },
+  set(key, value) { try { localStorage.setItem('lamp.' + key, JSON.stringify(value)); } catch { /* приватний режим */ } },
+};
+
+/* ═════ Стан ═════ */
+
+const OFF = 10, SPOTIFY = 11, CUSTOM = 12;
+const MODES = [
+  { id: 0, name: 'Теплий затишок' },
+  { id: 1, name: 'Жива свічка', moving: true },
+  { id: 2, name: 'Бурштинова свічка', moving: true },
+  { id: 3, name: 'Камін з іскрами', moving: true },
+  { id: 4, name: 'Захід сонця', moving: true },
+  { id: 5, name: 'Сакура неон', moving: true },
+  { id: 6, name: 'Північне сяйво', moving: true },
+  { id: 7, name: 'Океанський бриз', moving: true },
+  { id: 8, name: 'Кібер-комета', moving: true },
+  { id: 9, name: 'Веселка', moving: true },
+  { id: SPOTIFY, name: 'Кольори музики', moving: true },
+  { id: CUSTOM, name: 'Свій колір' },
+];
+const modeById = (id) => MODES.find((m) => m.id === id);
+
+const S = {
+  role: null,
+  online: null,          // null: ще не знаємо
+  lastSeen: null,
+  mode: 0,
+  lastLit: store.get('lit', 0),
+  brt: 65,
+  speed: store.get('speed', 50),
+  rgbw: store.get('rgbw', [255, 152, 51, 0]),
+  screen: 0,
+  tele: {},
+  spotify: { linked: false },
+  spotifyAt: 0,
+  media: [],
+  saver: '',
+  calLinked: false,
+  next: null,
+  events: [],
+  alarm: { enabled: false, time: '07:30', days: [0, 1, 2, 3, 4] },
+  quiet: { enabled: false, start: '23:00', end: '08:00' },
+  timer: { active: false },
+  timerEnd: 0,
+  spView: 0,             // музика на екрані лампи: 0 платівка, 1 обкладинка
+  lamp: store.get('lampId', ''),
+  lamps: [],
+  dnd: false,
+  muted: false,
+  beep: true,
+  climate: [],
+  hours: 24,
+  metric: 't',
+  bottom: 36,
+  back: 24,
+};
+
+/* Поки людина щось крутить, відповіді лампи не смикають це саме назад */
+const holds = new Map();
+const hold = (key, ms = 2500) => holds.set(key, Date.now() + ms);
+const held = (key) => (holds.get(key) || 0) > Date.now();
+const busy = (el) => document.activeElement === el;
+
+/* ═════ Дрібниці інтерфейсу ═════ */
+
+let toastTimer = 0;
+function toast(text) {
+  const el = $('toast');
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2200 + text.length * 35);
+}
+
+const press = (el, on) => el.setAttribute('aria-pressed', String(Boolean(on)));
+const check = (el, on) => el.setAttribute('aria-checked', String(Boolean(on)));
+const isChecked = (el) => el.getAttribute('aria-checked') === 'true';
+const icon = (useEl, name) => useEl.setAttribute('href', '#i-' + name);
+const text = (id, value) => { const el = $(id); if (el.textContent !== value) el.textContent = value; };
+
+function paintRange(el) {
+  const min = +el.min || 0, max = +el.max || 100;
+  const pct = ((el.value - min) / (max - min || 1)) * 100;
+  el.style.setProperty('--v', pct.toFixed(1) + '%');
+  el.closest('.fill')?.classList.toggle('low', pct < 14);
+}
+function setRange(id, value) {
+  const el = $(id);
+  if (+el.value !== +value) el.value = value;
+  paintRange(el);
+}
+
+function make(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'on') for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
+    else if (k in el && k !== 'style') el[k] = v;
+    else el.setAttribute(k, v);
   }
+  el.append(...children.filter((c) => c != null));
   return el;
 }
-
-function setCachedText(id, val) {
-  if (val === undefined || val === null) return;
-  const s = String(val);
-  if (_domValCache.get(id) === s) return;
-  const el = getEl(id);
-  if (el) {
-    el.innerText = s;
-    _domValCache.set(id, s);
-  }
+function svgIcon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', '#i-' + name);
+  svg.append(use);
+  return svg;
 }
 
-function setCachedClass(id, cls) {
-  if (cls === undefined || cls === null) return;
-  const k = id + ':c';
-  if (_domValCache.get(k) === cls) return;
-  const el = getEl(id);
-  if (el) {
-    el.className = cls;
-    _domValCache.set(k, cls);
-  }
-}
-
-function setCachedValue(id, val) {
-  if (val === undefined || val === null) return;
-  const k = id + ':v';
-  if (_domValCache.get(k) === val) return;
-  const el = getEl(id);
-  if (el && (!el.matches || !el.matches(':active'))) {
-    el.value = val;
-    _domValCache.set(k, val);
-  }
-}
-
-// ⚡️ NATIVE ZERO-DEPENDENCY CANVAS DUAL-AXIS CHART (0 KB external download, 100% offline, 0ms load)
-function renderNativeClimateChart(rawCh) {
-  const canvas = document.getElementById('climateCanvas');
-  if (!canvas || !rawCh || rawCh.length < 2) return;
-  // Фільтрація лише точного дефолтного stub-триплету та нереальних меж барометра
-  const ch = rawCh.filter(pt => pt && pt.p >= 650.0 && pt.p <= 850.0 && !(Math.abs(pt.t - 22.0) < 0.05 && Math.abs(pt.h - 50.0) < 0.1 && Math.abs(pt.p - 750.0) < 0.05));
-  if (ch.length < 2) return;
-  try { localStorage.setItem('mb_climate_cache', JSON.stringify(ch)); } catch(_) {}
-  const rect = canvas.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
-  const w = rect.width;
-  const h = rect.height;
-  if (w <= 0 || h <= 0) return;
-  canvas.width = w * dpr;
-  canvas.height = h * dpr;
-  const ctx = canvas.getContext('2d');
-  ctx.scale(dpr, dpr);
-
-  // Background
-  ctx.clearRect(0, 0, w, h);
-
-  // Bounds
-  let minT = 999, maxT = -999, minP = 9999, maxP = -9999;
-  ch.forEach(pt => {
-    if (pt.t < minT) minT = pt.t;
-    if (pt.t > maxT) maxT = pt.t;
-    if (pt.p < minP) minP = pt.p;
-    if (pt.p > maxP) maxP = pt.p;
-  });
-  minT = Math.floor(minT - 1.0); maxT = Math.ceil(maxT + 1.0);
-  minP = Math.floor(minP - 1.5); maxP = Math.ceil(maxP + 1.5);
-  if (maxT === minT) maxT = minT + 2;
-  if (maxP === minP) maxP = minP + 2;
-
-  const padL = 36, padR = 36, padT = 24, padB = 26;
-  const plotW = w - padL - padR;
-  const plotH = h - padT - padB;
-
-  // Grid & Axis labels
-  ctx.strokeStyle = '#1e2536';
-  ctx.lineWidth = 1;
-  ctx.font = '10px JetBrains Mono, monospace';
-  for (let i = 0; i <= 4; i++) {
-    const y = padT + (plotH / 4) * i;
-    ctx.beginPath();
-    ctx.moveTo(padL, y);
-    ctx.lineTo(w - padR, y);
-    ctx.stroke();
-
-    // Temp label left
-    const valT = (maxT - (maxT - minT) * (i / 4)).toFixed(1);
-    ctx.fillStyle = '#38bdf8';
-    ctx.textAlign = 'right';
-    ctx.fillText(valT + '°', padL - 4, y + 3);
-
-    // Pres label right
-    const valP = Math.round(maxP - (maxP - minP) * (i / 4));
-    ctx.fillStyle = '#f59e0b';
-    ctx.textAlign = 'left';
-    ctx.fillText(valP, w - padR + 4, y + 3);
-  }
-
-  // Часова шкала X на основі реального timestamp (із захистом від нерівномірних інтервалів)
-  const minTs = ch[0].ts;
-  const maxTs = ch[ch.length - 1].ts;
-  const spanTs = Math.max(60, maxTs - minTs);
-
-  ctx.fillStyle = '#94a3b8';
-  ctx.textAlign = 'center';
-  const timeStep = Math.max(1, Math.floor(ch.length / 5));
-  for (let i = 0; i < ch.length; i += timeStep) {
-    const x = padL + (plotW * (ch[i].ts - minTs)) / spanTs;
-    const timeStr = new Date(ch[i].ts * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-    ctx.fillText(timeStr, x, h - 8);
-  }
-
-  // Temperature Line (Blue) з розривом ліній при тривалому офлайні (> 30 хв)
-  ctx.strokeStyle = '#38bdf8';
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  ch.forEach((pt, idx) => {
-    const x = padL + (plotW * (pt.ts - minTs)) / spanTs;
-    const y = padT + plotH * (1 - (pt.t - minT) / (maxT - minT));
-    if (idx === 0 || (pt.ts - ch[idx - 1].ts > 1800)) {
-      ctx.moveTo(x, y);
-    } else {
-      ctx.lineTo(x, y);
-    }
-  });
-  ctx.stroke();
-
-  // Barometer Line (Amber Dashed) з розривом ліній при тривалому офлайні
-  ctx.strokeStyle = '#f59e0b';
-  ctx.lineWidth = 2;
-  ctx.setLineDash([4, 4]);
-  ctx.beginPath();
-  ch.forEach((pt, idx) => {
-    const x = padL + (plotW * (pt.ts - minTs)) / spanTs;
-    const y = padT + plotH * (1 - (pt.p - minP) / (maxP - minP));
-    if (idx === 0 || (pt.ts - ch[idx - 1].ts > 1800)) {
-      ctx.moveTo(x, y);
-    } else {
-      ctx.lineTo(x, y);
-    }
-  });
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  // Legend
-  ctx.font = '10px JetBrains Mono, monospace';
-  ctx.fillStyle = '#38bdf8'; ctx.textAlign = 'left';
-  ctx.fillText('● Темп (°C)', padL, 14);
-  ctx.fillStyle = '#f59e0b'; ctx.textAlign = 'right';
-  ctx.fillText('● Барометр (мм)', w - padR, 14);
-}
-
-// Tab Switching System (Progressive View Transitions API + Instant Response)
-function switchTab(tabId) {
-  const applySwitch = () => {
-    const tabs = ['music', 'light', 'climate', 'routine', 'system'];
-    tabs.forEach(t => {
-      const view = document.getElementById('view-' + t);
-      if (view) view.style.display = (t === tabId) ? 'block' : 'none';
-      const topBtn = document.getElementById('tab-btn-' + t);
-      if (topBtn) topBtn.classList.toggle('active', t === tabId);
-      const botBtn = document.getElementById('bnav-' + t);
-      if (botBtn) botBtn.classList.toggle('active', t === tabId);
-    });
-    localStorage.setItem('mb_active_tab', tabId);
-    if (tabId === 'light') {
-      renderLedRing(currentLightMode, currentBrtPct);
-    } else if (tabId === 'climate') {
-      if (!window._lastClimateData || window._lastClimateData.length <= 1) {
-        pollState(true);
-      } else {
-        setTimeout(() => { if (window._lastClimateData) renderNativeClimateChart(window._lastClimateData); }, 60);
-      }
-    }
-  };
-
-  const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (typeof document.startViewTransition === 'function' && !reducedMotion) {
-    try {
-      document.startViewTransition(applySwitch);
-    } catch (_) {
-      applySwitch();
-    }
-  } else {
-    applySwitch();
-  }
-
-  if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.HapticFeedback) {
-    try { window.Telegram.WebApp.HapticFeedback.impactOccurred('light'); } catch(_) {}
-  }
-}
-
-const MODES = [
-  "☀️ Теплий затишок", "🕯 Жива свічка", "🍯 Бурштинова свічка", "🔥 Камін з іскрами",
-  "🌅 Захід сонця", "🌸 Сакура Неон", "🌌 Північне сяйво", "🌊 Океанський бриз",
-  "⚡ Кібер-комета", "🌈 Веселка", "🌑 Вимкнено", "🎵 Spotify Ambi"
-];
-
-const mg = document.getElementById('modeGrid');
-if (mg) {
-  MODES.forEach((name, idx) => {
-    const b = document.createElement('button');
-    b.className = 'btn';
-    b.id = 'mBtn' + idx;
-    b.innerText = name;
-    b.onclick = () => {
-      currentLightMode = idx;
-      renderLedRing(currentLightMode, currentBrtPct);
-      sendCmd({set_mode: idx});
-    };
-    mg.appendChild(b);
+/* Питання замість системних confirm/prompt. Повертає true/false або введений рядок. */
+function ask({ title, text: body = '', yes = 'Гаразд', no = 'Скасувати', danger = false, input = null, type = 'url', value = '', max = 500 }) {
+  const box = $('askModal');
+  $('askTitle').textContent = title;
+  $('askText').textContent = body;
+  $('askText').hidden = !body;
+  $('askYes').textContent = yes;
+  $('askYes').classList.toggle('danger', danger);
+  $('askYes').classList.toggle('primary', !danger);
+  $('askNo').textContent = no || '';
+  $('askNo').hidden = !no;
+  const field = $('askInput');
+  field.hidden = input === null;
+  field.required = input !== null;
+  field.type = type;
+  field.maxLength = max;
+  field.value = value;
+  field.placeholder = input || '';
+  field.setAttribute('aria-label', input || title);
+  box.returnValue = 'no';
+  box.showModal();
+  (input !== null ? field : $('askYes')).focus();
+  return new Promise((done) => {
+    box.addEventListener('close', () => {
+      const ok = box.returnValue === 'yes';
+      done(input !== null ? (ok ? field.value.trim() : '') : ok);
+    }, { once: true });
   });
 }
 
-// ============================================================================
-// 60-LED UNDERGLOW HALO & STUDIO LIGHT CONTROLS
-// ============================================================================
-let currentLightMode = 0;
-let currentBrtPct = 65;
-let currentAnimSpeed = 50;
-let customR = 255, customG = 180, customB = 60, customW = 0;
-let brtDebounceTimer = null;
-let speedDebounceTimer = null;
-let rgbwDebounceTimer = null;
-// 🔒 Slider Input Lock-Out Guard (Zero Slider Jump / Telemetry Conflict Protection)
-const _sliderLockUntil = {};
-
-function lockSlider(id, ms = 1000) {
-  _sliderLockUntil[id] = Date.now() + ms;
-}
-
-function isSliderLocked(id) {
-  return Boolean(_sliderLockUntil[id] && Date.now() < _sliderLockUntil[id]);
-}
-
-function bindSliderLockGuards() {
-  const ids = ['brtSlider', 'speedSlider', 'sliderR', 'sliderG', 'sliderB', 'sliderW', 'volSlider', 'scrAngleSlider', 'cfgMaxMa', 'cfgBottomCount', 'cfgBackCount', 'cfgFrontOffset'];
-  ids.forEach(id => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    const lock = () => lockSlider(id, 1200);
-    el.addEventListener('input', lock);
-    el.addEventListener('change', lock);
-    el.addEventListener('pointerdown', () => lockSlider(id, 3000));
-    el.addEventListener('pointerup', () => lockSlider(id, 1200));
-    el.addEventListener('touchstart', () => lockSlider(id, 3000), { passive: true });
-    el.addEventListener('touchend', () => lockSlider(id, 1200), { passive: true });
-  });
-}
-
-// 🔧 Hardware-Accelerated Canvas 2D LED Ring & Admin Calibrator
-let ledRingLayout = []; // [{ x, y, idx, zone, baseR }]
-let ledCanvasBound = false;
-let calSelectedPixel = -1;
-let calUntilTime = 0;
-let currentLedReverse = false;
-
-function onLedNodeClick(idx, evt) {
-  if (evt) {
-    evt.preventDefault();
-    evt.stopPropagation();
-  }
-  if (window._currentUserRole !== 'admin') return;
-  if (window.Telegram?.WebApp?.HapticFeedback) {
-    try { window.Telegram.WebApp.HapticFeedback.impactOccurred('medium'); } catch(_) {}
-  }
-  calSelectedPixel = idx;
-  calUntilTime = Date.now() + 4200;
-
-  const brtLabel = document.getElementById('ledRingBrt');
-  if (brtLabel) brtLabel.innerText = `#${idx}`;
-  const modeLabel = document.getElementById('ledRingMode');
-  if (modeLabel) modeLabel.innerText = 'Калібратор';
-  const badge = document.getElementById('calActiveBadge');
-  if (badge) badge.innerText = `LED #${idx}`;
-
-  sendCmd({ led_cal_px: idx });
-  toast(`🔧 LED #${idx} світить бірюзовим маяком на шкатулці`);
-  renderLedRing();
-}
-
-function toggleLedReverse() {
-  currentLedReverse = !currentLedReverse;
-  updateReverseBtnText();
-  applyTopologyFromUi();
-}
-
-function updateReverseBtnText() {
-  const btn = document.getElementById('btnLedReverse');
-  if (btn) {
-    btn.innerText = currentLedReverse ? '🔄 Проти стрілки (CCW)' : '🔄 За годинниковою (CW)';
-    btn.style.color = currentLedReverse ? '#f59e0b' : '#38bdf8';
-  }
-}
-
-function adjustOffset(delta) {
-  const inp = document.getElementById('cfgFrontOffset') || document.getElementById('cfgLedOffset');
-  if (!inp) return;
-  let val = (parseInt(inp.value, 10) || 0) + delta;
-  val = ((val % 60) + 60) % 60;
-  inp.value = val;
-  applyTopologyFromUi();
-}
-
-function onMaxMaInput(val) {
-  lockSlider('cfgMaxMa', 1000);
-  const lbl = document.getElementById('cfgMaxMaVal');
-  if (lbl) lbl.innerText = `${val} мА`;
-}
-
-function applyTopologyFromUi() {
-  const bot = parseInt(document.getElementById('cfgBottomCount')?.value || 36, 10);
-  const bak = parseInt(document.getElementById('cfgBackCount')?.value || 24, 10);
-  const off = parseInt(document.getElementById('cfgFrontOffset')?.value || 0, 10);
-  const ma  = parseInt(document.getElementById('cfgMaxMa')?.value || 2000, 10);
-
-  const payload = {
-    set_led_topology: true,
-    bottom_count: Math.min(60, Math.max(1, bot)),
-    back_count: Math.min(60, Math.max(0, bak)),
-    front_offset: ((off % 60) + 60) % 60,
-    reversed: currentLedReverse,
-    max_ma: Math.min(2500, Math.max(500, ma)),
-    led_count: bot + bak,
-    led_offset: off,
-    led_reverse: currentLedReverse,
-    led_max_ma: ma
-  };
-
-  sendCmd(payload);
-  buildLedRing();
-  renderLedRing();
-  toast(`Топологія: Дно ${payload.bottom_count} + Стіна ${payload.back_count} LED, зсув ${payload.front_offset}`);
-}
-
-function buildLedRing() {
-  const canvas = document.getElementById('ledRingCanvas');
-  if (!canvas) return;
-
-  ledRingLayout = [];
-  const cx = 110, cy = 110;
-  const botCnt = Math.min(60, Math.max(1, parseInt(document.getElementById('cfgBottomCount')?.value || 36, 10)));
-  const bakCnt = Math.min(60, Math.max(0, parseInt(document.getElementById('cfgBackCount')?.value || 24, 10)));
-
-  // Зона 1: Внутрішнє коло (Дно / Underglow)
-  const rBot = 66;
-  for (let i = 0; i < botCnt; i++) {
-    const angle = (i / botCnt) * 2 * Math.PI + (Math.PI / 2);
-    ledRingLayout.push({
-      x: cx + rBot * Math.cos(angle),
-      y: cy + rBot * Math.sin(angle),
-      idx: i,
-      zone: 'bot',
-      baseR: 3.8
-    });
-  }
-
-  // Зона 2: Зовнішня дуга (Задня стінка / Wall-Wash)
-  const rBak = 95;
-  for (let k = 0; k < bakCnt; k++) {
-    const spanFrac = bakCnt > 1 ? (k / (bakCnt - 1)) : 0.5;
-    const arcAngle = (Math.PI * 0.85) - spanFrac * (Math.PI * 1.7);
-    ledRingLayout.push({
-      x: cx + rBak * Math.cos(arcAngle),
-      y: cy - rBak * Math.sin(arcAngle),
-      idx: botCnt + k,
-      zone: 'bak',
-      baseR: 4.3
-    });
-  }
-
-  if (!ledCanvasBound) {
-    ledCanvasBound = true;
-    canvas.addEventListener('pointerdown', (e) => {
-      if (window._currentUserRole !== 'admin') return;
-      const rect = canvas.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      const sx = ((e.clientX - rect.left) / rect.width) * 220;
-      const sy = ((e.clientY - rect.top) / rect.height) * 220;
-      let nearest = -1;
-      let bestDist2 = 144; // 12px logical hit radius
-      for (let i = 0; i < ledRingLayout.length; i++) {
-        const dx = ledRingLayout[i].x - sx;
-        const dy = ledRingLayout[i].y - sy;
-        const d2 = dx * dx + dy * dy;
-        if (d2 < bestDist2) {
-          bestDist2 = d2;
-          nearest = ledRingLayout[i].idx;
-        }
-      }
-      if (nearest >= 0) onLedNodeClick(nearest, e);
-    });
-  }
-}
-
-function drawLedRingCanvas(mode, brt, step, isCalibrating) {
-  const canvas = document.getElementById('ledRingCanvas');
-  if (!canvas || !ledRingLayout.length) return;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const pxSize = Math.round(210 * dpr);
-  if (canvas.width !== pxSize || canvas.height !== pxSize) {
-    canvas.width = pxSize;
-    canvas.height = pxSize;
-  }
-
-  const scale = pxSize / 220;
-  ctx.setTransform(scale, 0, 0, scale, 0, 0);
-  ctx.clearRect(0, 0, 220, 220);
-
-  const isOff = (mode === 10 || brt === 0);
-  const total = ledRingLayout.length;
-  const baseOpacity = isOff ? 0.25 : Math.max(0.4, brt / 100);
-  const pulse = isCalibrating ? ((Math.sin(step * 0.25) + 1.0) * 0.5) : 0;
-
-  for (let i = 0; i < total; i++) {
-    const pt = ledRingLayout[i];
-    let fill = '#f59e0b';
-    let alpha = baseOpacity;
-    let r = pt.baseR;
-
-    if (isCalibrating) {
-      if (pt.idx === calSelectedPixel) {
-        fill = `hsl(175, 100%, ${45 + Math.round(pulse * 30)}%)`;
-        alpha = 1.0;
-        r = 5.2 + pulse * 2.2;
-      } else if (pt.idx % 10 === 0) {
-        fill = '#38bdf8';
-        alpha = 0.6;
-        r = 3.8;
-      } else {
-        fill = '#1e2536';
-        alpha = 0.2;
-        r = 2.8;
-      }
-    } else if (isOff) {
-      fill = '#1e2536';
-      alpha = 0.25;
-      r = 3.0;
-    } else {
-      switch (mode) {
-        case 0: fill = '#ff9820'; break;
-        case 1: fill = (i % 2 === 0) ? '#ff6600' : '#ff9900'; break;
-        case 2: fill = '#ffaa11'; break;
-        case 3: {
-          const fl = Math.sin(step * 0.3 + i * 0.4) * 0.25;
-          const hue = 15 + Math.floor((Math.sin(step * 0.15 + i * 0.8) + 1.0) * 15);
-          fill = `hsl(${hue}, 100%, ${45 + fl * 20}%)`;
-          alpha = Math.min(1.0, baseOpacity + fl);
-          break;
-        }
-        case 4: fill = (i / total < 0.5) ? '#e11d48' : '#f59e0b'; break;
-        case 5: fill = (i % 2 === 0) ? '#f43f5e' : '#ec4899'; break;
-        case 6: {
-          const w = (Math.sin(step * 0.1 + i * 0.2) + 1.0) * 0.5;
-          fill = `hsl(${Math.floor(150 + w * 40)}, 90%, ${45 + w * 20}%)`;
-          break;
-        }
-        case 7: fill = (i % 2 === 0) ? '#0284c7' : '#38bdf8'; break;
-        case 8: {
-          const head = Math.floor((step * 0.6) % total);
-          const dist = (i - head + total) % total;
-          if (dist === 0) { fill = '#ffffff'; alpha = 1.0; r = 5.0; }
-          else if (dist < 8) { fill = '#38bdf8'; alpha = Math.max(0.2, (1 - dist / 8) * baseOpacity); r = 4.0; }
-          else { fill = '#0c4a6e'; alpha = 0.3; r = 3.0; }
-          break;
-        }
-        case 9:
-          fill = `hsl(${Math.floor(((i + step * 0.5) % total) * (360 / total))}, 90%, 55%)`;
-          break;
-        case 11:
-          fill = window._spotifyCol1 ? ((i >= total * 0.25 && i <= total * 0.75) ? window._spotifyCol1 : (window._spotifyCol2 || '#f59e0b')) : '#1ed760';
-          break;
-        default:
-          fill = computeRgbwCss(customR, customG, customB, customW);
-          break;
-      }
-    }
-
-    ctx.globalAlpha = alpha;
-    ctx.fillStyle = fill;
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.globalAlpha = 1.0;
-}
-
-// 🌈 Live 20 FPS Client-Side Canvas Loop (0% CPU when hidden or on other tabs!)
-let ringAnimStep = 0;
-function animateLedRingFrame() {
-  if (document.hidden) return;
-  const lightView = document.getElementById('view-light');
-  if (!lightView || lightView.style.display === 'none') return;
-  if (!ledRingLayout.length) buildLedRing();
-
-  const now = Date.now();
-  const isCalibrating = (now < calUntilTime && calSelectedPixel >= 0);
-  const animatedModes = (currentLightMode === 3 || currentLightMode === 6 || currentLightMode === 8 || currentLightMode === 9);
-  if (!isCalibrating && (!animatedModes || currentLightMode === 10 || currentBrtPct === 0)) return;
-
-  ringAnimStep++;
-  drawLedRingCanvas(currentLightMode, currentBrtPct, ringAnimStep, isCalibrating);
-}
-
-function startLedRingLiveAnimation() {
-  setInterval(animateLedRingFrame, 50); // 20 FPS only when Light tab is visible
-}
-
-function computeRgbwCss(r, g, b, w) {
-  const wr = Math.min(255, Math.floor(w * 1.0));
-  const wg = Math.min(255, Math.floor(w * 0.84));
-  const wb = Math.min(255, Math.floor(w * 0.67));
-  const fr = Math.min(255, r + wr);
-  const fg = Math.min(255, g + wg);
-  const fb = Math.min(255, b + wb);
-  return `rgb(${fr}, ${fg}, ${fb})`;
-}
-
-function renderLedRing(mode = currentLightMode, brt = currentBrtPct) {
-  if (!ledRingLayout.length) buildLedRing();
-  const isOff = (mode === 10 || brt === 0);
-  const center = document.getElementById('ledRingCenter');
-  const icon = document.getElementById('ledPwrIcon');
-  const brtLabel = document.getElementById('ledRingBrt');
-  const modeLabel = document.getElementById('ledRingMode');
-  const haloBadge = document.getElementById('haloModeBadge');
-
-  if (center) center.classList.toggle('lamp-on', !isOff);
-  if (icon) icon.innerText = isOff ? '🌑' : '💡';
-  if (brtLabel) brtLabel.innerText = isOff ? '0%' : `${brt}%`;
-  if (modeLabel) modeLabel.innerText = MODES[mode] ? MODES[mode].replace(/^[^\w\sа-яіїєА-ЯІЇЄ]+/, '').trim() : 'Лампа';
-  if (haloBadge) haloBadge.innerText = isOff ? 'ВИМКНЕНО' : (MODES[mode] ? MODES[mode].split(' ')[1] || 'СВІТЛО' : '60x SK6812');
-
-  const isCalibrating = (Date.now() < calUntilTime && calSelectedPixel >= 0);
-  drawLedRingCanvas(mode, brt, ringAnimStep, isCalibrating);
-}
-
-function onBrtSlider(val) {
-  const pct = Math.max(1, Math.min(100, parseInt(val, 10) || 1));
-  currentBrtPct = pct;
-  const label = document.getElementById('brtVal');
-  if (label) label.innerText = `${pct}%`;
-  renderLedRing(currentLightMode, pct);
-
-  clearTimeout(brtDebounceTimer);
-  brtDebounceTimer = setTimeout(() => {
-    sendCmd({brt_pct: pct});
-    toast(`Яскравість: ${pct}%`);
-  }, 60);
-}
-
-function setBrtPreset(val) {
-  const slider = document.getElementById('brtSlider');
-  if (slider) slider.value = val;
-  onBrtSlider(val);
-}
-
-function onSpeedSlider(val) {
-  const spd = parseInt(val, 10) || 50;
-  currentAnimSpeed = spd;
-  const label = document.getElementById('speedVal');
-  if (label) label.innerText = String(spd);
-
-  clearTimeout(speedDebounceTimer);
-  speedDebounceTimer = setTimeout(() => {
-    sendCmd({speed: spd});
-    toast(`Швидкість: ${spd}`);
-  }, 60);
-}
-
-function setSpeedPreset(val) {
-  const slider = document.getElementById('speedSlider');
-  if (slider) slider.value = val;
-  onSpeedSlider(val);
-}
-
-function onRgbwInput() {
-  const r = parseInt(document.getElementById('sliderR')?.value || 0, 10);
-  const g = parseInt(document.getElementById('sliderG')?.value || 0, 10);
-  const b = parseInt(document.getElementById('sliderB')?.value || 0, 10);
-  const w = parseInt(document.getElementById('sliderW')?.value || 0, 10);
-
-  customR = r; customG = g; customB = b; customW = w;
-  setCachedText('valR', r);
-  setCachedText('valG', g);
-  setCachedText('valB', b);
-  setCachedText('valW', w);
-
-  const hex = `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`.toUpperCase();
-  setCachedText('rgbwHex', `${hex} + W:${w}`);
-
-  const preview = document.getElementById('rgbwPreview');
-  if (preview) {
-    const cssCol = computeRgbwCss(r, g, b, w);
-    preview.style.backgroundColor = cssCol;
-    preview.style.boxShadow = `0 0 16px ${cssCol}`;
-  }
-}
-
-function applyCustomRgbw() {
-  sendCmd({
-    custom_r: customR,
-    custom_g: customG,
-    custom_b: customB,
-    custom_w: customW
-  });
-  renderLedRing(currentLightMode, currentBrtPct);
-  toast(`Колір SK6812: R${customR} G${customG} B${customB} W${customW}`);
-}
-
-function setRgbwPreset(r, g, b, w) {
-  customR = r; customG = g; customB = b; customW = w;
-  const sR = document.getElementById('sliderR'); if (sR) sR.value = r;
-  const sG = document.getElementById('sliderG'); if (sG) sG.value = g;
-  const sB = document.getElementById('sliderB'); if (sB) sB.value = b;
-  const sW = document.getElementById('sliderW'); if (sW) sW.value = w;
-  onRgbwInput();
-  applyCustomRgbw();
-}
-
-function toggleLampPower() {
-  if (currentLightMode === 10) {
-    currentLightMode = 0;
-    sendCmd({set_mode: 0});
-    toast('Підсвітка УВІМКНЕНА ☀️');
-  } else {
-    currentLightMode = 10;
-    sendCmd({set_mode: 10});
-    toast('Підсвітка ВИМКНЕНА 🌑');
-  }
-  renderLedRing(currentLightMode, currentBrtPct);
-}
-
-let currentMuted = false;
-let currentTouchBeep = true;
-
-let _toastTimer = null;
-function toast(msg){
-  const t = document.getElementById('toast');
-  if (!t) return;
-  t.innerText = msg;
-  t.style.display = 'block';
-  clearTimeout(_toastTimer);
-  _toastTimer = setTimeout(() => { t.style.display = 'none'; }, 2400);
-}
-
-function openLoginModal() {
-  const lm = document.getElementById('loginModal');
-  if (!lm) return;
-  if (typeof lm.showModal === 'function') {
-    if (!lm.open) lm.showModal();
-  } else {
-    lm.style.display = 'flex';
-  }
-  const pwd = document.getElementById('pwdInput');
-  if (pwd) {
-    pwd.value = '';
-    setTimeout(() => pwd.focus(), 120);
-  }
-}
-
-function closeLoginModal() {
-  const lm = document.getElementById('loginModal');
-  if (!lm) return;
-  if (typeof lm.close === 'function') {
-    if (lm.open) lm.close();
-  } else {
-    lm.style.display = 'none';
-  }
-}
-
-function updateQueueBanner(count) {
-  const n = Math.max(0, parseInt(count, 10) || 0);
-  setCachedText('queueTxt', n);
-  const banner = document.getElementById('queueBanner');
-  const cntEl = document.getElementById('queueBannerCount');
-  if (cntEl) cntEl.textContent = String(n);
-  if (banner) banner.style.display = (n > 0) ? 'flex' : 'none';
-}
-
-function clearOfflineQueue() {
-  fetch('/api/v5/queue/clear', { method: 'POST' })
-    .then(r => r.json())
-    .then(d => {
-      if (d && d.ok) {
-        updateQueueBanner(0);
-        toast(`Чергу очищено (${d.cleared || 0})`);
-      } else {
-        toast('Не вдалося очистити чергу');
-      }
-    })
-    .catch(() => toast('Помилка очищення черги'));
-}
-
-function updateOtaBanner(active, pct) {
-  const banner = document.getElementById('otaBanner');
-  if (!banner) return;
-  const p = Math.max(0, Math.min(100, parseInt(pct, 10) || 0));
-  if (active && p < 100) {
-    banner.style.display = 'flex';
-    const pctEl = document.getElementById('otaBannerPct');
-    const fillEl = document.getElementById('otaBannerFill');
-    if (pctEl) pctEl.textContent = `${p}%`;
-    if (fillEl) fillEl.style.width = `${p}%`;
-  } else {
-    banner.style.display = 'none';
-  }
-}
-
-function doLogin(){
-  const p = document.getElementById('pwdInput').value;
-  fetch('/api/v5/auth/login',{
-    method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({password: p})
-  }).then(r => {
-    if(r.ok){
-      closeLoginModal();
-      isAuthReady = true;
-      pollState();
-      initStudioWebSocket();
-    } else {
-      alert('Невірний пароль');
-    }
-  });
-}
-
-function doLogout(){
-  fetch('/api/v5/auth/logout', {method:'POST'}).then(()=>{
-    location.reload();
-  });
-}
-
-function sendCmd(cmdObj){
-  if (cmdObj && cmdObj.set_mode !== undefined) {
-    MODES.forEach((_, i) => {
-      setCachedClass('mBtn' + i, (cmdObj.set_mode === i) ? 'btn active' : 'btn');
-    });
-  }
-  if (studioWs && studioWs.readyState === WebSocket.OPEN) {
-    studioWs.send(JSON.stringify({action: 'cmd', payload: cmdObj}));
-    toast('Команду передано ⚡️');
-    return;
-  }
-  fetch('/api/v5/command',{
-    method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body: JSON.stringify(cmdObj)
-  }).then(r => r.json()).then(d => {
-    toast('Команду передано в чергу');
-  }).catch(() => {
-    toast('Помилка відправки команди');
-    pollState();
-  });
-}
-
-function pushScreenMsg(){
-  const txt = document.getElementById('msgTxt').value.trim();
-  if(!txt) return;
-  sendCmd({sender:'Studio', msg: txt});
-  document.getElementById('msgTxt').value = '';
-}
-
-function speakTts(){
-  const txt = document.getElementById('msgTxt').value.trim();
-  if(!txt) return;
-  fetch(`/api/v1/audio/tts?text=${encodeURIComponent(txt)}`, {method:'POST'})
-    .then(r => r.json())
-    .then(d => {
-      toast(d.ok ? 'Голос синтезовано!' : 'Помилка генерації аудіо');
-    });
-}
-
-let volDebounce = null;
-function onVolSlider(v){
-  setCachedText('volVal', `${v} / 21`);
-}
-function applyVolume(v){
-  if (studioWs && studioWs.readyState === WebSocket.OPEN) {
-    studioWs.send(JSON.stringify({action: 'volume', volume: parseInt(v)}));
-    toast(`Гучність: ${v} ⚡️`);
-    return;
-  }
-  fetch('/api/v5/audio/volume', {
-    method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({volume: parseInt(v)})
-  }).then(r => r.json()).then(d => {
-    toast(`Гучність: ${v}`);
-  });
-}
-
-function toggleMute(){
-  currentMuted = !currentMuted;
-  updateMuteUI(currentMuted);
-  if (studioWs && studioWs.readyState === WebSocket.OPEN) {
-    studioWs.send(JSON.stringify({action: 'volume', muted: currentMuted}));
-    toast(currentMuted ? 'Звук вимкнено (Mute) ⚡️' : 'Звук увімкнено ⚡️');
-    return;
-  }
-  fetch('/api/v5/audio/volume', {
-    method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({muted: currentMuted})
-  }).then(r => r.json()).then(d => {
-    toast(currentMuted ? 'Звук вимкнено (Mute)' : 'Звук увімкнено');
-  });
-}
-
-function updateMuteUI(m){
-  const btn = document.getElementById('muteBtn');
-  if(!btn) return;
-  if(m){
-    btn.innerText = '🔇 MUTE: ТАК';
-    btn.className = 'btn btn-danger';
-  } else {
-    btn.innerText = '🔊 ЗВУК: УВІМК';
-    btn.className = 'btn';
-  }
-}
-
-function toggleTouchBeep(){
-  currentTouchBeep = !currentTouchBeep;
-  updateTouchBeepUI(currentTouchBeep);
-  if (studioWs && studioWs.readyState === WebSocket.OPEN) {
-    studioWs.send(JSON.stringify({action: 'volume', touch_beep: currentTouchBeep}));
-    toast(currentTouchBeep ? 'Кліки клавіш увімкнено ⚡️' : 'Кліки клавіш вимкнено ⚡️');
-    return;
-  }
-  fetch('/api/v5/audio/volume', {
-    method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({touch_beep: currentTouchBeep})
-  }).then(r => r.json()).then(d => {
-    toast(currentTouchBeep ? 'Кліки клавіш увімкнено' : 'Кліки клавіш вимкнено');
-  });
-}
-
-function updateTouchBeepUI(tb){
-  const btn = document.getElementById('touchBeepBtn');
-  if(!btn) return;
-  btn.innerText = tb ? '🔔 КЛІКИ: ТАК' : '🔕 КЛІКИ: НІ';
-  btn.className = tb ? 'btn active' : 'btn';
-}
-
-function onProviderChange(){
-  const p = document.getElementById('ttsProviderSelect').value;
-  const cloneRow = document.getElementById('cloneVoiceRow');
-  if(cloneRow) cloneRow.style.display = (p === 'elevenlabs' || p === 'fish_audio') ? 'block' : 'none';
-}
-
-function saveVoiceConfig(e){
-  e.preventDefault();
-  const provider = document.getElementById('ttsProviderSelect').value;
-  const edge_voice = document.getElementById('edgeVoiceSelect').value;
-  const clone_voice_id = document.getElementById('cloneVoiceIdInput').value.trim();
-  const voice_name = (provider === 'edge') ? edge_voice : (clone_voice_id || edge_voice);
-  const voice_id = clone_voice_id;
-  fetch('/api/v5/audio/voice-config', {
-    method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({provider, voice_name, voice_id})
-  }).then(r => r.json()).then(d => {
-    toast('Конфігурацію голосу збережено');
-  });
-}
-
-function renderVoicePresets(presets){
-  const list = document.getElementById('voicePresetsList');
-  if(!list) return;
-  list.textContent = '';
-  presets.forEach(p => {
-    const label = p.title || p.name || 'Пресет';
-    const b = document.createElement('button');
-    b.className = 'btn';
-    b.style.fontSize = '11px';
-    b.style.padding = '4px 8px';
-    b.textContent = label;
-    b.onclick = () => {
-      const url = p.name
-        ? `/api/v5/audio/preset/${encodeURIComponent(p.name)}/play`
-        : `/api/v1/audio/tts?text=${encodeURIComponent(p.text || label)}`;
-      fetch(url, {method:'POST'})
-        .then(r => r.json())
-        .then(d => toast(d && d.ok === false ? (d.detail || 'Помилка відтворення') : `Озвучено: "${label}"`))
-        .catch(() => toast('Помилка відтворення пресету'));
-    };
-    list.appendChild(b);
-  });
-}
-
-function stopMedia(){
-  sendCmd({stop_media: true});
-  toast('Показ зупинено');
-}
-
-function setMediaTimer(minutes){
-  sendCmd({media_timer: minutes});
-  toast(minutes === 0 ? 'Таймер скинуто (безкінечно)' : `Таймер встановлено на ${minutes} хв`);
-}
-
-function uploadMedia(e){
-  e.preventDefault();
-  const fileInput = document.getElementById('mediaFile');
-  const nameInput = document.getElementById('mediaName');
-  const slotSelect = document.getElementById('mediaSlot');
-  if(!fileInput.files.length) return;
-
-  const file = fileInput.files[0];
-  const name = nameInput.value.trim() || file.name.split('.')[0];
-  const slot = parseInt(slotSelect.value);
-
-  const fd = new FormData();
-  fd.append('file', file);
-
-  toast('Завантаження та конвертація у 136x136 Bayer 4x4...');
-  fetch(`/api/v5/media/upload?save_name=${encodeURIComponent(name)}&reaction_slot=${slot}&set_as_saver=false`, {
-    method: 'POST',
-    body: fd
-  }).then(r => r.json()).then(d => {
-    if(d.ok){
-      toast('Успішно завантажено!');
-      fileInput.value = '';
-      nameInput.value = '';
-      pollState();
-    } else {
-      alert('Помилка: ' + (d.detail || d.error || 'невідома'));
-    }
-  });
-}
-
-function renderGallery(list){
-  const g = document.getElementById('mediaGrid');
-  if(!g) return;
-  g.textContent = '';
-  list.filter(m => m && m.media_type !== 'sound' && m.media_type !== 'voice').forEach(m => {
-    const rgb = Array.isArray(m.ambi_rgb) && m.ambi_rgb.length >= 3
-      ? [Number(m.ambi_rgb[0]) || 0, Number(m.ambi_rgb[1]) || 0, Number(m.ambi_rgb[2]) || 0]
-      : (m.ambi_r !== undefined
-        ? [Number(m.ambi_r) || 0, Number(m.ambi_g) || 0, Number(m.ambi_b) || 0]
-        : [56, 189, 248]);
-    const rgbStr = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
-    const safeName = String(m.name || '');
-    const displayTitle = String(m.title || safeName);
-
-    const card = document.createElement('div');
-    card.className = 'media-item';
-
-    const row = document.createElement('div');
-    row.style.cssText = 'display:flex;gap:10px;align-items:center';
-
-    const thumbWrap = document.createElement('div');
-    thumbWrap.style.cssText = `width:52px;height:52px;border-radius:50%;overflow:hidden;border:2px solid ${rgbStr};flex-shrink:0;background:var(--bg-surface);display:flex;align-items:center;justify-content:center;box-shadow:0 0 10px rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.35)`;
-    const img = document.createElement('img');
-    img.src = `/api/v5/media/thumb/${encodeURIComponent(safeName)}`;
-    img.alt = displayTitle;
-    img.style.cssText = 'width:100%;height:100%;object-fit:cover';
-    img.onerror = () => { img.style.display = 'none'; };
-    thumbWrap.appendChild(img);
-
-    const info = document.createElement('div');
-    info.style.cssText = 'flex:1;min-width:0';
-
-    const titleRow = document.createElement('div');
-    titleRow.style.cssText = 'display:flex;justify-content:space-between;align-items:center;margin-bottom:2px';
-    const bName = document.createElement('b');
-    bName.style.cssText = 'font-size:12px;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
-    bName.textContent = displayTitle;
-    const dot = document.createElement('span');
-    dot.className = 'ambi-dot';
-    dot.style.background = rgbStr;
-    dot.title = `Колір Ambi: ${rgbStr}`;
-    titleRow.append(bName, dot);
-
-    const meta = document.createElement('div');
-    meta.className = 'mono';
-    meta.style.cssText = 'font-size:10px;color:var(--text-muted)';
-    meta.textContent = `${Number(m.frames) || 1} кадр. · ${Number(m.fps) || 0} FPS · ${m.media_type === 'video_note' ? '🌟 Наліпка' : '🖼 GIF'}`;
-
-    info.append(titleRow, meta);
-    row.append(thumbWrap, info);
-
-    const actions = document.createElement('div');
-    actions.style.cssText = 'display:flex;gap:4px;flex-wrap:wrap;margin-top:8px';
-
-    const btnPlay = document.createElement('button');
-    btnPlay.className = 'btn btn-cool';
-    btnPlay.style.cssText = 'padding:5px 8px;font-size:10px;flex:1';
-    btnPlay.textContent = '▶ Вивести';
-    btnPlay.addEventListener('click', () => triggerMedia(safeName));
-
-    const btnSaver = document.createElement('button');
-    btnSaver.className = 'btn';
-    btnSaver.style.cssText = 'padding:5px 8px;font-size:10px';
-    btnSaver.textContent = '📌 Заставка';
-    btnSaver.addEventListener('click', () => setAsSaver(safeName));
-
-    const btnDel = document.createElement('button');
-    btnDel.className = 'btn btn-danger';
-    btnDel.style.cssText = 'padding:5px 6px;font-size:10px';
-    btnDel.textContent = '✕';
-    btnDel.addEventListener('click', () => deleteMedia(safeName));
-
-    actions.append(btnPlay, btnSaver, btnDel);
-    card.append(row, actions);
-    g.appendChild(card);
-  });
-}
-
-function triggerMedia(name){
-  fetch(`/api/v5/media/trigger/${encodeURIComponent(name)}?saver=false&timer_min=0`, {method:'POST'})
-    .then(r => r.json())
-    .then(d => {
-      toast(`Запущено медіа: ${name}`);
-      pollState();
-    });
-}
-
-function setAsSaver(name){
-  fetch(`/api/v5/media/trigger/${encodeURIComponent(name)}?saver=true`, {method:'POST'})
-    .then(r => r.json())
-    .then(d => {
-      toast(`Встановлено як заставку: ${name}`);
-      pollState();
-    });
-}
-
-function spotifyAction(act){
-  if (act === 'toggle') {
-    act = (spotifyPlayback && spotifyPlayback.playing) ? 'pause' : 'play';
-  }
-  if (act === 'pause') {
-    if (spotifyPlayback.playing && spotifyPlayback.last_sync_ts > 0) {
-      const elapsed = Date.now() - spotifyPlayback.last_sync_ts;
-      const dur = spotifyPlayback.duration_ms || 0;
-      const cur = (spotifyPlayback.progress_ms || 0) + elapsed;
-      spotifyPlayback.progress_ms = dur > 0 ? Math.min(cur, dur) : cur;
-    }
-    spotifyPlayback.playing = false;
-    spotifyPlayback.last_sync_ts = Date.now();
-    const spBadgeEl = document.getElementById('spBadge');
-    const spPlayBtn = document.getElementById('spPlayBtn');
-    const spDisc = document.getElementById('spDisc');
-    if (spBadgeEl) { spBadgeEl.innerText = '⏸ PAUSED'; spBadgeEl.style.color = 'var(--text-secondary)'; }
-    if (spPlayBtn) spPlayBtn.innerText = '▶️ Пуск';
-    if (spDisc) spDisc.classList.remove('spinning');
-    tickSpotifyProgress();
-  } else if (act === 'play') {
-    spotifyPlayback.playing = true;
-    spotifyPlayback.last_sync_ts = Date.now();
-    const spBadgeEl = document.getElementById('spBadge');
-    const spPlayBtn = document.getElementById('spPlayBtn');
-    const spDisc = document.getElementById('spDisc');
-    if (spBadgeEl) { spBadgeEl.innerText = '▶️ PLAYING'; spBadgeEl.style.color = 'var(--accent-success)'; }
-    if (spPlayBtn) spPlayBtn.innerText = '⏸ Пауза';
-    if (spDisc) spDisc.classList.add('spinning');
-    tickSpotifyProgress();
-  } else if (act === 'next' || act === 'previous') {
-    spotifyPlayback.progress_ms = 0;
-    spotifyPlayback.last_sync_ts = Date.now();
-    const spBarEl = document.getElementById('spProgressBar');
-    if (spBarEl) spBarEl.style.width = '0%';
-    tickSpotifyProgress();
-  }
-
-  if (studioWs && studioWs.readyState === WebSocket.OPEN) {
-    studioWs.send(JSON.stringify({action: 'spotify', action_name: act}));
-    toast(`Spotify: ${act} ⚡️`);
-    return;
-  }
-  fetch('/api/v5/spotify/action', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({action: act})
-  }).then(r => r.json()).then(res => {
-    toast(`Spotify: ${act}`);
-    if (res && res.state) {
-      updateSpotifyUI(res.state);
-    }
-    setTimeout(() => pollState(true), 500);
-  });
-}
-
-function loginSpotify(){
-  fetch('/api/v5/spotify/login')
-    .then(r => r.json())
-    .then(d => {
-      const authUrl = d.auth_url || d.url;
-      if(authUrl) {
-        if(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.openLink) {
-          window.Telegram.WebApp.openLink(authUrl);
-        } else {
-          window.open(authUrl, '_blank');
-        }
-      } else {
-        alert(d.error || 'Ключі Spotify ще не налаштовані');
-      }
-    })
-    .catch(() => alert('Не вдалося отримати URL авторизації'));
-}
-
-function disconnectSpotify(){
-  if(!confirm('Відключити Spotify акаунт від лампи?')) return;
-  fetch('/api/v5/spotify/disconnect', {method:'POST'})
-    .then(r => r.json())
-    .then(() => {
-      toast('Spotify відключено');
-      pollState();
-    });
-}
-
-let spotifyPlayback = {
-  linked: false,
-  playing: false,
-  title: '',
-  artist: '',
-  progress_ms: 0,
-  duration_ms: 0,
-  last_sync_ts: 0,
-  lyrics: [],
-  single_lyric: ''
-};
-
-function tickSpotifyProgress() {
-  const spArtistEl = getEl('spArtist');
-  const spBarEl = getEl('spProgressBar');
-  if (!spArtistEl) return;
-
-  if (!spotifyPlayback.linked || !spotifyPlayback.title) {
-    if (spBarEl) spBarEl.style.width = '0%';
-    const lb = getEl('spLyricBox');
-    if (lb) lb.style.display = 'none';
-    return;
-  }
-
-  let currentMs = spotifyPlayback.progress_ms;
-  if (spotifyPlayback.playing && spotifyPlayback.last_sync_ts > 0) {
-    const elapsed = Date.now() - spotifyPlayback.last_sync_ts;
-    currentMs = Math.min(spotifyPlayback.duration_ms || (currentMs + elapsed), spotifyPlayback.progress_ms + elapsed);
-  }
-
-  const prog_m = Math.floor(currentMs / 60000);
-  const prog_s = ('0' + Math.floor((currentMs % 60000) / 1000)).slice(-2);
-  const dur_m = Math.floor((spotifyPlayback.duration_ms || 0) / 60000);
-  const dur_s = ('0' + Math.floor(((spotifyPlayback.duration_ms || 0) % 60000) / 1000)).slice(-2);
-  setCachedText('spArtist', `${spotifyPlayback.artist || 'Unknown'} · ${prog_m}:${prog_s} / ${dur_m}:${dur_s}`);
-
-  if (spBarEl && spotifyPlayback.duration_ms > 0) {
-    const pct = Math.min(100, Math.max(0, (currentMs / spotifyPlayback.duration_ms) * 100));
-    spBarEl.style.width = pct.toFixed(1) + '%';
-  }
-
-
-
-  if (spotifyPlayback.duration_ms > 0 && currentMs >= spotifyPlayback.duration_ms && spotifyPlayback.playing) {
-    if (!window._songEndTimer) {
-      window._songEndTimer = setTimeout(() => {
-        pollState(true);
-        window._songEndTimer = null;
-      }, 700);
-    }
-  }
-}
-setInterval(() => { if (!document.hidden) tickSpotifyProgress(); }, 500);
-
-function updateSpotifyUI(sp) {
-  if (!sp) return;
-  const spTitleEl = document.getElementById('spTitle');
-  const spArtistEl = document.getElementById('spArtist');
-  const spBadgeEl = document.getElementById('spBadge');
-  const spPlayBtn = document.getElementById('spPlayBtn');
-  const spLoginBtn = document.getElementById('spLoginBtn');
-  const spDisconnectBtn = document.getElementById('spDisconnectBtn');
-  const spBarEl = document.getElementById('spProgressBar');
-  const spDisc = document.getElementById('spDisc');
-  const spLyricEl = document.getElementById('spLyric');
-
-  if (sp.linked) {
-    if (spLoginBtn) spLoginBtn.style.display = 'none';
-    if (spDisconnectBtn) spDisconnectBtn.style.display = 'inline-flex';
-
-    if (sp.title) {
-      spotifyPlayback.linked = true;
-      spotifyPlayback.title = sp.title;
-      spotifyPlayback.artist = sp.artist || '';
-      spotifyPlayback.playing = !!sp.playing;
-      spotifyPlayback.progress_ms = sp.progress_ms || 0;
-      spotifyPlayback.duration_ms = sp.duration_ms || 0;
-      spotifyPlayback.last_sync_ts = Date.now();
-
-      if (spTitleEl) spTitleEl.innerText = sp.title;
-      if (spDisc) {
-        if (sp.cover_url && /^https?:\/\//i.test(String(sp.cover_url))) {
-          let discImg = spDisc.querySelector('img');
-          if (!discImg) {
-            spDisc.textContent = '';
-            discImg = document.createElement('img');
-            discImg.alt = 'Cover';
-            discImg.style.cssText = 'width:100%;height:100%;border-radius:50%;object-fit:cover;box-shadow:inset 0 0 10px rgba(0,0,0,0.8);';
-            spDisc.appendChild(discImg);
-          }
-          if (discImg.src !== sp.cover_url) {
-            discImg.src = sp.cover_url;
-          }
-        }
-        if (sp.playing) spDisc.classList.add('spinning');
-        else spDisc.classList.remove('spinning');
-      }
-
-      spotifyPlayback.lyrics = (Array.isArray(sp.lyrics) && sp.lyrics.length > 0) ? sp.lyrics : [];
-      spotifyPlayback.single_lyric = sp.lyric || '';
-
-      if (spBadgeEl) {
-        spBadgeEl.innerText = sp.playing ? '▶️ PLAYING' : '⏸ PAUSED';
-        spBadgeEl.style.color = sp.playing ? 'var(--accent-success)' : 'var(--text-secondary)';
-      }
-      if (spPlayBtn) spPlayBtn.innerText = sp.playing ? '⏸ Пауза' : '▶️ Пуск';
-      tickSpotifyProgress();
-    } else {
-      spotifyPlayback.linked = true;
-      spotifyPlayback.title = '';
-      if (spDisc) {
-        spDisc.classList.remove('spinning');
-        spDisc.innerHTML = '🎵';
-      }
-      spotifyPlayback.lyrics = []; spotifyPlayback.single_lyric = ''; const _lb = getEl('spLyricBox'); if (_lb) _lb.style.display = 'none';
-      if (spTitleEl) spTitleEl.innerText = 'Spotify підключено ✅';
-      if (spArtistEl) spArtistEl.innerText = 'Увімкніть трек у додатку Spotify на телефоні чи ПК';
-      if (spBadgeEl) {
-        spBadgeEl.innerText = '⏸ ОЧІКУВАННЯ ТРЕКУ';
-        spBadgeEl.style.color = 'var(--accent-cool)';
-      }
-      if (spPlayBtn) spPlayBtn.innerText = '▶️ Пуск';
-      if (spBarEl) spBarEl.style.width = '0%';
-    }
-  } else {
-    spotifyPlayback.linked = false;
-    spotifyPlayback.title = '';
-    if (spDisc) {
-      spDisc.classList.remove('spinning');
-      spDisc.innerHTML = '🎵';
-    }
-    spotifyPlayback.lyrics = []; spotifyPlayback.single_lyric = ''; const _lb = getEl('spLyricBox'); if (_lb) _lb.style.display = 'none';
-    if (spTitleEl) spTitleEl.innerText = 'Немає треку';
-    if (spArtistEl) spArtistEl.innerText = 'Spotify не підключено';
-    if (spBadgeEl) {
-      spBadgeEl.innerText = 'НЕАКТИВНИЙ';
-      spBadgeEl.style.color = 'var(--text-muted)';
-    }
-    if (spLoginBtn) spLoginBtn.style.display = 'inline-flex';
-    if (spDisconnectBtn) spDisconnectBtn.style.display = 'none';
-    if (spBarEl) spBarEl.style.width = '0%';
-  }
-}
-
-function triggerSandboxReset(){
-  if(!confirm('Ви дійсно хочете виконати передподарункове скидання?\n\n• Spotify та Google Calendar буде відключено\n• Тестові події, клімат та історію буде видалено\n• Власника буде закріплено за основним користувачем')) return;
-  toast('Виконую скидання...');
-  fetch('/api/v5/admin/sandbox-reset', {method:'POST'})
-    .then(r => r.json())
-    .then(d => {
-      toast(d.message || 'Скидання завершено');
-      pollState();
-    });
-}
-
-function triggerServerUpdate(){
-  if(!confirm('Перевірити наявність оновлень на GitHub та оновити сервер?')) return;
-  toast('Перевіряю GitHub...');
-  fetch('/api/v5/admin/server-update/status')
-    .then(r => r.json())
-    .then(st => {
-      if(!st.ok){
-        alert('Помилка перевірки оновлень: ' + (st.error || 'невідома'));
-        return;
-      }
-      if(!st.update_available){
-        alert(`Сервер уже має найновішу версію!\nПоточний коміт: ${st.current_commit} (${st.current_message})`);
-        return;
-      }
-      if(confirm(`Знайдено нову версію на GitHub!\n\nКоміт: ${st.remote_commit}\nОпис: ${st.remote_message}\n\nВиконати оновлення прямо зараз?`)){
-        toast('Оновлення сервера (git pull + restart)...');
-        fetch('/api/v5/admin/server-update/apply', {method:'POST'})
-          .then(r => r.json())
-          .then(res => {
-            if(res.ok){
-              alert('Оновлення успішно застосовано! Сторінка перезавантажиться за кілька секунд.');
-              setTimeout(() => location.reload(), 4000);
-            } else {
-              alert('Помилка застосування: ' + (res.error || 'невідома'));
-            }
-          });
-      }
-    });
-}
-
-function deleteMedia(name){
-  if(!confirm(`Видалити медіа "${name}"?`)) return;
-  fetch(`/api/v5/media/${encodeURIComponent(name)}`, {method:'DELETE'})
-    .then(r => r.json())
-    .then(d => {
-      toast('Видалено');
-      pollState();
-    });
-}
-
-function saveAiPersona(e){
-  e.preventDefault();
-  const name = document.getElementById('aiName').value.trim();
-  const prompt = document.getElementById('aiPrompt').value.trim();
-  fetch('/api/v5/ai/persona', {
-    method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({persona_name: name, system_prompt: prompt, temperature: 0.7})
-  }).then(r => r.json()).then(d => {
-    toast('Характер ШІ оновлено');
-  });
-}
-
-function askAiBriefing(){
-  toast('Генерую ШІ-брифінг...');
-  fetch('/api/v1/ai/briefing', {
-    method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({custom_note: "", speak: true})
-  }).then(r => r.json()).then(d => {
-    const box = document.getElementById('aiResponseBox');
-    if(box){
-      box.innerText = d.ai_forecast || d.screen_text || d.reply || 'Брифінг озвучено на шкатулці!';
-      box.style.display = 'block';
-    }
-    toast('ШІ-брифінг відправлено на шкатулку ⚡️');
-  });
-}
-
-function toggleQuietHours() {
-  const btn = document.getElementById('qhToggleBtn');
-  const isEn = btn.innerText.includes('УВІМКНЕНО');
-  saveQuietHoursConfig(!isEn);
-}
-function saveQuietHours() {
-  saveQuietHoursConfig(true);
-}
-function saveQuietHoursConfig(enabled) {
-  const start = document.getElementById('qhStart').value;
-  const end = document.getElementById('qhEnd').value;
-  fetch('/api/v5/routine/quiet-hours', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ enabled, start, end })
-  }).then(r => r.json()).then(d => {
-    updateQuietHoursUI(d.enabled, d.start, d.end);
-    toast(d.enabled ? 'Тихі години увімкнено' : 'Тихі години вимкнено');
-  });
-}
-function updateQuietHoursUI(enabled, start, end) {
-  const btn = document.getElementById('qhToggleBtn');
-  if (btn) {
-    btn.innerText = enabled ? '🌙 УВІМКНЕНО' : 'ВИМКНЕНО';
-    btn.className = enabled ? 'btn active' : 'btn';
-  }
-  if (start) document.getElementById('qhStart').value = start;
-  if (end) document.getElementById('qhEnd').value = end;
-}
-
-function toggleAlarm() {
-  const btn = document.getElementById('alarmToggleBtn');
-  const isEn = btn.innerText.includes('УВІМКНЕНО');
-  saveAlarmConfig(!isEn);
-}
-function saveAlarm() {
-  saveAlarmConfig(true);
-}
-function saveAlarmConfig(enabled) {
-  const timeVal = document.getElementById('alarmTime').value;
-  fetch('/api/v5/routine/alarm', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ enabled, time: timeVal })
-  }).then(r => r.json()).then(d => {
-    updateAlarmUI(d.enabled, d.time);
-    toast(d.enabled ? `Світанок встановлено на ${d.time}` : 'Світанок вимкнено');
-  });
-}
-function updateAlarmUI(enabled, timeVal) {
-  const btn = document.getElementById('alarmToggleBtn');
-  if (btn) {
-    btn.innerText = enabled ? '🌅 УВІМКНЕНО' : 'ВИМКНЕНО';
-    btn.className = enabled ? 'btn active' : 'btn';
-  }
-  if (timeVal) document.getElementById('alarmTime').value = timeVal;
-}
-
-function triggerMorningBrief() {
-  toast('Готую ранкову пораду...');
-  fetch('/api/v5/routine/morning-brief', { method: 'POST' })
-    .then(r => r.json())
-    .then(d => {
-      const box = document.getElementById('morningBriefBox');
-      if (box) {
-        const raw = String(d.brief || d.advice || 'Вдалого та світлого дня!');
-        box.innerText = raw.replace(/<[^>]+>/g, '');
-        box.style.display = 'block';
-      }
-      toast('Ранкову пораду сформовано ✨');
-    })
-    .catch(() => toast('Помилка запиту ранкової поради'));
-}
-
-function adjustPomoInput(delta) {
-  const el = document.getElementById('pomoInput');
-  let val = (parseInt(el.value) || 25) + delta;
-  if (val < 5) val = 5;
-  if (val > 120) val = 120;
-  el.value = val;
-}
-
-function startPomodoro(min) {
-  if(studioWs && studioWs.readyState === WebSocket.OPEN){
-    studioWs.send(JSON.stringify({action:'pomo', sub_action:'start', duration_min: min}));
-    toast(`Pomodoro: фокус на ${min} хв! ⚡️`);
-    return;
-  }
-  fetch('/api/v5/routine/pomodoro/start', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ duration_min: min })
-  }).then(r => r.json()).then(d => {
-    toast(`Pomodoro: фокус на ${min} хв!`);
-    updatePomodoroUI(d);
-  });
-}
-
-function stopPomodoro() {
-  if(studioWs && studioWs.readyState === WebSocket.OPEN){
-    studioWs.send(JSON.stringify({action:'pomo', sub_action:'stop'}));
-    toast('Pomodoro зупинено ⚡️');
-    return;
-  }
-  fetch('/api/v5/routine/pomodoro/stop', { method: 'POST' })
-    .then(r => r.json())
-    .then(d => {
-      toast('Pomodoro зупинено');
-      updatePomodoroUI(d);
-    });
-}
-
-function triggerBirthdayCelebration() {
-  if (!confirm('Запустити святкову листівку на пристрої та привітання в Telegram?')) return;
-  toast('Запуск привітання...');
-  fetch('/api/v5/admin/routine/birthday-celebration', { method: 'POST' })
-    .then(r => r.json())
-    .then(d => {
-      alert(d.message || 'Свято активовано!');
-    });
-}
-
-function sendSilentPush() {
-  const input = document.getElementById('silentMsgInput');
-  const txt = input.value.trim();
-  if (!txt) return;
-  if(studioWs && studioWs.readyState === WebSocket.OPEN){
-    studioWs.send(JSON.stringify({action:'silent_push', message: txt}));
-    toast('Тихе повідомлення надіслано в Inbox ⚡️');
-    input.value = '';
-    return;
-  }
-  fetch('/api/v5/admin/routine/silent-push', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ message: txt })
-  }).then(r => r.json()).then(d => {
-    toast('Тихе повідомлення надіслано в Inbox');
-    input.value = '';
-  });
-}
-
-function loadSchedule() {
-  const cont = document.getElementById('scheduleContainer');
-  if (!cont) return;
-  cont.textContent = 'Завантаження розкладу...';
-  fetch('/api/v5/admin/routine/calendar-view')
-    .then(r => r.json())
-    .then(d => {
-      cont.textContent = '';
-      if (!d.ok || !d.events || d.events.length === 0) {
-        cont.textContent = 'Немає запланованих подій у найближчі 48 годин.';
-        return;
-      }
-      const ul = document.createElement('ul');
-      ul.style.cssText = 'padding-left:16px;margin:0';
-      d.events.forEach(ev => {
-        const li = document.createElement('li');
-        li.style.marginBottom = '4px';
-        const b = document.createElement('b');
-        b.textContent = ev.time || '';
-        li.append(b, document.createTextNode(`: ${ev.summary || 'Без назви'}`));
-        ul.appendChild(li);
-      });
-      cont.appendChild(ul);
-    })
-    .catch(() => { cont.textContent = 'Помилка завантаження розкладу'; });
-}
-const loadNastyaSchedule = loadSchedule;
-
-function triggerAdminBackup() {
-  toast('Створення бекапу SQLite WAL...');
-  fetch('/api/v5/admin/backup-telegram', { method: 'POST' })
-    .then(r => r.json())
-    .then(d => {
-      if (d.ok) toast('Бекап надіслано архітектору в Telegram!');
-      else alert('Помилка бекапу: ' + (d.error || 'невідома'));
-    });
-}
-
-function loadHealthReport() {
-  const box = document.getElementById('healthReportBox');
-  if (!box) return;
-  box.style.display = 'block';
-  box.innerText = 'Опитування модулів системи...';
-  fetch('/api/v5/admin/health-report')
-    .then(r => r.json())
-    .then(d => {
-      box.innerText = JSON.stringify(d, null, 2);
-    })
-    .catch(e => { box.innerText = 'Помилка запиту: ' + e; });
-}
-
-function updatePomodoroUI(pomo) {
-  if (!pomo) return;
-  const statusEl = document.getElementById('pomoStatus');
-  const timerEl = document.getElementById('pomoTimer');
-  if (statusEl) {
-    if (pomo.active) {
-      const isBreak = Boolean(pomo.is_break || pomo.mode === 'break');
-      statusEl.innerText = isBreak ? 'ПЕРЕРВА ☕' : 'ФОКУС 📚';
-      statusEl.style.color = isBreak ? 'var(--accent-success)' : 'var(--accent-warm)';
-    } else {
-      statusEl.innerText = 'НЕАКТИВНИЙ';
-      statusEl.style.color = 'var(--text-muted)';
-    }
-  }
-  if (timerEl) {
-    const sec = pomo.remaining_sec || 0;
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    timerEl.innerText = `${m}:${s < 10 ? '0' : ''}${s}`;
-  }
-}
-
-function loginGoogle() {
-  fetch('/api/v5/calendar/login')
-    .then(r => r.json())
-    .then(d => {
-      const authUrl = d.auth_url || d.url;
-      if (authUrl) {
-        if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.openLink) {
-          window.Telegram.WebApp.openLink(authUrl);
-        } else {
-          window.open(authUrl, '_blank');
-        }
-      } else {
-        const icalUrl = prompt('Ключі Google OAuth2 ще не налаштовані.\n\nВведіть публічне посилання iCal (.ics) вашого календаря для швидкої синхронізації:');
-        if (icalUrl) {
-          fetch('/api/v5/calendar/ical', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: icalUrl })
-          }).then(r => r.json()).then(res => {
-            if (res.ok) {
-              toast(`iCal підключено! Завантажено ${res.events_count} подій`);
-              pollState();
-            } else {
-              alert('Помилка імпорту iCal: ' + (res.detail || 'перевірте URL'));
-            }
-          });
-        }
-      }
-    })
-    .catch(() => alert('Не вдалося отримати URL авторизації Google Calendar'));
-}
-
-function disconnectGoogle() {
-  if (!confirm('Відключити Google Календар від лампи?')) return;
-  fetch('/api/v5/calendar/disconnect', { method: 'POST' })
-    .then(r => r.json())
-    .then(() => {
-      toast('Google Календар відключено');
-      pollState();
-    });
-}
-
-function updateGoogleUI(linked, nextEvt) {
-  const badge = document.getElementById('calStatusBadge');
-  const loginBtn = document.getElementById('calLoginBtn');
-  const discBtn = document.getElementById('calDisconnectBtn');
-  const nextEl = document.getElementById('calNextEvent');
-
-  if (badge) {
-    badge.innerText = linked ? 'ПІДКЛЮЧЕНО ✅' : 'НЕ ПІДКЛЮЧЕНО';
-    badge.style.color = linked ? 'var(--accent-success)' : 'var(--text-muted)';
-  }
-  if (loginBtn) loginBtn.style.display = linked ? 'none' : 'inline-flex';
-  if (discBtn) discBtn.style.display = linked ? 'inline-flex' : 'none';
-
-  if (nextEl) {
-    if (nextEvt && nextEvt.summary) {
-      nextEl.innerText = `📅 Найближча: ${nextEvt.summary} (${nextEvt.time || nextEvt.start || '--:--'})`;
-      nextEl.style.color = 'var(--accent-cool)';
-    } else {
-      nextEl.innerText = linked ? '📅 Немає подій на сьогодні' : '📅 Календар не синхронізовано';
-      nextEl.style.color = 'var(--text-muted)';
-    }
-  }
-}
-
-function toggleDnd() {
-  const btn = document.getElementById('dndTopBtn');
-  const isDnd = btn ? btn.innerText.includes('ВКЛ') : false;
-  const nextDnd = !isDnd;
-  if (studioWs && studioWs.readyState === WebSocket.OPEN) {
-    studioWs.send(JSON.stringify({ action: 'dnd', enabled: nextDnd }));
-  } else {
-    fetch('/api/v5/dnd/toggle', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: nextDnd })
-    }).catch(() => {});
-  }
-  updateDndUI(nextDnd);
-  toast(nextDnd ? 'Режим "Не турбувати" увімкнено' : 'Режим "Не турбувати" вимкнено');
-}
-
-function updateDndUI(isDnd) {
-  const btn = document.getElementById('dndTopBtn');
-  if (!btn) return;
-  btn.innerText = isDnd ? '🌙 DND: ВКЛ' : '🌙 DND: ВИКЛ';
-  btn.className = isDnd ? 'btn btn-danger' : 'btn';
-}
-
-function escapeHtml(str) {
-  if (!str) return '';
-  return str.replace(/[&<>"']/g, function(m) {
-    return {
-      '&': '&amp;',
-      '<': '&lt;',
-      '>': '&gt;',
-      '"': '&quot;',
-      "'": '&#039;'
-    }[m];
-  });
-}
-
-function loadCalendarEvents() {
-  const listEl = document.getElementById('calEventList');
-  if (!listEl) return;
-  fetch('/api/v5/calendar/events')
-    .then(r => r.json())
-    .then(d => {
-      listEl.textContent = '';
-      if (!d.ok || !d.events || d.events.length === 0) {
-        const empty = document.createElement('div');
-        empty.style.cssText = 'color:var(--text-muted);padding:4px 0';
-        empty.textContent = 'Немає запланованих подій.';
-        listEl.appendChild(empty);
-        return;
-      }
-      d.events.forEach(ev => {
-        const row = document.createElement('div');
-        row.style.cssText = `display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid var(--border-hairline);${ev.is_past ? 'opacity:0.45;' : ''}`;
-        const left = document.createElement('div');
-        const bTime = document.createElement('b');
-        bTime.className = 'mono';
-        bTime.style.cssText = 'color:var(--accent-cool);margin-right:6px';
-        bTime.textContent = ev.start || ev.time || 'Цілий день';
-        const span = document.createElement('span');
-        span.textContent = ev.summary || 'Без назви';
-        left.append(bTime, span);
-        row.appendChild(left);
-
-        if (window._currentUserRole !== 'admin' && ev.id) {
-          const delBtn = document.createElement('button');
-          delBtn.className = 'btn btn-danger';
-          delBtn.style.cssText = 'padding:2px 6px;font-size:10px';
-          delBtn.textContent = '✕';
-          const evId = String(ev.id);
-          delBtn.addEventListener('click', () => deleteCalendarEvent(evId));
-          row.appendChild(delBtn);
-        }
-        listEl.appendChild(row);
-      });
-    })
-    .catch(() => {
-      listEl.textContent = '';
-      const err = document.createElement('div');
-      err.style.cssText = 'color:var(--accent-danger);padding:4px 0';
-      err.textContent = 'Помилка завантаження подій.';
-      listEl.appendChild(err);
-    });
-}
-
-function addCalendarEvent() {
-  const timeInput = document.getElementById('calTimeInput');
-  const sumInput = document.getElementById('calSummaryInput');
-  const summary = sumInput.value.trim();
-  const timeVal = timeInput.value.trim();
-  if (!summary) {
-    alert('Введіть назву події');
-    return;
-  }
-  fetch('/api/v5/calendar/events', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ summary, time_str: timeVal || '12:00', date_str: '' })
-  }).then(r => r.json()).then(d => {
-    if (d.ok) {
-      toast('Подію додано!');
-      sumInput.value = '';
-      timeInput.value = '';
-      loadCalendarEvents();
-      pollState();
-    } else {
-      alert('Помилка: ' + (d.detail || 'невідома'));
-    }
-  });
-}
-
-function deleteCalendarEvent(id) {
-  if (!confirm('Видалити цю подію?')) return;
-  fetch(`/api/v5/calendar/events/${id}`, { method: 'DELETE' })
-    .then(r => r.json())
-    .then(d => {
-      toast('Подію видалено');
-      loadCalendarEvents();
-      pollState();
-    });
-}
-
-function systemAction(action) {
-  const msgs = {
-    reboot: 'Перезавантажити контролер ESP32-S3 шкатулки?',
-    rollback: 'Відкотити прошивку ESP32-S3 на попередній перевірений слот OTA?',
-    clear_cache: 'Очистити кеш поточної заставки та перезавантажити графіку?',
-    start_ap: 'Перевести шкатулку в режим тимчасової точки доступу Wi-Fi (AP Config)?',
-    factory_reset: 'УВАГА! Повністю скинути Wi-Fi та налаштування ESP32-S3 до заводських?'
-  };
-  if (!confirm(msgs[action] || 'Виконати системну дію?')) return;
-  fetch('/api/v5/system/action', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: action })
-  }).then(async r => {
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      toast(d.detail || 'Помилка виконання системної команди');
-      return;
-    }
-    toast(d.message || `Команду ${action} надіслано до ESP32`);
-  }).catch(() => toast('Помилка мережі'));
-}
-
-// --- ATMOSPHERIC MOOD THEMES & ONBOARDING SUITE ---
-const MOOD_TO_MODE = {
-  cozy: 0,       // ☀️ Теплий затишок
-  sakura: 5,     // 🌸 Сакура Неон
-  ocean: 7,      // 🌊 Океанський бриз
-  nordic: 6,     // 🌌 Північне сяйво
-  chornobyl: 8,  // ⚡ Кібер-комета (Смарагдове сяйво)
-  chernobyl: 8
-};
-
-function selectMoodTheme(mood, autoSyncLamp = true) {
-  if (mood === 'chernobyl') mood = 'chornobyl';
-  if (!MOOD_TO_MODE.hasOwnProperty(mood)) mood = 'cozy';
-  const allMoods = ['cozy', 'sakura', 'ocean', 'nordic', 'chornobyl', 'chernobyl'];
-  allMoods.forEach(m => {
-    document.body.classList.remove('theme-' + m);
-    const btn = document.getElementById('moodBtn-' + m);
-    if (btn) btn.classList.remove('active');
-  });
-  document.body.classList.add('theme-' + mood);
-  const activeBtn = document.getElementById('moodBtn-' + mood);
-  if (activeBtn) activeBtn.classList.add('active');
-
+function plural(n, one, few, many) {
+  const d = n % 10, h = n % 100;
+  if (d === 1 && h !== 11) return one;
+  return d >= 2 && d <= 4 && (h < 12 || h > 14) ? few : many;
+}
+const pad = (n) => String(n).padStart(2, '0');
+const mmss = (sec) => `${Math.floor(sec / 60)}:${pad(Math.floor(sec % 60))}`;
+const num = (v, digits = 0) => Number(v).toFixed(digits).replace('-', '−').replace('.', ',');
+const hhmm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const isoDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+/* ═════ Зв'язок із сервером ═════ */
+
+const tg = () => window.Telegram?.WebApp;
+const inTelegram = /tgWebApp/.test(location.hash) || Boolean(window.TelegramWebviewProxy)
+  || (() => { try { return Boolean(sessionStorage.getItem('__telegram__initParams')); } catch { return false; } })();
+
+let signedIn = false;
+let ws = null, wsOpening = false, wsDelay = 1500, wsTimer = 0;
+
+async function api(path, { method = 'GET', body, form } = {}) {
+  let res;
   try {
-    localStorage.setItem('mb_mood', mood);
-  } catch (_) {}
+    res = await fetch(path, {
+      method,
+      headers: { ...(body && { 'Content-Type': 'application/json' }), ...(S.lamp && { 'X-Lamp': S.lamp }) },
+      body: form || (body ? JSON.stringify(body) : undefined),
+    });
+  } catch {
+    throw new Error('Немає зв\'язку із сервером');
+  }
+  if (res.status === 401) {
+    needLogin();
+    throw new Error('Потрібно увійти');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) {
+    const why = data.detail || data.error || data.message;
+    const err = new Error(typeof why === 'string' && why ? why : 'Не вийшло. Спробуй ще раз.');
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
 
-  if (autoSyncLamp) {
-    const lampMode = MOOD_TO_MODE[mood];
-    if (lampMode !== undefined) {
-      sendCmd({ set_mode: lampMode });
-    }
-    fetch('/api/v5/setup/mood', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mood: mood })
-    }).then(r => r.json()).then(d => {
-      if (d && d.ok) {
-        toast('Атмосферу змінено');
-        loadOnboardingState();
-      }
-    }).catch(() => {});
+/* Дія з кнопки: блокує кнопку, показує помилку, не губить її мовчки */
+async function act(button, job) {
+  if (button) button.disabled = true;
+  try {
+    return await job();
+  } catch (err) {
+    if (err.message !== 'Потрібно увійти') toast(err.message);
+    return null;
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 
-function toggleOnboardingWidget() {
-  const list = document.getElementById('onboardStepsList');
-  const btn = document.getElementById('onboardToggleBtn');
-  if (!list || !btn) return;
-  const isHidden = list.style.display === 'none';
-  if (isHidden) {
-    list.style.display = 'grid';
-    btn.innerText = 'Згорнути ▲';
-    try { localStorage.setItem('mb_onboard_open', '1'); } catch (_) {}
-  } else {
-    list.style.display = 'none';
-    btn.innerText = 'Розгорнути ▼';
-    try { localStorage.setItem('mb_onboard_open', '0'); } catch (_) {}
+const wsReady = () => ws && ws.readyState === WebSocket.OPEN;
+const wsSend = (msg) => ws.send(JSON.stringify(msg));
+
+let offlineToldAt = 0;
+function cmd(payload, done) {
+  const tell = () => {
+    if (S.online === false) {
+      if (Date.now() - offlineToldAt > 8000) toast('Лампа не на зв\'язку. Передам, щойно вона з\'явиться.');
+      offlineToldAt = Date.now();
+    } else if (done) toast(done);
+  };
+  if (wsReady()) { wsSend({ action: 'cmd', payload }); tell(); return; }
+  api('/api/v5/command', { method: 'POST', body: payload }).then(tell).catch((e) => toast(e.message));
+}
+
+/* Повзунки: шлемо не частіше, ніж раз на 140 мс, і завжди останнє значення */
+const throttles = new Map();
+function throttled(key, fn, ms = 140) {
+  const t = throttles.get(key) || { last: 0, timer: 0 };
+  throttles.set(key, t);
+  clearTimeout(t.timer);
+  const wait = Math.max(0, t.last + ms - Date.now());
+  t.timer = setTimeout(() => { t.last = Date.now(); fn(); }, wait);
+}
+const later = new Map();
+function debounced(key, fn, ms = 700) {
+  clearTimeout(later.get(key));
+  later.set(key, setTimeout(fn, ms));
+}
+
+function needLogin() {
+  signedIn = false;
+  setLink('Потрібно увійти', '');
+  if (inTelegram && tg()?.initData) return;
+  const box = $('loginModal');
+  if (!box.open) { box.showModal(); $('loginPwd').focus(); }
+}
+
+function setLink(label, cls) {
+  text('statusText', label);
+  $('statusDot').className = 'dot ' + cls;
+}
+
+function showLink() {
+  if (!signedIn && S.online === null) return;
+  $('lamp').classList.toggle('asleep', S.online === false);
+  if (S.online) { setLink('На зв\'язку', 'on'); return; }
+  if (S.online === null) { setLink('Шукаю лампу…', ''); return; }
+  let since = '';
+  if (S.lastSeen) {
+    const seen = new Date(S.lastSeen);
+    since = isoDay(seen) === isoDay(new Date()) ? ` з ${hhmm(seen)}` : ` з ${seen.getDate()}.${pad(seen.getMonth() + 1)}`;
+  }
+  setLink('Немає зв\'язку' + since, 'off');
+}
+
+async function openSocket() {
+  if (!signedIn || document.hidden || wsOpening || (ws && ws.readyState <= WebSocket.OPEN)) return;
+  wsOpening = true;
+  let url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/dashboard`;
+  try {
+    const { ticket } = await api('/api/v5/auth/ws-ticket', { method: 'POST' });
+    if (ticket) url += `?ticket=${encodeURIComponent(ticket)}&lamp=${encodeURIComponent(S.lamp)}`;
+  } catch (err) {
+    wsOpening = false;
+    if (signedIn) reconnect();
+    return;
+  }
+  wsOpening = false;
+  const sock = ws = new WebSocket(url);
+  sock.onopen = () => { wsDelay = 1500; };
+  sock.onmessage = (ev) => {
+    if (ws !== sock) return;
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+    onMessage(msg);
+  };
+  sock.onclose = (ev) => {
+    if (ws === sock) ws = null;
+    if (ev.code === 1008) needLogin();
+    else reconnect();
+  };
+}
+function reconnect() {
+  clearTimeout(wsTimer);
+  if (document.hidden) return;
+  wsTimer = setTimeout(openSocket, wsDelay + Math.random() * 400);
+  wsDelay = Math.min(wsDelay * 2, 15000);
+}
+
+function onMessage(msg) {
+  switch (msg.type) {
+    case 'init':
+    case 'state': applyState(msg.state || msg); break;
+    case 'telemetry':
+      S.online = true;
+      S.lastSeen = Date.now();
+      applyTelemetry(msg.telemetry);
+      showLink();
+      break;
+    case 'spotify': applySpotify(msg.spotify); break;
+    case 'spotify_ack':
+      if (!msg.ok) { holds.delete('spotify'); toast(msg.error || 'Spotify не відповів'); refresh(); }
+      break;
+    case 'dnd_ack': S.dnd = Boolean(msg.dnd); showDnd(); break;
+    case 'command_queued': showQueue(msg.pending_commands); break;
+    case 'ota_progress': showOta(msg.active !== false, msg.percent ?? msg.ota_pct); break;
+    case 'blackout':
+      S.online = !msg.in_blackout;
+      if (msg.in_blackout) { S.lastSeen = S.lastSeen || Date.now(); toast('Лампа зникла з мережі. Можливо, вимкнули світло.'); }
+      showLink();
+      break;
+    case 'error': if (msg.error) toast('Лампа не прийняла команду'); console.warn('studio:', msg.error); break;
+    default:
   }
 }
 
-function loadOnboardingState() {
-  fetch('/api/v5/setup/state')
-    .then(r => {
-      if (!r.ok) return null;
-      return r.json();
-    })
-    .then(d => {
-      if (!d || !d.steps) return;
-      const s = d.steps;
-      
-      const stepKeys = ['wifi', 'pairing', 'mood', 'spotify', 'calendar', 'quiet_hours'];
-      let doneCount = 0;
-      stepKeys.forEach(k => {
-        if (s[k] && s[k].status === 'done') doneCount++;
-      });
-
-      const badge = document.getElementById('onboardProgressBadge');
-      if (badge) {
-        badge.innerText = `${doneCount}/6 Готово`;
-        if (doneCount === 6) {
-          badge.style.background = 'rgba(16,185,129,0.25)';
-          badge.style.color = 'var(--accent-success)';
-        }
-      }
-      const onboardCard = document.getElementById('onboardingCard');
-      if (onboardCard && doneCount === 6 && localStorage.getItem('mb_onboard_open') !== '1') {
-        onboardCard.style.display = 'none';
-      } else if (onboardCard) {
-        onboardCard.style.display = 'block';
-      }
-
-      function updateStepUI(id, isDone, text) {
-        const item = document.getElementById(id);
-        const val = document.getElementById(id + '-val');
-        if (!item || !val) return;
-        val.innerText = text;
-        if (isDone) {
-          item.classList.add('done');
-          item.classList.remove('pending');
-          val.style.color = 'var(--accent-success)';
-        } else {
-          item.classList.remove('done');
-          item.classList.add('pending');
-          val.style.color = 'var(--text-secondary)';
-        }
-      }
-
-      updateStepUI('step-wifi', Boolean(s.wifi && s.wifi.status === 'done'), (s.wifi && s.wifi.status === 'done') ? 'Підключено' : 'Очікування...');
-      updateStepUI('step-pairing', Boolean(d.claimed || (s.pairing && s.pairing.status === 'done')), (d.claimed || (s.pairing && s.pairing.status === 'done')) ? 'Прив\'язано' : 'Очікування...');
-
-      const moodNames = {
-        cozy: '🕯️ Затишок',
-        sakura: '🌸 Сакура',
-        ocean: '🌊 Океан',
-        nordic: '❄️ Північ',
-        chornobyl: '☢️ Чорнобиль',
-        chernobyl: '☢️ Чорнобиль'
-      };
-      const curMood = d.theme_mood || 'cozy';
-      updateStepUI('step-mood', Boolean(s.mood && s.mood.status === 'done'), moodNames[curMood] || curMood);
-
-      const spDone = Boolean(d.spotify_linked || (s.spotify && s.spotify.status === 'done'));
-      const spSkipped = Boolean(s.spotify && s.spotify.status === 'skipped');
-      const spText = spDone ? 'Підключено' : (spSkipped ? 'Пропущено' : 'Не підключено');
-      updateStepUI('step-spotify', spDone || spSkipped, spText);
-
-      const calDone = Boolean(d.calendar_linked || (s.calendar && s.calendar.status === 'done'));
-      const calSkipped = Boolean(s.calendar && s.calendar.status === 'skipped');
-      const calText = calDone ? 'Підключено' : (calSkipped ? 'Пропущено' : 'Не підключено');
-      updateStepUI('step-calendar', calDone || calSkipped, calText);
-
-      const qhDone = Boolean(s.quiet_hours && s.quiet_hours.status === 'done');
-      updateStepUI('step-quiet_hours', qhDone, '22:00 - 08:00');
-    })
-    .catch(() => {});
+/* Повний стан через HTTP: перше відкриття, графік, оновлення списку гіфок */
+async function refresh(full = false) {
+  try {
+    const data = await api(full ? `/api/v5/state?hours=${S.hours}` : '/api/v5/state?fast=true');
+    applyState(data);
+    return true;
+  } catch { return false; }
 }
 
-let personaLoaded = false;
-let configLoaded = false;
-let pollTickCount = 0;
+/* ═════ Прийом стану ═════ */
 
 function applyState(d) {
   if (!d) return;
-  // Cache fast slice to localStorage for 0ms instant startup next time
-  try {
-    localStorage.setItem('mb_cached_state', JSON.stringify({
-      user_role: d.user_role,
-      is_online: d.is_online,
-      telemetry: d.telemetry,
-      spotify: d.spotify,
-      google_calendar_linked: d.google_calendar_linked,
-      next_calendar_event: d.next_calendar_event,
-      alarm: d.alarm,
-      pomodoro: d.pomodoro,
-      mood: d.mood
-    }));
-  } catch(_) {}
-
-  const on = d.is_online !== undefined ? d.is_online : true;
-  setCachedClass('onlineDot', 'pulse ' + (on ? 'on' : 'off'));
-  setCachedText('onlineTxt', on ? 'MAGICBOX SOVEREIGN' : 'MAGICBOX OFFLINE');
-  const diagSt = getEl('diagStatus');
-  if (diagSt) {
-    diagSt.innerText = on ? 'Підключено' : 'Офлайн';
-    diagSt.style.color = on ? 'var(--accent-success)' : 'var(--accent-danger)';
+  if (d.lamps) {
+    // Відповідь про лампу, з якої вже перемкнулися, запізнилась: вона не потрібна
+    if (S.lamp && d.lamp !== S.lamp && d.lamps.some((l) => l.id === S.lamp)) return;
+    S.lamp = d.lamp;
+    S.lamps = d.lamps;
+    showLamps();
   }
-  if (d.server_version) setCachedText('verBadge', `v${d.server_version} ⚡ Live`);
-  if (d.pending_commands !== undefined) updateQueueBanner(d.pending_commands);
-
-  // Spotify Hub Update
-  if (d.spotify) updateSpotifyUI(d.spotify);
-
-  const t = d.telemetry || {};
-  if (t.t !== undefined) {
-    applyTelemetryInPlace(t);
+  if (d.spotify_view !== undefined && !held('spView')) { S.spView = d.spotify_view; showSpView(); }
+  if (d.user_role) { S.role = d.user_role; document.body.dataset.role = d.user_role; }
+  if (d.is_online !== undefined) S.online = d.is_online;
+  if (d.seconds_since_last_ping != null) S.lastSeen = Date.now() - d.seconds_since_last_ping * 1000;
+  if (d.telemetry && d.telemetry.t !== undefined) applyTelemetry(d.telemetry);
+  if (d.spotify) applySpotify(d.spotify);
+  if (d.pending_commands !== undefined) showQueue(d.pending_commands);
+  if (d.active_saver !== undefined) S.saver = d.active_saver;
+  if (d.custom_media) S.media = d.custom_media.filter((m) => m.media_type !== 'sound' && m.media_type !== 'voice' && !m.name.startsWith('voice_'));
+  if (d.voice_presets) showPresets(d.voice_presets);
+  if (d.ai_persona && !busy($('aiName')) && !busy($('aiPrompt')) && !held('persona')) {
+    $('aiName').value = d.ai_persona.name || '';
+    $('aiPrompt').value = d.ai_persona.prompt || '';
   }
-
-  if(!personaLoaded && d.ai_persona){
-    personaLoaded = true;
-    document.getElementById('aiName').value = d.ai_persona.name;
-    document.getElementById('aiPrompt').value = d.ai_persona.prompt;
+  if (d.tts_config && !held('voice')) {
+    const p = d.tts_config.provider;
+    $('ttsProvider').value = ['elevenlabs', 'fish_audio'].includes(p) ? p : 'edge';
+    if ([...$('edgeVoice').options].some((o) => o.value === d.tts_config.edge_voice)) $('edgeVoice').value = d.tts_config.edge_voice;
+    $('cloneId').value = d.tts_config.clone_voice_id || '';
+    showVoiceFields();
   }
-
-  if(!configLoaded && d.tts_config){
-    configLoaded = true;
-    const normProv = (d.tts_config.provider === 'edge-tts' || !d.tts_config.provider) ? 'edge' : d.tts_config.provider;
-    document.getElementById('ttsProviderSelect').value = normProv;
-    document.getElementById('edgeVoiceSelect').value = d.tts_config.edge_voice || 'uk-UA-OstapNeural';
-    if(d.tts_config.clone_voice_id){
-      document.getElementById('cloneVoiceIdInput').value = d.tts_config.clone_voice_id;
-    }
-    onProviderChange();
-  }
-
-  if (d.custom_media) {
-    const mediaJson = JSON.stringify(d.custom_media);
-    if (window._lastMediaJson !== mediaJson) {
-      window._lastMediaJson = mediaJson;
-      renderGallery(d.custom_media);
-    }
-  }
-  if (d.voice_presets) {
-    const voiceJson = JSON.stringify(d.voice_presets);
-    if (window._lastVoiceJson !== voiceJson) {
-      window._lastVoiceJson = voiceJson;
-      renderVoicePresets(d.voice_presets);
-    }
-  }
-
-  if(d.quiet_hours){
-    updateQuietHoursUI(d.quiet_hours.enabled, d.quiet_hours.start, d.quiet_hours.end);
-  }
-  if(d.alarm){
-    updateAlarmUI(d.alarm.enabled, d.alarm.time);
-  }
-  if(d.pomodoro){
-    updatePomodoroUI(d.pomodoro);
-  }
-  if(d.google_calendar_linked !== undefined){
-    updateGoogleUI(Boolean(d.google_calendar_linked), d.next_calendar_event);
-  }
-
-  window._currentUserRole = d.user_role;
-  const calLinked = Boolean(d.google_calendar_linked);
-  if (d.user_role === 'admin') {
-    const ap = document.getElementById('adminPanel');
-    if (ap) ap.style.display = 'block';
-    const rb = document.getElementById('roleBadge');
-    if (rb) { rb.innerText = '👑 ADMIN'; rb.style.color = 'var(--accent-cool)'; }
-    const cvb = document.getElementById('calViewerBadge');
-    if (cvb) cvb.style.display = 'none';
-    const car = document.getElementById('calAddEventRow');
-    if (car) car.style.display = 'grid';
-    const cdb = document.getElementById('calDisconnectBtn');
-    if (cdb) cdb.style.display = calLinked ? 'inline-flex' : 'none';
-  } else {
-    const ap = document.getElementById('adminPanel');
-    if (ap) ap.style.display = 'none';
-    const rb = document.getElementById('roleBadge');
-    if (rb) { rb.innerText = '✨ OWNER'; rb.style.color = 'var(--accent-pink)'; }
-    const cvb = document.getElementById('calViewerBadge');
-    if (cvb) cvb.style.display = 'none';
-    const car = document.getElementById('calAddEventRow');
-    if (car) car.style.display = 'grid';
-    const cdb = document.getElementById('calDisconnectBtn');
-    if (cdb) cdb.style.display = calLinked ? 'inline-flex' : 'none';
-  }
-
-  if (d.mood) {
-    selectMoodTheme(d.mood, false);
-  }
-
-  const ch = d.climate_history || [];
-  if(ch.length > 1){
-    window._lastClimateData = ch;
-    renderNativeClimateChart(ch);
+  if (d.alarm && !held('alarm')) { S.alarm = { ...S.alarm, ...d.alarm }; showAlarm(); }
+  if (d.quiet_hours && !held('quiet')) { S.quiet = { ...S.quiet, ...d.quiet_hours }; showQuiet(); }
+  if (d.setup) showSetup(d.setup);
+  if (d.timer) applyTimer(d.timer);
+  if (d.google_calendar_linked !== undefined) { S.calLinked = d.google_calendar_linked; showCalendarLink(); }
+  if (d.next_calendar_event !== undefined) S.next = d.next_calendar_event;
+  if (d.climate_history) { S.climate = d.climate_history; showChart(); }
+  if (d.custom_media || d.active_saver !== undefined) showGallery();
+  showLink();
+  showScreenChoice();
+  paintScreen();
+  const { user_role, telemetry, spotify, alarm, quiet_hours, timer, lamp, lamps, spotify_view, google_calendar_linked, next_calendar_event, active_saver } = d;
+  if (telemetry && spotify) {
+    store.set('state', { user_role, telemetry, spotify, alarm, quiet_hours, timer, lamp, lamps, spotify_view, google_calendar_linked, next_calendar_event, active_saver });
   }
 }
 
-function pollState(forceFull = false){
-  pollTickCount++;
-  if (forceFull) {
-    localStorage.removeItem('mb_climate_cache');
-    window._lastClimateData = null;
-  }
-  // Never block initial render with heavy 24h SQL series; only load full series on climate tab
-  const activeTab = localStorage.getItem('mb_active_tab') || 'music';
-  const needFull = forceFull || (activeTab === 'climate' && pollTickCount % 5 === 1);
-  const url = needFull ? '/api/v5/state?hours=24' : '/api/v5/state?fast=true';
-  fetch(url).then(r => {
-    if(r.status === 401) {
-      if(!window.Telegram?.WebApp?.initData) {
-        openLoginModal();
-      }
-      return null;
-    }
-    return r.json();
-  }).then(d => {
-    applyState(d);
-  }).catch(()=>{});
-}
-
-// ⚡️ ZERO-LATENCY INSTANT HYDRATION (0.00s Paint from Local Cache)
-const _cachedStateRaw = localStorage.getItem('mb_cached_state');
-if (_cachedStateRaw) {
-  try {
-    applyState(JSON.parse(_cachedStateRaw));
-  } catch(_) {}
-}
-const _cachedClimate = localStorage.getItem('mb_climate_cache');
-if (_cachedClimate) {
-  try {
-    window._lastClimateData = JSON.parse(_cachedClimate);
-  } catch(_) {}
-}
-
-// ⚡️ REAL-TIME WEBSOCKET SUITE (15ms latency, 0% CPU, Zero HTTP Polling)
-let studioWs = null;
-
-// Restore saved tab or default to 'music'
-const savedTab = localStorage.getItem('mb_active_tab') || 'music';
-switchTab(savedTab);
-
-// Restore saved mood or default to 'cozy'
-try {
-  const savedMood = localStorage.getItem('mb_mood') || 'cozy';
-  selectMoodTheme(savedMood, false);
-} catch (_) {}
-
-// Restore onboarding open/close state
-try {
-  if (localStorage.getItem('mb_onboard_open') === '0') {
-    const list = document.getElementById('onboardStepsList');
-    const btn = document.getElementById('onboardToggleBtn');
-    if (list) list.style.display = 'none';
-    if (btn) btn.innerText = 'Розгорнути ▼';
-  }
-} catch (_) {}
-
-// Telegram Mini App Auto-Auth (Zero-Click, Single-Roundtrip Auth + State)
-const isTelegramApp = Boolean(window.Telegram?.WebApp?.initData);
-let isAuthReady = !isTelegramApp;
-
-if (isTelegramApp) {
-  try {
-    window.Telegram.WebApp.ready();
-    window.Telegram.WebApp.expand();
-    try {
-      if (window.Telegram.WebApp.setHeaderColor) window.Telegram.WebApp.setHeaderColor('#07090e');
-      if (window.Telegram.WebApp.setBackgroundColor) window.Telegram.WebApp.setBackgroundColor('#07090e');
-    } catch (_) {}
-    const qrBtn = document.querySelector('button[title="QR Код"]');
-    if (qrBtn) qrBtn.style.display = 'none';
-    const onboardList = document.getElementById('onboardStepsList');
-    const onboardBtn = document.getElementById('onboardToggleBtn');
-    if (onboardList && localStorage.getItem('mb_onboard_open') !== '1') {
-      onboardList.style.display = 'none';
-      if (onboardBtn) onboardBtn.innerText = 'Розгорнути ▼';
-    }
-    fetch('/api/v5/auth/tg-webapp', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ init_data: window.Telegram.WebApp.initData })
-    })
-    .then(r => r.json())
-    .then(d => {
-      if (d && d.ok) {
-        isAuthReady = true;
-        if (d.state) applyState(d.state);
-        loadCalendarEvents();
-        loadOnboardingState();
-        initStudioWebSocket();
-      }
-    })
-    .catch(() => {});
-  } catch (_) {}
-} else {
-  // Regular browser emergency access
-  pollState();
-  loadCalendarEvents();
-  loadOnboardingState();
-}
-setInterval(() => { if (!document.hidden && isAuthReady) loadCalendarEvents(); }, 30000);
-setInterval(() => { if (!document.hidden && isAuthReady) loadOnboardingState(); }, 30000);
-
-function scheduleAdaptivePoll(){
-  const wsActive = Boolean(studioWs && studioWs.readyState === WebSocket.OPEN);
-  const delay = wsActive ? 30000 : ((spotifyPlayback && spotifyPlayback.playing && spotifyPlayback.linked) ? 2000 : 7000);
-  setTimeout(() => {
-    if (!document.hidden && !wsActive && isAuthReady) pollState();
-    scheduleAdaptivePoll();
-  }, delay);
-}
-scheduleAdaptivePoll();
-
-
-// ⚡️ REAL-TIME WEBSOCKET SUITE (15ms latency, 0% CPU, Zero HTTP Polling)
-
-function setScreenMode(mode) {
-  sendCmd({ set_screen: mode });
-  updateScreenButtons(mode);
-}
-
-function updateScreenButtons(activeMode) {
-  for (let i = 0; i <= 3; i++) {
-    const btn = getEl('scrBtn' + i);
-    if (btn) {
-      if (i === activeMode) {
-        btn.classList.add('btn-emerald');
-        btn.style.boxShadow = '0 0 8px rgba(16,185,129,0.4)';
-      } else {
-        btn.classList.remove('btn-emerald');
-        btn.style.boxShadow = '';
-      }
-    }
-  }
-}
-
-function applyTelemetryInPlace(t) {
+function applyTelemetry(t) {
   if (!t) return;
-  if (t.fw || t.rssi) {
-    setCachedText('fwBadge', `${t.fw || '--'} (${t.rssi || -60} dBm)`);
+  S.tele = t;
+  if (t.rgbw && t.rgbw.length === 4 && !held('rgbw')) { S.rgbw = t.rgbw; showColor(); }
+  if (t.spd && !held('speed')) { S.speed = t.spd; setRange('speed', t.spd); }
+  if (t.m !== undefined && !held('mode')) S.mode = t.m;
+  if (S.mode !== OFF) S.lastLit = S.mode;
+  if (t.b_pct !== undefined && !held('brt') && t.b_pct > 0) S.brt = t.b_pct;
+  if (t.scr !== undefined && !held('screen')) S.screen = t.scr;
+  if (t.vol !== undefined && !held('vol')) { setRange('vol', t.vol); text('volOut', String(t.vol)); }
+  if (t.muted !== undefined && !held('muted')) S.muted = t.muted;
+  if (t.t_beep !== undefined && !held('beep')) S.beep = t.t_beep;
+  if (t.dnd !== undefined && !held('dnd')) S.dnd = t.dnd;
+  if (t.scr_ang != null && !held('angle')) { setRange('angle', t.scr_ang); text('angleOut', t.scr_ang + '°'); }
+  if (t.ota !== undefined) showOta(Boolean(t.ota), t.ota_pct);
+  if (!held('led')) {
+    S.bottom = t.led_bot || 36; S.back = t.led_bak ?? 24;
+    $('ledBottom').value = S.bottom; $('ledBack').value = S.back; $('ledOffset').value = t.led_off || 0;
+    setRange('ledMa', t.led_ma || 2000); text('ledMaOut', String(t.led_ma || 2000));
+    check($('ledReverse'), t.led_rev);
   }
-  const tStr = (t.t !== undefined ? t.t.toFixed(1) : '--') + ' °C';
-  const hStr = (t.h !== undefined ? t.h.toFixed(0) : '--') + ' %';
-  const pStr = `${(t.p || 0).toFixed(0)} мм (${(t.p_diff || 0) >= 0 ? '+' : ''}${(t.p_diff || 0).toFixed(1)})`;
-  const mStr = `${t.m_name || '--'} (${t.b_pct || 0}%)`;
+  if (t.tmr !== undefined && S.online !== false) applyTimer({ active: t.tmr, paused: t.tmr_p, remaining_sec: t.tmr_s, minutes: t.tmr_m });
+  text('mT', ''); $('mT').append(num(t.t, 1), make('small', {}, '°'));
+  text('mH', ''); $('mH').append(num(t.h), make('small', {}, '%'));
+  const known = t.p > 0;
+  text('mP', known ? num(t.p) : '--');
+  const drift = Math.abs(t.p_diff) < 0.6 ? 'рівно' : t.p_diff > 0 ? 'росте' : 'падає';
+  text('mPNote', known ? `Тиск, мм, ${drift}` : 'Тиск');
+  showLight();
+  showScreenChoice();
+  showSleep();
+  showSound();
+  showDnd();
+  showFacts();
+  paintScreen();
+}
 
-  setCachedText('kTemp', tStr);
-  setCachedText('kHum', hStr);
-  setCachedText('kPres', pStr);
-  setCachedText('kMode', mStr);
-  if (t.scr !== undefined) updateScreenButtons(t.scr);
+/* ═════ Світло: ті самі формули, що й у прошивці (LedEffects.h) ═════ */
 
-  setCachedText('kTempCard', tStr);
-  setCachedText('kHumCard', hStr);
-  setCachedText('kPresCard', pStr);
+const { sin, floor, abs } = Math;
+const hsv = (h, s, v) => {
+  h = ((h % 1) + 1) % 1;
+  const f = (n) => { const k = (n + h * 6) % 6; return (v - v * s * Math.max(0, Math.min(k, 4 - k, 1))) * 255; };
+  return [f(5), f(3), f(1)];
+};
+const vivid = (rgb, min = 0.8) => {
+  const [r, g, b] = rgb.map((v) => v / 255);
+  const max = Math.max(r, g, b), d = max - Math.min(r, g, b);
+  if (d < 0.02) return [255, 214, 170];
+  let h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return hsv(h / 6, Math.max(min, d / max), 1);
+};
+const blend = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k);
 
-  if (t.m !== undefined) {
-    currentLightMode = t.m;
-    MODES.forEach((_, i) => {
-      setCachedClass('mBtn' + i, (t.m === i) ? 'btn active' : 'btn');
-    });
-    renderLedRing(currentLightMode, currentBrtPct);
-  }
-
-  if (t.b_pct !== undefined && !isSliderLocked('brtSlider')) {
-    currentBrtPct = t.b_pct;
-    const brtSlider = document.getElementById('brtSlider');
-    if (brtSlider) {
-      brtSlider.value = t.b_pct;
-      setCachedText('brtVal', `${t.b_pct}%`);
+/* Колір одного світлодіода [r, g, b, w] у момент t */
+function pixel(mode, i, t, total, bottom) {
+  switch (mode) {
+    case 0: return [90, 32, 0, 255];
+    case 1: {
+      const f = (sin(t * 1.5 + i * 0.38) + sin(t * 3.1 - i * 0.22 + sin(t * 0.45) * 0.35) + sin(t * 5.4 + i * 0.52) * 0.35) / 2.35;
+      const n = (f + 1) / 2;
+      return [210 + n * 45, 65 + n * 40, 0, 110 + n * 140];
     }
-    renderLedRing(currentLightMode, currentBrtPct);
+    case 2: { const b = (sin(t * 0.75 + i * 0.18) + 1) / 2; return [230 + b * 25, 75 + b * 45, 0, 35 + b * 75]; }
+    case 3: {
+      if (i < bottom) { const h = (sin(t * 2.1 + i * 0.32) + sin(t * 1.2 - i * 0.45) + 2) / 4; return [190 + h * 65, 25 + h * 45, 0, h * 20]; }
+      const k = i - bottom, n = total - bottom;
+      const d = abs((n > 1 ? k / (n - 1) : 0.5) - 0.5) * 2, s = Math.max(0, sin(t * 3.8 + k * 0.65)) ** 6;
+      return [160 + (1 - d) * 80 + s * 40, 20 + (1 - d) * 45 + s * 80, 0, s * 75];
+    }
+    case 4: { const n = (sin(t * 0.65 + (i / total) * TAU) + 1) / 2; return [240 + n * 15, 40 + n * 135, (1 - n) * 110, 0]; }
+    case 5: { const a = (sin(t * 0.9 + i * 0.28) + 1) / 2, b = (sin(t * 1.4 - i * 0.19) + 1) / 2; return [220 + a * 35, 20 + b * 50, 70 + b * 185, 0]; }
+    case 6: { const p = (sin(t * 0.75 + i * 0.22) + sin(t * 1.15 - i * 0.34) + sin(t * 0.45 + i * 0.52) + 3) / 6; return [p * 25, 90 + p * 165, 80 + (1 - p) * 175, 0]; }
+    case 7: { const s = (sin(t * 0.85 + i * 0.24) + 1) / 2; return [s * 15, s * 175, 90 + s * 165, 0]; }
+    case 8: {
+      const head = (t * 11.5) % total, back = (head - i + total) % total;
+      const q = back <= 18 ? (1 - back / 18) ** 2 : 0;
+      return [q * 190, q * 50 + 2, q * 255 + 14, 0];
+    }
+    case 9: return [...hsv(t * 0.35 + i / total, 1, 1), 0];
+    case SPOTIFY: {
+      const [a, b, c] = musicColors();
+      const beat = S.spotify.playing ? 0.72 + 0.28 * Math.max(0, sin(t * 3.2)) ** 4 : 0.8;
+      const x = (sin((i / total) * TAU + t * 0.4) + 1) / 2;
+      const rgb = i < bottom ? blend(a, b, x) : blend(b, c, x);
+      return [...rgb.map((v) => v * beat), 0];
+    }
+    case CUSTOM: return S.rgbw;
+    default: return [0, 0, 0, 0];
   }
+}
+/* Білий діод теплий (3000 K); яскравіше за 255 притискаємо, зберігаючи відтінок */
+function seen([r, g, b, w]) {
+  let c = [r + w, g + w * 0.73, b + w * 0.46];
+  const top = Math.max(...c);
+  if (top > 255) c = c.map((v) => (v * 255) / top);
+  return c;
+}
+const css = (c, a = 1) => `rgb(${c.map((v) => Math.round(v)).join(' ')} / ${a})`;
+const musicColors = () => ['ambi_rgb', 'ambi2_rgb', 'ambi3_rgb'].map((k, i) => vivid(S.spotify[k] || [[236, 136, 104], [146, 202, 220], [250, 184, 84]][i]));
 
-  if (t.vol !== undefined && !isSliderLocked('volSlider')) {
-    setCachedValue('volSlider', t.vol);
-    setCachedText('volVal', `${t.vol} / 21`);
-  }
-  if (t.muted !== undefined) {
-    currentMuted = Boolean(t.muted);
-    updateMuteUI(currentMuted);
-  }
-  if (t.t_beep !== undefined) {
-    currentTouchBeep = Boolean(t.t_beep);
-    updateTouchBeepUI(currentTouchBeep);
-  }
-  if (t.dnd !== undefined) {
-    updateDndUI(Boolean(t.dnd));
-  }
-  if (t.ota !== undefined || t.ota_pct !== undefined) {
-    updateOtaBanner(Boolean(t.ota), t.ota_pct || 0);
-  }
-  if (t.heap !== undefined) {
-    const heapKb = Math.round(t.heap / 1024);
-    const psramKb = Math.round((t.psram_free || 0) / 1024);
-    setCachedText('ramTxt', `${heapKb} KB`);
-    setCachedText('diskTxt', `${psramKb} KB`);
-    setCachedText('diagHeap', heapKb);
-    setCachedText('diagPsram', psramKb);
-    setCachedText('diagRst', t.rst || 'NORMAL');
-  }
-  if (t.cpu_mhz !== undefined) setCachedText('diagCpu', t.cpu_mhz);
-  if (t.chip_t !== undefined) setCachedText('diagChipT', Number(t.chip_t).toFixed(1));
-  if (t.scr_ang !== undefined && !isSliderLocked('scrAngleSlider')) {
-    currentScreenAngle = t.scr_ang;
-    const slider = document.getElementById('scrAngleSlider');
-    if (slider) slider.value = t.scr_ang;
-    setCachedText('scrAngleVal', `${t.scr_ang}°`);
-  }
+function averageLight(mode) {
+  const sum = [0, 0, 0];
+  for (let s = 0; s < 4; s++) for (let i = 0; i < 60; i += 3) seen(pixel(mode, i, s * 1.7, 60, 36)).forEach((v, k) => { sum[k] += v; });
+  return sum.map((v) => v / 80);
+}
+/* sRGB → OKLCH: звідси вся сторінка бере відтінок */
+function toOklch(rgb) {
+  const [r, g, b] = rgb.map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  const B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  return { c: Math.hypot(A, B), h: (Math.atan2(B, A) * 180) / Math.PI };
+}
+let hueNow = 62;
+function tint() {
+  const off = S.mode === OFF;
+  const { c, h } = toOklch(averageLight(off ? S.lastLit : S.mode));
+  const k = off ? 0.25 : S.mode === 9 ? 0.35 : clamp(c / 0.11, 0.2, 1);
+  hueNow += ((h - hueNow + 540) % 360) - 180;       // найкоротшим шляхом по колу
+  const root = document.documentElement.style;
+  root.setProperty('--h', hueNow.toFixed(1));
+  root.setProperty('--k', k.toFixed(2));
+  root.setProperty('--lit', (off ? 0 : 0.35 + S.brt / 155).toFixed(2));
+}
 
-  // Синхронізація дводіапазонної топології стрічки від плати
-  let rebuildRing = false;
-  if (t.led_bot !== undefined && !isSliderLocked('cfgBottomCount')) {
-    const curVal = document.getElementById('cfgBottomCount')?.value;
-    if (curVal != t.led_bot) rebuildRing = true;
-    setCachedValue('cfgBottomCount', t.led_bot);
+const ring = $('ledRingCanvas');
+let ringLayout = [], ringKey = '';
+let probe = -1, probeUntil = 0;
+function layoutRing() {
+  const key = S.bottom + '/' + S.back;
+  if (key === ringKey) return;
+  ringKey = key;
+  ringLayout = [];
+  for (let i = 0; i < S.bottom; i++) {
+    const a = (i / S.bottom) * TAU + Math.PI / 2;
+    ringLayout.push({ x: Math.cos(a) * 0.345, y: Math.sin(a) * 0.345 });
   }
-  if (t.led_bak !== undefined && !isSliderLocked('cfgBackCount')) {
-    const curVal = document.getElementById('cfgBackCount')?.value;
-    if (curVal != t.led_bak) rebuildRing = true;
-    setCachedValue('cfgBackCount', t.led_bak);
-  }
-  if (t.led_off !== undefined && !isSliderLocked('cfgFrontOffset')) {
-    setCachedValue('cfgFrontOffset', t.led_off);
-  }
-  if (t.led_rev !== undefined) {
-    currentLedReverse = Boolean(t.led_rev === true || t.led_rev === 'true');
-    updateReverseBtnText();
-  }
-  if (t.led_ma !== undefined && !isSliderLocked('cfgMaxMa')) {
-    setCachedValue('cfgMaxMa', t.led_ma);
-    setCachedText('cfgMaxMaVal', `${t.led_ma} мА`);
-  }
-  if (rebuildRing) {
-    buildLedRing();
+  for (let k = 0; k < S.back; k++) {
+    const a = Math.PI * 1.35 - (S.back > 1 ? k / (S.back - 1) : 0.5) * Math.PI * 1.7;
+    ringLayout.push({ x: Math.cos(a) * 0.445, y: -Math.sin(a) * 0.445, back: true });
   }
 }
 
-let currentScreenAngle = 0;
-function onAngleSlider(val) {
-  setCachedText('scrAngleVal', `${val}°`);
-}
-function applyAngleSlider(val) {
-  const ang = parseInt(val, 10) || 0;
-  currentScreenAngle = ang;
-  sendCmd({screen_angle: ang});
-  toast(`Кут екрана: ${ang}°`);
-}
-function setScreenAngle(ang) {
-  let a = parseInt(ang, 10) || 0;
-  a = ((a % 360) + 360) % 360;
-  currentScreenAngle = a;
-  const slider = document.getElementById('scrAngleSlider');
-  if (slider) slider.value = a;
-  setCachedText('scrAngleVal', `${a}°`);
-  sendCmd({screen_angle: a});
-  toast(`Кут екрана: ${a}°`);
-}
-function adjustScreenAngle(delta) {
-  let a = (currentScreenAngle + delta) % 360;
-  if (a < 0) a += 360;
-  setScreenAngle(a);
+function sizeCanvas(cv) {
+  const box = cv.getBoundingClientRect();
+  if (!box.width) return 0;
+  const px = Math.round(box.width * Math.min(devicePixelRatio || 1, 2));
+  if (cv.width !== px) { cv.width = px; cv.height = px; }
+  return px;
 }
 
-let wsReconnectDelay = 2000;
-let wsReconnectTimer = null;
-let wsConnecting = false;
-
-async function initStudioWebSocket() {
-  if (isTelegramApp && !isAuthReady) return;
-  if (document.visibilityState === 'hidden') return;
-  if (studioWs && (studioWs.readyState === WebSocket.OPEN || studioWs.readyState === WebSocket.CONNECTING)) return;
-  if (wsConnecting) return;
-  wsConnecting = true;
-
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  let wsUrl = `${proto}//${location.host}/ws/dashboard`;
-
-  try {
-    const res = await fetch('/api/v5/auth/ws-ticket', { method: 'POST', credentials: 'include' });
-    if (res.status === 401) {
-      wsConnecting = false;
-      isAuthReady = false;
-      setCachedClass('onlineDot', 'pulse');
-      setCachedText('onlineTxt', 'ПОТРІБНА АВТОРИЗАЦІЯ 🔒');
-      openLoginModal();
-      return;
+const halo = $('halo');
+/* Сяйво: маленьке полотно з плямами, яке розмиває відеокарта. Діоди поверх нього чіткі. */
+function drawRing(time) {
+  const px = sizeCanvas(ring);
+  if (!px) return;
+  layoutRing();
+  const place = (cv, size) => {
+    const ctx = cv.getContext('2d'), unit = size / 1.38;       // полотно на 38 % ширше за лампу
+    ctx.setTransform(unit, 0, 0, unit, size / 2, size / 2);
+    ctx.clearRect(-1, -1, 2, 2);
+    return ctx;
+  };
+  const leds = place(ring, px), glow = place(halo, halo.width);
+  const total = ringLayout.length, off = S.mode === OFF || S.online === false;
+  const t = time * 0.00225 * clamp(S.speed / 50, 0.1, 2.5);
+  const power = 0.3 + (S.brt / 100) * 0.7;
+  const probing = probeUntil > Date.now();
+  const spot = (ctx, p, r) => { ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, TAU); ctx.fill(); };
+  ringLayout.forEach((p, i) => {
+    let lit = !off, c = off ? [74, 67, 60] : seen(pixel(S.mode, i, t, total, S.bottom));
+    if (probing) { lit = i === probe; c = lit ? [146, 230, 220] : [74, 67, 60]; }
+    if (lit) {
+      glow.fillStyle = css(c, power * (p.back ? 0.95 : 0.8));
+      spot(glow, p, p.back ? 0.062 : 0.045);
     }
-    if (res.ok) {
-      const data = await res.json();
-      if (data && data.ticket) {
-        wsUrl += `?ticket=${encodeURIComponent(data.ticket)}`;
-      }
-    }
-  } catch (_) {}
-
-  try {
-    studioWs = new WebSocket(wsUrl);
-    wsConnecting = false;
-    studioWs.onopen = () => {
-      wsReconnectDelay = 2000;
-      clearTimeout(wsReconnectTimer);
-      setCachedClass('onlineDot', 'pulse on');
-      setCachedText('onlineTxt', 'MAGICBOX ⚡️ REALTIME');
-    };
-    studioWs.onmessage = (evt) => {
-      try {
-        const d = JSON.parse(evt.data);
-        if (d.type === 'init' || d.type === 'state') {
-          applyState(d.state || d);
-        } else if (d.type === 'telemetry') {
-          if (d.telemetry) applyTelemetryInPlace(d.telemetry);
-        } else if (d.type === 'spotify') {
-          if (d.spotify) updateSpotifyUI(d.spotify);
-        } else if (d.type === 'dnd_ack') {
-          updateDndUI(Boolean(d.dnd));
-        } else if (d.type === 'pomo_ack') {
-          if (d.pomodoro) updatePomodoroUI(d.pomodoro);
-        } else if (d.type === 'command_queued') {
-          if (d.pending_commands !== undefined) updateQueueBanner(d.pending_commands);
-        } else if (d.type === 'ota_progress') {
-          updateOtaBanner(Boolean(d.active !== false), d.percent ?? d.ota_pct ?? 0);
-        } else if (d.type === 'blackout') {
-          const isBlk = Boolean(d.in_blackout);
-          setCachedClass('onlineDot', 'pulse ' + (isBlk ? 'off' : 'on'));
-          setCachedText('onlineTxt', isBlk ? 'MAGICBOX OFFLINE ⚡' : 'MAGICBOX ⚡️ REALTIME');
-          const diagSt = getEl('diagStatus');
-          if (diagSt) {
-            diagSt.innerText = isBlk ? 'Блекаут / Офлайн' : 'Підключено';
-            diagSt.style.color = isBlk ? 'var(--accent-danger)' : 'var(--accent-success)';
-          }
-          if (isBlk) toast('🔌 Зник зв\'язок зі шкатулкою (можливе відключення світла)');
-        } else if (d.type === 'error' && d.error) {
-          toast('⚠️ ' + d.error);
-        }
-      } catch(_) {}
-    };
-    studioWs.onclose = (evt) => {
-      studioWs = null;
-      wsConnecting = false;
-      setCachedClass('onlineDot', 'pulse');
-      setCachedText('onlineTxt', 'MAGICBOX · СИНХРОНІЗАЦІЯ');
-      if (evt && evt.code === 1008) {
-        isAuthReady = false;
-        setCachedClass('onlineDot', 'pulse');
-        setCachedText('onlineTxt', 'ПОТРІБНА АВТОРИЗАЦІЯ 🔒');
-        toast('Сесію завершено (1008 Unauthorized). Авторизуйтесь знову 🔒');
-        openLoginModal();
-        return;
-      }
-      if (document.visibilityState !== 'hidden') {
-        clearTimeout(wsReconnectTimer);
-        const jitter = Math.floor(Math.random() * 400);
-        const nextDelay = Math.min(wsReconnectDelay + jitter, 10000);
-        wsReconnectTimer = setTimeout(initStudioWebSocket, nextDelay);
-        wsReconnectDelay = Math.min(wsReconnectDelay * 2, 10000);
-      }
-    };
-    studioWs.onerror = () => {
-      try { studioWs.close(); } catch(_) {}
-    };
-  } catch(_) {
-    wsConnecting = false;
-    if (document.visibilityState !== 'hidden') {
-      clearTimeout(wsReconnectTimer);
-      wsReconnectTimer = setTimeout(initStudioWebSocket, wsReconnectDelay);
-      wsReconnectDelay = Math.min(wsReconnectDelay * 1.5, 30000);
-    }
-  }
+    leds.fillStyle = css(lit ? c.map((v) => v + (255 - v) * 0.62 * (Math.max(...c) / 255)) : c, lit ? 0.35 + 0.65 * power : 1);
+    spot(leds, p, p.back ? 0.0078 : 0.0066);
+  });
 }
-
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') {
-    if (isAuthReady && (!studioWs || studioWs.readyState !== WebSocket.OPEN)) {
-      wsReconnectDelay = 2000;
-      initStudioWebSocket();
-      pollState();
-    }
-  } else {
-    clearTimeout(wsReconnectTimer);
-    if (studioWs) {
-      try { studioWs.close(); } catch(_) {}
-      studioWs = null;
-    }
-  }
+ring.addEventListener('pointerdown', (ev) => {
+  if (!$('ledFold').open || S.role !== 'admin') return;
+  const box = ring.getBoundingClientRect();
+  const x = ((ev.clientX - box.left) / box.width - 0.5) * 1.38, y = ((ev.clientY - box.top) / box.height - 0.5) * 1.38;
+  let best = -1, near = 0.05;
+  ringLayout.forEach((p, i) => { const d = Math.hypot(p.x - x, p.y - y); if (d < near) { near = d; best = i; } });
+  if (best < 0) return;
+  probe = best;
+  probeUntil = Date.now() + 4200;
+  cmd({ led_cal_px: best }, `Світиться діод ${best}`);
 });
 
-window.addEventListener('resize', () => {
-  if (window._lastClimateData) renderNativeClimateChart(window._lastClimateData);
-});
+/* ═════ Екран лампи: малюємо те саме, що й прошивка, у координатах 240×240 ═════ */
 
-// У Telegram Mini App сокет запускається ПІСЛЯ завершення авторизації /api/v5/auth/tg-webapp
-if (!isTelegramApp) {
-  initStudioWebSocket();
+const screenCanvas = $('screenCanvas');
+const INK = '#faf4ea', DIM = '#b0a598', WARM = '#ec8868', COOL = '#92cadc', OK = '#86c898', AMBER = '#fab854';
+
+function put(ctx, str, x, y, size, color, weight = 500, align = 'center', maxW = 0) {
+  ctx.font = `${weight} ${size}px Onest, system-ui, sans-serif`;
+  ctx.fillStyle = color;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  let s = String(str);
+  if (maxW && ctx.measureText(s).width > maxW) {
+    while (s.length > 1 && ctx.measureText(s + '…').width > maxW) s = s.slice(0, -1);
+    s = s.trimEnd() + '…';
+  }
+  ctx.fillText(s, x, y);
+}
+/* Два рядки з переносом по словах, як на лампі */
+function putLines(ctx, str, x, y, size, color, maxW, gap = size * 1.3) {
+  ctx.font = `500 ${size}px Onest, system-ui, sans-serif`;
+  const words = String(str).split(/\s+/);
+  let first = '';
+  while (words.length && ctx.measureText((first + ' ' + words[0]).trim()).width <= maxW) first = (first + ' ' + words.shift()).trim();
+  if (!first) first = words.shift();
+  put(ctx, first, x, y, size, color, 500, 'center', maxW);
+  if (words.length) put(ctx, words.join(' '), x, y + gap, size, color, 500, 'center', maxW * 0.8);
+}
+function ticks(ctx) {
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 60; i++) {
+    const a = (i / 60) * TAU, major = i % 5 === 0, r = major ? 108 : 112;
+    ctx.strokeStyle = major ? '#a89d90' : '#4c443d';
+    ctx.lineWidth = major ? 2 : 1;
+    ctx.beginPath();
+    ctx.moveTo(120 + sin(a) * r, 120 - Math.cos(a) * r);
+    ctx.lineTo(120 + sin(a) * 116, 120 - Math.cos(a) * 116);
+    ctx.stroke();
+  }
+}
+const DAYS_LONG = ['неділя', 'понеділок', 'вівторок', 'середа', 'четвер', 'п\'ятниця', 'субота'];
+const MONTHS = ['січня', 'лютого', 'березня', 'квітня', 'травня', 'червня', 'липня', 'серпня', 'вересня', 'жовтня', 'листопада', 'грудня'];
+
+function screenClock(ctx, now) {
+  const t = S.tele;
+  ticks(ctx);
+  put(ctx, `${DAYS_LONG[now.getDay()]}, ${now.getDate()} ${MONTHS[now.getMonth()]}`, 120, 47, 14, AMBER);
+  put(ctx, hhmm(now), 120, 91, 66, INK, 600);
+  const ev = S.next && S.next.summary && S.next.is_today !== false ? S.next : null;
+  if (ev) {
+    put(ctx, ev.time || '', 120, 142, 22, AMBER, 600);
+    putLines(ctx, ev.summary, 120, 171, 16, INK, 178);
+    return;
+  }
+  if (t.t !== undefined) {
+    [[52, num(t.t, 1) + '°', 'вдома', INK], [126, num(t.h) + '%', 'вологість', COOL], [198, t.p > 0 ? num(t.p) : '--', 'мм', OK]]
+      .forEach(([x, v, label, c]) => { put(ctx, v, x, 142, 23, c, 600); put(ctx, label, x, 164, 14, DIM); });
+  }
+  put(ctx, S.mode === OFF ? 'Світло вимкнено' : modeById(S.mode)?.name || '', 120, 194, 16, INK);
+}
+function screenHands(ctx, now) {
+  ticks(ctx);
+  const s = now.getSeconds() + (calm.matches ? 0 : now.getMilliseconds() / 1000), m = now.getMinutes() + s / 60, h = (now.getHours() % 12) + m / 60;
+  const hand = (turn, len, w, c, tail = 0) => {
+    const a = turn * TAU;
+    ctx.strokeStyle = c; ctx.lineWidth = w; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(120 - sin(a) * tail, 120 + Math.cos(a) * tail);
+    ctx.lineTo(120 + sin(a) * len, 120 - Math.cos(a) * len);
+    ctx.stroke();
+  };
+  hand(h / 12, 54, 6, INK); hand(m / 60, 84, 5, INK); hand(s / 60, 92, 2, WARM, 18);
+  ctx.fillStyle = WARM; ctx.beginPath(); ctx.arc(120, 120, 6, 0, TAU); ctx.fill();
+}
+function screenTimer(ctx) {
+  const p = S.timer, left = timerLeft(), long = left >= 6000;
+  ctx.lineWidth = 7; ctx.lineCap = 'round';
+  ctx.strokeStyle = '#26221e'; ctx.beginPath(); ctx.arc(120, 120, 111, 0, TAU); ctx.stroke();
+  ctx.strokeStyle = WARM; ctx.beginPath(); ctx.arc(120, 120, 111, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(p.active ? left / ((p.minutes || 25) * 60) : 1, 0, 1)); ctx.stroke();
+  put(ctx, p.paused ? 'Пауза' : long ? 'Таймер, год:хв' : 'Таймер', 120, 57, 17, p.active ? WARM : DIM);
+  put(ctx, long ? `${floor(left / 3600)}:${pad(floor(left / 60) % 60)}` : `${pad(floor(left / 60))}:${pad(left % 60)}`, 120, 104, 66, INK, 600);
+  ctx.fillStyle = WARM; ctx.beginPath(); ctx.roundRect(88, 138, 64, 28, 14); ctx.fill();
+  put(ctx, !p.active ? 'Старт' : p.paused ? 'Далі' : 'Пауза', 120, 152.5, 14, '#22140e');
+  put(ctx, p.active ? '−1 хв' : '−5 хв', 59, 152, 14, DIM); put(ctx, p.active ? '+1 хв' : '+5 хв', 181, 152, 14, DIM);
 }
 
-// WebSocket Realtime Architecture Active
+/* Платівка Spotify: одна функція для екрана лампи й великого програвача */
+const cover = { url: '', img: null };
+const deck = { angle: 0, arm: 0, slide: 0, introUntil: 0 };   // slide: 0 платівка, 1 обкладинка на весь екран
+function vinyl(ctx, cx, cy, R, time, big) {
+  const sp = S.spotify, playing = sp.playing && sp.title;
+  const [c1, c2] = musicColors();
+  const frac = sp.duration_ms ? clamp(spotifyPos() / sp.duration_ms, 0, 1) : 0;
 
-// 📦 PWA Service Worker Registration
-if ('serviceWorker' in navigator && !isTelegramApp) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').then((reg) => {
-      console.log('SmartLamp PWA ServiceWorker active:', reg.scope);
-    }).catch((err) => {
-      console.warn('SmartLamp PWA SW registration skipped:', err);
-    });
+  // Еквалайзер по орбіті
+  const bars = big ? 84 : 60, energy = 0.45 + (sp.energy || 60) / 180, beat = ((sp.bpm || 120) / 60) * Math.PI;
+  ctx.lineCap = 'round';
+  ctx.lineWidth = Math.max(1, R * 0.022);
+  for (let i = 0; i < bars; i++) {
+    const a = (i / bars) * TAU, s = time / 1000;
+    let amp = 0.12;
+    if (playing) {
+      amp = calm.matches ? 0.35 : Math.max(0.08, (0.42 + 0.3 * sin(i * 0.9 + s * 2.3) + 0.28 * sin(i * 2.31 - s * 3.7)) * (0.62 + 0.38 * abs(sin(s * beat / 2))) * energy);
+    }
+    const r0 = R * 1.17, r1 = r0 + R * 0.19 * amp;
+    ctx.strokeStyle = css(blend(c1, c2, (sin(a) + 1) / 2), playing ? 0.9 : 0.35);
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * r0, cy + sin(a) * r0);
+    ctx.lineTo(cx + Math.cos(a) * r1, cy + sin(a) * r1);
+    ctx.stroke();
+  }
+
+  // Диск із канавками
+  const shade = ctx.createRadialGradient(cx, cy + R * 0.06, R * 0.9, cx, cy + R * 0.06, R * 1.12);
+  shade.addColorStop(0, 'rgb(0 0 0 / 0.55)'); shade.addColorStop(1, 'rgb(0 0 0 / 0)');
+  ctx.fillStyle = shade; ctx.beginPath(); ctx.arc(cx, cy, R * 1.12, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#0c0a09'; ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fill();
+  ctx.lineWidth = Math.max(0.5, R * 0.006);
+  for (let i = 0; i < 9; i++) {
+    ctx.strokeStyle = `rgb(255 244 230 / ${i % 3 ? 0.06 : 0.12})`;
+    ctx.beginPath(); ctx.arc(cx, cy, R * (0.69 + i * 0.034), 0, TAU); ctx.stroke();
+  }
+  if (ctx.createConicGradient) {
+    const g = ctx.createConicGradient(0.6, cx, cy);
+    [0, 0.5].forEach((o) => { g.addColorStop(o, 'rgb(255 255 255 / 0)'); g.addColorStop(o + 0.08, 'rgb(255 255 255 / 0.13)'); g.addColorStop(o + 0.16, 'rgb(255 255 255 / 0)'); });
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.arc(cx, cy, R * 0.66, 0, TAU, true); ctx.fill();
+  }
+
+  // Обкладинка обертається разом із диском
+  const rc = R * (big ? 0.65 : 0.79);
+  ctx.save();
+  ctx.translate(cx, cy); ctx.rotate(deck.angle);
+  ctx.beginPath(); ctx.arc(0, 0, rc, 0, TAU); ctx.clip();
+  if (cover.img && cover.img.complete && cover.img.naturalWidth) ctx.drawImage(cover.img, -rc, -rc, rc * 2, rc * 2);
+  else {
+    ctx.fillStyle = css(c1.map((v) => v * 0.75)); ctx.fillRect(-rc, -rc, rc * 2, rc * 2);
+    ctx.fillStyle = css(c2.map((v) => v * 0.8)); ctx.beginPath(); ctx.arc(rc * 0.45, rc * 0.3, rc * 0.42, 0, TAU); ctx.fill();
+  }
+  ctx.restore();
+  ctx.fillStyle = '#0c0a09'; ctx.beginPath(); ctx.arc(cx, cy, R * 0.055, 0, TAU); ctx.fill();
+
+  // Дуга часу
+  ctx.lineWidth = Math.max(2, R * 0.034);
+  ctx.strokeStyle = 'rgb(255 255 255 / 0.12)'; ctx.beginPath(); ctx.arc(cx, cy, R * 1.075, 0, TAU); ctx.stroke();
+  if (frac > 0) {
+    const a = -Math.PI / 2 + TAU * frac;
+    ctx.strokeStyle = css(c1); ctx.beginPath(); ctx.arc(cx, cy, R * 1.075, -Math.PI / 2, a); ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(cx + Math.cos(a) * R * 1.075, cy + sin(a) * R * 1.075, R * 0.045, 0, TAU); ctx.fill();
+  }
+
+  // Тонарм: лежить на канавці, а на паузі відходить убік
+  const px = cx + R * 1.17, py = cy - R * 0.86;
+  const rest = [cx + R * 1.24, cy + R * 0.42], start = [cx + R * 0.86, cy + R * 0.38], end = [cx + R * 0.64, cy + R * 0.27];
+  const on = [start[0] + (end[0] - start[0]) * frac, start[1] + (end[1] - start[1]) * frac];
+  const hx = rest[0] + (on[0] - rest[0]) * deck.arm, hy = rest[1] + (on[1] - rest[1]) * deck.arm;
+  ctx.shadowColor = 'rgb(0 0 0 / 0.5)'; ctx.shadowBlur = R * 0.05; ctx.shadowOffsetY = R * 0.02;
+  ctx.strokeStyle = '#d9d2c8'; ctx.lineWidth = R * 0.04; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(hx, hy); ctx.stroke();
+  const dx = hx - px, dy = hy - py, len = Math.hypot(dx, dy);
+  ctx.strokeStyle = css(c1); ctx.lineWidth = R * 0.095;
+  ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(hx + (dx / len) * R * 0.11, hy + (dy / len) * R * 0.11); ctx.stroke();
+  ctx.fillStyle = '#1a1614'; ctx.beginPath(); ctx.arc(px, py, R * 0.125, 0, TAU); ctx.fill();
+  ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+  ctx.strokeStyle = '#d9d2c8'; ctx.lineWidth = R * 0.03; ctx.stroke();
+  ctx.fillStyle = '#d9d2c8'; ctx.beginPath(); ctx.arc(px, py, R * 0.045, 0, TAU); ctx.fill();
+}
+const coverReady = () => Boolean(S.spotify.title && cover.img?.complete && cover.img.naturalWidth);
+function screenMusic(ctx, time) {
+  const sp = S.spotify;
+  if (!sp.linked || !sp.title) {
+    ticks(ctx);
+    put(ctx, sp.linked ? 'Музика мовчить' : 'Spotify', 120, 108, 21, INK, 600);
+    put(ctx, sp.linked ? 'Увімкни трек у Spotify' : 'не підключено', 120, 136, 15, DIM);
+    return;
+  }
+  const [a, b] = musicColors();
+  const t = deck.slide, open = t < 0.5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2;
+  if (open < 1) {
+    const g = ctx.createLinearGradient(20, 20, 220, 160);
+    g.addColorStop(0, css(a.map((v) => v * 0.52))); g.addColorStop(1, css(b.map((v) => v * 0.36)));
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 240, 240);
+    const dark = ctx.createLinearGradient(0, 130, 0, 200);
+    dark.addColorStop(0, 'rgb(12 9 7 / 0)'); dark.addColorStop(1, 'rgb(12 9 7 / 0.86)');
+    ctx.fillStyle = dark; ctx.fillRect(0, 0, 240, 240);
+    vinyl(ctx, 119.5, 82, 67, time, false);
+  }
+  if (open > 0) {
+    // Обкладинка виростає з наклейки на платівці, підпис лишається на місці
+    const r = 53 + 67 * open, cy = 82 + 38 * open;
+    ctx.save();
+    ctx.beginPath(); ctx.arc(120, cy, r, 0, TAU); ctx.clip();
+    ctx.drawImage(cover.img, 120 - r, cy - r, r * 2, r * 2);
+    ctx.restore();
+    const shade = ctx.createLinearGradient(0, 92, 0, 170), tint = css(a.map((v) => v * 0.15), 0.88 * open);
+    shade.addColorStop(0, css(a.map((v) => v * 0.15), 0)); shade.addColorStop(0.5, css(a.map((v) => v * 0.15), 0.44 * open)); shade.addColorStop(1, tint);
+    ctx.fillStyle = shade; ctx.fillRect(0, 92, 240, 148);
+    if (open === 1) {
+      if (!sp.playing) { ctx.fillStyle = 'rgb(0 0 0 / 0.45)'; ctx.fillRect(0, 0, 240, 240); }
+      ctx.lineWidth = 3.4; ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgb(12 9 7 / 0.43)'; ctx.beginPath(); ctx.arc(120, 120, 117, 0, TAU); ctx.stroke();
+      ctx.strokeStyle = css(a); ctx.beginPath(); ctx.arc(120, 120, 117, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(spotifyPos() / (sp.duration_ms || 1), 0, 1)); ctx.stroke();
+    }
+  }
+  if (!sp.playing) {
+    ctx.fillStyle = 'rgb(12 9 7 / 0.7)'; ctx.beginPath(); ctx.arc(120, 82, 21, 0, TAU); ctx.fill();
+    ctx.fillStyle = INK; ctx.fillRect(111, 73, 6, 19); ctx.fillRect(123, 73, 6, 19);
+  }
+  put(ctx, sp.title, 120, 173, 20, INK, 600, 'center', 190);
+  put(ctx, sp.artist || '', 120, 194, 14.5, css(a.map((v) => v + (255 - v) * 0.45)), 500, 'center', 170);
+  put(ctx, `${mmss(spotifyPos() / 1000)} / ${mmss((sp.duration_ms || 0) / 1000)}`, 120, 211, 14, DIM);
+}
+
+const visible = () => !document.hidden && (wide.matches || document.body.dataset.tab === 'lamp');
+function currentGif() {
+  if (S.screen !== 1) return '';
+  return S.saver && S.media.some((m) => m.name === S.saver) ? S.saver : '';
+}
+function paintScreen(time = performance.now()) {
+  const px = visible() ? sizeCanvas(screenCanvas) : 0;
+  const gif = $('screenGif'), name = currentGif();
+  gif.hidden = !name;
+  if (name && gif.dataset.name !== name) { gif.dataset.name = name; gif.src = previewUrl(name); }
+  if (!px || name) return;
+  const ctx = screenCanvas.getContext('2d'), now = new Date();
+  ctx.setTransform(px / 240, 0, 0, px / 240, 0, 0);
+  ctx.fillStyle = '#050403'; ctx.fillRect(0, 0, 240, 240);
+  if (S.screen === 3) screenTimer(ctx);
+  else if (S.screen === 2) screenMusic(ctx, time);
+  else if (S.screen === 1) screenHands(ctx, now);
+  else screenClock(ctx, now);
+}
+
+/* Один цикл анімації на всю сторінку; спить, коли малювати нічого */
+const vinylCanvas = $('vinyl');
+let lastFrame = 0, lastSecond = 0;
+function frame(time) {
+  requestAnimationFrame(frame);
+  if (document.hidden || time - lastFrame < 32) return;
+  const dt = Math.min(0.1, (time - lastFrame) / 1000);
+  lastFrame = time;
+  const playing = Boolean(S.spotify.playing && S.spotify.title);
+  const covered = coverReady() && (S.spView === 1 || (playing && time < deck.introUntil)), sliding = deck.slide !== (covered ? 1 : 0);
+  if (sliding) deck.slide = calm.matches ? +covered : clamp(deck.slide + (covered ? dt / 0.56 : -dt / 0.82), 0, 1);
+  const goal = playing && (deck.slide === 0 || document.body.dataset.tab === 'music') ? 1 : 0, swinging = abs(goal - deck.arm) > 0.004;
+  deck.arm = swinging && !calm.matches ? deck.arm + (goal - deck.arm) * Math.min(1, dt * 5) : goal;
+  if (playing && !calm.matches) deck.angle = (deck.angle + dt * 1.15) % TAU;
+  const second = time - lastSecond > 1000;
+  if (second) { lastSecond = time; everySecond(); }
+
+  if (visible()) {
+    const moving = !calm.matches && S.online !== false && modeById(S.mode)?.moving;
+    if (moving || second || probeUntil > Date.now() || ringStale) { ringStale = false; drawRing(calm.matches ? 4000 : time); }
+    if (second || (S.screen === 2 && (sliding || ((playing || swinging) && !calm.matches))) || (S.screen === 1 && !calm.matches)) paintScreen(time);
+  }
+  if (document.body.dataset.tab === 'music' && (second || swinging || (playing && !calm.matches))) {
+    const px = sizeCanvas(vinylCanvas);
+    if (px) {
+      const ctx = vinylCanvas.getContext('2d');
+      ctx.setTransform(px / 200, 0, 0, px / 200, 0, 0);
+      ctx.clearRect(0, 0, 200, 200);
+      vinyl(ctx, 96, 102, 70, time, true);
+    }
+  }
+}
+let ringStale = true;
+
+function everySecond() {
+  showSeek();
+  showTimer();
+}
+
+/* ═════ Показ світла та екрана ═════ */
+
+function showLight() {
+  const off = S.mode === OFF, mode = modeById(S.mode);
+  text('modeName', off ? 'Світло вимкнено' : mode?.name || 'Світло');
+  const notes = [];
+  if (S.tele.sleep_m > 0 && !off) notes.push(`вимкнеться через ${S.tele.sleep_m} хв`);
+  if (S.tele.t !== undefined) notes.push(`у кімнаті ${num(S.tele.t, 1)}°`);
+  const note = notes.join(', ');
+  text('modeNote', note.charAt(0).toUpperCase() + note.slice(1));
+  press($('powerBtn'), !off);
+  $('powerBtn').setAttribute('aria-label', off ? 'Увімкнути світло' : 'Вимкнути світло');
+  if (!held('brt')) { setRange('brt', S.brt); text('brtOut', S.brt + '%'); }
+  all('#modeGrid button').forEach((b) => press(b, +b.dataset.mode === S.mode));
+  $('colorPanel').hidden = S.mode !== CUSTOM;
+  $('speedPanel').hidden = !mode?.moving || S.mode === SPOTIFY;
+  press($('spLight'), S.mode === SPOTIFY);
+  ringStale = true;
+  tint();
+}
+
+function setMode(id) {
+  if (id !== OFF) { S.lastLit = id; store.set('lit', id); }
+  S.mode = id;
+  hold('mode', 3000);
+  showLight();
+  paintScreen();
+  tg()?.HapticFeedback?.selectionChanged?.();
+  if (id === CUSTOM) sendColor();
+  else cmd({ set_mode: id });
+}
+
+function ringPreview(id) {
+  const stops = [];
+  const comet = id === 8;                              // хвіст комети розтягуємо на все коло
+  for (let i = 0; i <= 12; i++) stops.push(css(seen(comet ? pixel(id, i * 1.5, 18 / 11.5, 19, 19) : pixel(id, (i % 12) * 3, 2, 36, 36))));
+  return `conic-gradient(${stops.join(',')})`;
+}
+function buildModes() {
+  $('modeGrid').replaceChildren(...MODES.map((m) => {
+    const disc = make('i');
+    disc.style.setProperty('--ring', ringPreview(m.id));
+    const b = make('button', { type: 'button', on: { click: () => setMode(m.id) } }, disc, m.name);
+    b.dataset.mode = m.id;
+    press(b, false);
+    return b;
+  }));
+}
+function repaintMode(id) {
+  $('modeGrid').querySelector(`[data-mode="${id}"] i`)?.style.setProperty('--ring', ringPreview(id));
+}
+
+/* Свій колір: відтінок + насиченість + теплий білий діод */
+const SWATCHES = [
+  ['Бурштин', [255, 140, 20, 40]], ['Персик', [255, 120, 70, 30]], ['Рожевий', [255, 70, 150, 0]], ['Бузковий', [170, 90, 255, 0]],
+  ['Небо', [60, 160, 255, 20]], ['Мʼята', [40, 230, 150, 20]], ['Лайм', [160, 255, 40, 0]], ['Тепле біле', [0, 0, 0, 255]],
+];
+function buildSwatches() {
+  $('swatches').replaceChildren(...SWATCHES.map(([name, rgbw]) => {
+    const b = make('button', { type: 'button', title: name, 'aria-label': name, on: { click: () => { S.rgbw = [...rgbw]; showColor(); sendColor(); } } });
+    b.style.setProperty('--c', css(seen(rgbw)));
+    return b;
+  }));
+}
+function showColor() {
+  const [r, g, b, w] = S.rgbw;
+  const max = Math.max(r, g, b), d = max - Math.min(r, g, b);
+  if (max > 0) {
+    if (d > 0) {
+      const h = max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+      setRange('hue', Math.round(h * 60) % 360);
+    }
+    setRange('sat', Math.round((d / max) * 100));
+  }
+  setRange('white', w);
+  $('sat').style.setProperty('--pure', css(hsv($('hue').value / 360, 1, 1)));
+  repaintMode(CUSTOM);
+  if (S.mode === CUSTOM) { ringStale = true; tint(); }
+}
+function sendColor() {
+  hold('rgbw'); hold('mode', 3000);
+  S.mode = CUSTOM;
+  store.set('rgbw', S.rgbw);
+  const [custom_r, custom_g, custom_b, custom_w] = S.rgbw.map(Math.round);
+  throttled('rgbw', () => cmd({ custom_r, custom_g, custom_b, custom_w }));
+}
+function onColor(ev) {
+  const white = +$('white').value;
+  let rgb = hsv($('hue').value / 360, $('sat').value / 100, 1);
+  // Рухають біле на «чистому білому» діоді: кольорові діоди лишаються вимкненими
+  if (ev.target.id === 'white' && !S.rgbw[0] && !S.rgbw[1] && !S.rgbw[2] && white > 0) rgb = [0, 0, 0];
+  S.rgbw = [...rgb, white];
+  paintRange(ev.target);
+  $('sat').style.setProperty('--pure', css(hsv($('hue').value / 360, 1, 1)));
+  repaintMode(CUSTOM);
+  ringStale = true;
+  tint();
+  sendColor();
+}
+
+function showScreenChoice() {
+  all('#screenSeg button').forEach((b) => press(b, +b.dataset.screen === S.screen));
+}
+function setScreen(id) {
+  S.screen = id;
+  hold('screen', 3000);
+  showScreenChoice();
+  paintScreen();
+  cmd({ set_screen: id });
+  if (id === 1 && !S.saver) toast('Гіфки ще немає, тож лампа показує годинник зі стрілками');
+}
+
+function showSleep() {
+  const left = S.tele.sleep_m || 0;
+  if (!held('sleep')) all('#sleepChips button').forEach((b) => press(b, left ? false : b.dataset.sleep === '0'));
+  $('sleepNote').hidden = !left;
+  if (left) text('sleepNote', `Світло згасне через ${left} ${plural(left, 'хвилину', 'хвилини', 'хвилин')}.`);
+}
+function showDnd() {
+  press($('dndBtn'), S.dnd);
+  $('dndBtn').title = S.dnd ? 'Не турбувати: увімкнено' : 'Не турбувати';
+}
+function showSound() {
+  press($('muteBtn'), S.muted);
+  $('muteBtn').setAttribute('aria-label', S.muted ? 'Увімкнути звук' : 'Вимкнути звук');
+  icon($('muteIcon'), S.muted ? 'mute' : 'volume');
+  check($('beepSwitch'), S.beep);
+}
+function showQueue(count) {
+  const n = +count || 0;
+  $('queueBanner').hidden = n === 0 || S.online !== false;
+  text('queueCount', String(n));
+}
+function showOta(active, pct) {
+  const p = clamp(+pct || 0, 0, 100);
+  $('otaBanner').hidden = !active || p >= 100;
+  text('otaPct', p + '%');
+  $('otaBar').value = p;
+}
+
+/* ═════ Spotify ═════ */
+
+const spotifyPos = () => {
+  const sp = S.spotify, base = sp.progress_ms || 0;
+  const now = sp.playing ? base + Date.now() - S.spotifyAt : base;
+  return clamp(now, 0, sp.duration_ms || now);
+};
+let endAsked = '';
+
+function applySpotify(sp) {
+  if (!sp) return;
+  if (held('spotify') && sp.title === S.spotify.title) sp = { ...sp, playing: S.spotify.playing };
+  if (held('seek')) sp = { ...sp, progress_ms: spotifyPos() };
+  S.spotify = sp;
+  S.spotifyAt = Date.now();
+  const url = /^https?:\/\//i.test(sp.cover_url || '') ? sp.cover_url : '';
+  if (url !== cover.url) {
+    const next = Boolean(cover.url);      // не перша пісня після відкриття сторінки
+    cover.url = url;
+    cover.img = url ? new Image() : null;
+    if (url) { cover.img.onload = () => { if (next) deck.introUntil = performance.now() + 4300; ringStale = true; paintScreen(); lastSecond = 0; }; cover.img.src = url; }
+    $('aura').style.backgroundImage = url ? `url("${url.replace(/["\\\n]/g, '')}")` : 'none';
+  }
+  showSpotify();
+  if (S.mode === SPOTIFY) { ringStale = true; tint(); }
+  repaintMode(SPOTIFY);
+}
+function showSpotify() {
+  const sp = S.spotify, state = !sp.linked ? 'off' : !sp.title ? 'idle' : sp.playing ? 'play' : 'pause';
+  $('player').dataset.state = state;
+  text('spTitle', state === 'off' ? 'Spotify не підключено' : state === 'idle' ? 'Музика мовчить' : sp.title);
+  text('spArtist', state === 'off' ? 'Підключи свій акаунт, і на лампі закрутиться платівка з обкладинкою того, що грає.'
+    : state === 'idle' ? 'Увімкни щось у Spotify на телефоні чи комп\'ютері, і платівка оживе.' : sp.artist || '');
+  icon($('spPlayIcon'), state === 'play' ? 'pause' : 'play');
+  $('spPlay').setAttribute('aria-label', state === 'play' ? 'Пауза' : 'Грати');
+  text('setSpotify', sp.linked ? 'Підключено' : 'Не підключено');
+  text('setSpotifyBtn', sp.linked ? 'Відключити' : 'Підключити');
+  showSeek();
+  if (S.screen === 2) paintScreen();
+}
+function showSpView() {
+  all('#viewSeg button').forEach((b) => press(b, +b.dataset.viewStyle === S.spView));
+  text('viewHint', S.spView === 1 ? 'Обкладинка лишається на весь екран, по краю йде час пісні.' : 'Нова пісня показує обкладинку на весь екран, а за мить вона лягає на платівку.');
+  if (S.screen === 2) paintScreen();
+}
+function showSeek() {
+  const sp = S.spotify, dur = sp.duration_ms || 0;
+  if (!sp.title) return;
+  const el = $('seek'), pos = spotifyPos();
+  if (!held('seeking')) {
+    el.max = dur || 1000;
+    setRange('seek', Math.round(pos));
+    text('spPos', mmss(pos / 1000));
+  }
+  text('spDur', mmss(dur / 1000));
+  el.setAttribute('aria-valuetext', `${mmss(pos / 1000)} із ${mmss(dur / 1000)}`);
+  // Трек дограв: один раз питаємо сервер, що далі
+  if (sp.playing && dur && pos >= dur && endAsked !== sp.track_id) { endAsked = sp.track_id; setTimeout(refresh, 900); }
+  else if (pos < dur) endAsked = '';
+}
+async function spotifyDo(name) {
+  const sp = S.spotify;
+  if (name === 'toggle') name = sp.playing ? 'pause' : 'play';
+  if (name === 'play' || name === 'pause') {
+    sp.progress_ms = spotifyPos();
+    S.spotifyAt = Date.now();
+    sp.playing = name === 'play';
+    hold('spotify', 2500);
+    showSpotify();
+  }
+  if (wsReady()) { wsSend({ action: 'spotify', action_name: name }); return; }
+  try {
+    const d = await api('/api/v5/spotify/action', { method: 'POST', body: { action: name } });
+    applySpotify(d.state);
+  } catch (err) { holds.delete('spotify'); toast(err.message); refresh(); }
+}
+function openExternal(url) {
+  if (tg()?.initData && tg().openLink) tg().openLink(url);
+  else location.href = url;
+}
+const connectSpotify = (btn) => act(btn, async () => {
+  const d = await api('/api/v5/spotify/login');
+  if (!d.auth_url && !d.url) throw new Error('На сервері ще не вказано ключі Spotify');
+  openExternal(d.auth_url || d.url);
+});
+async function toggleSpotifyLink(btn) {
+  if (!S.spotify.linked) { connectSpotify(btn); return; }
+  if (!await ask({ title: 'Відключити Spotify?', text: 'Платівка зникне з лампи. Підключити знову можна будь-коли.', yes: 'Відключити', danger: true })) return;
+  act(btn, async () => { await api('/api/v5/spotify/disconnect', { method: 'POST' }); applySpotify({ linked: false }); toast('Spotify відключено'); });
+}
+
+/* ═════ Гіфки ═════ */
+
+const previewUrl = (name) => {
+  const m = S.media.find((x) => x.name === name);
+  return `/api/v5/media/preview/${encodeURIComponent(name)}?c=${m?.crc32_hex || ''}`;
+};
+let galleryKey = '';
+function showGallery() {
+  $('gifStop').hidden = !S.saver && !(S.tele.media_m > 0);
+  $('galleryEmpty').hidden = S.media.length > 0;
+  const key = JSON.stringify([S.saver, S.media.map((m) => [m.name, m.crc32_hex, m.title])]);
+  if (key === galleryKey) return;
+  galleryKey = key;
+  $('gallery').replaceChildren(...S.media.map((m) => {
+    const title = m.title || m.name, on = m.name === S.saver;
+    const img = make('img', { src: previewUrl(m.name), alt: '', loading: 'lazy', decoding: 'async' });
+    img.addEventListener('error', () => { img.hidden = true; });
+    const disc = make('div', { className: 'disc' + (on ? ' on' : '') }, img);
+    disc.style.setProperty('--ambi', css([m.ambi_r || 0, m.ambi_g || 0, m.ambi_b || 0], 0.45));
+    const del = make('button', { type: 'button', className: 'round', title: 'Видалити', 'aria-label': `Видалити «${title}»`, on: { click: () => deleteGif(m, title, del) } }, svgIcon('trash'));
+    const show = make('button', { type: 'button', className: 'btn', disabled: on, on: { click: () => showGif(m, show) } }, on ? 'На екрані' : 'Показати');
+    return make('article', {}, disc, make('b', { title }, title), make('div', { className: 'actions' }, show, del));
+  }));
+}
+const showGif = (m, btn) => act(btn, async () => {
+  await api(`/api/v5/media/trigger/${encodeURIComponent(m.name)}?saver=true`, { method: 'POST' });
+  S.saver = m.name;
+  toast('Гіфка вже летить на лампу');
+  setTimeout(() => setScreen(1), 0);
+  galleryKey = '';
+  showGallery();
+});
+async function deleteGif(m, title, btn) {
+  if (!await ask({ title: `Видалити «${title}»?`, text: 'Повернути її не вийде, тільки завантажити знову.', yes: 'Видалити', danger: true })) return;
+  act(btn, async () => {
+    await api(`/api/v5/media/${encodeURIComponent(m.name)}`, { method: 'DELETE' });
+    S.media = S.media.filter((x) => x.name !== m.name);
+    if (S.saver === m.name) S.saver = '';
+    showGallery();
+    paintScreen();
   });
 }
 
-
-// --- РІВЕНЬ 3: WEB PUSH NOTIFICATIONS (VAPID) ---
-function urlBase64ToUint8Array(base64String) {
-  const padding = '='.repeat((4 - base64String.length % 4) % 4);
-  const base64 = (base64String + padding).replace(/\-/g, '+').replace(/_/g, '/');
-  const rawData = window.atob(base64);
-  const outputArray = new Uint8Array(rawData.length);
-  for (let i = 0; i < rawData.length; ++i) {
-    outputArray[i] = rawData.charCodeAt(i);
-  }
-  return outputArray;
-}
-
-async function toggleWebPush() {
-  if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
-    alert('Ваш браузер не підтримує Web Push сповіщення');
-    return;
-  }
-  const perm = await Notification.requestPermission();
-  if (perm !== 'granted') {
-    toast('Дозвіл на сповіщення не надано');
-    return;
-  }
-  try {
-    const reg = await navigator.serviceWorker.ready;
-    const keyRes = await fetch('/api/v5/push/vapid-key');
-    const keyData = await keyRes.json();
-    if (!keyData.ok || !keyData.publicKey) {
-      toast('VAPID ключ наразі генерується сервером...');
-      return;
-    }
-    const appKey = urlBase64ToUint8Array(keyData.publicKey);
-    const sub = await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: appKey
-    });
-    const saveRes = await fetch('/api/v5/push/subscribe', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(sub)
-    });
-    const saveJson = await saveRes.json();
-    if (saveJson.ok) {
-      toast('🔔 Web Push сповіщення успішно активовано!');
-      const btn = document.getElementById('pushSubscribeBtn');
-      if (btn) btn.innerText = '🔔 Push: АКТИВНО';
-      const testBtn = document.getElementById('pushTestBtn');
-      if (testBtn) testBtn.style.display = 'inline-block';
-    }
-  } catch (e) {
-    console.error(e);
-    toast('Помилка підписки: ' + e.message);
+let gifObjectUrl = '';
+function pickGif(file) {
+  if (file && !/^image\/(gif|webp|png|jpe?g)$/.test(file.type)) { toast('Підійде GIF, WebP, PNG або JPG'); file = null; }
+  if (file && file.size > 10 * 1024 * 1024) { toast('Файл більший за 10 МБ. Спробуй стиснути або обрізати.'); file = null; }
+  if (gifObjectUrl) URL.revokeObjectURL(gifObjectUrl);
+  gifObjectUrl = file ? URL.createObjectURL(file) : '';
+  pickGif.file = file || null;
+  $('gifPreview').hidden = !file;
+  $('gifEmpty').hidden = Boolean(file);
+  $('gifOptions').hidden = !file;
+  if (file) {
+    $('gifPreview').src = gifObjectUrl;
+    $('gifName').value = file.name.replace(/\.[^.]+$/, '').slice(0, 28);
+  } else {
+    $('gifFile').value = '';
+    $('gifPreview').removeAttribute('src');
   }
 }
+async function sendGif() {
+  const file = pickGif.file;
+  if (!file) return;
+  const keep = $('gifTime').value === 'keep';
+  const q = new URLSearchParams({ save_name: $('gifName').value.trim() || 'gif', set_as_saver: String(keep) });
+  if (!keep) q.set('timer_min', $('gifTime').value);
+  const form = new FormData();
+  form.append('file', file);
+  const btn = $('gifSend'), label = btn.textContent;
+  btn.textContent = 'Готую кадри…';
+  const done = await act(btn, () => api('/api/v5/media/upload?' + q, { method: 'POST', form }));
+  btn.textContent = label;
+  if (!done) return;
+  pickGif(null);
+  if (keep) setScreen(1);
+  toast(S.online === false ? 'Збережено. Лампа покаже гіфку, коли з\'явиться на зв\'язку.' : 'Гіфка вже летить на лампу');
+  refresh(true);
+}
 
-async function testWebPush() {
-  toast('Відправка тестового Push...');
-  try {
-    const res = await fetch('/api/v5/push/test', { method: 'POST' });
-    const d = await res.json();
-    toast(`Тестовий push відправлено (${d.delivered_count || 0} клієнтів)`);
-  } catch (_) {
-    toast('Помилка тестування Push');
+/* ═════ День: кімната ═════ */
+
+const METRICS = {
+  t: { name: 'Температура', unit: '°', digits: 1, step: [0.5, 1, 2, 5, 10] },
+  h: { name: 'Вологість', unit: '%', digits: 0, step: [2, 5, 10, 20] },
+  p: { name: 'Тиск', unit: ' мм', digits: 0, step: [1, 2, 5, 10, 20] },
+};
+const NS = 'http://www.w3.org/2000/svg';
+const S_ = (tag, attrs, str) => {
+  const el = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  if (str !== undefined) el.textContent = str;
+  return el;
+};
+function thin(points, limit = 260) {
+  if (points.length <= limit) return points;
+  const size = points.length / limit, out = [];
+  for (let i = 0; i < limit; i++) {
+    const part = points.slice(floor(i * size), Math.max(floor(i * size) + 1, floor((i + 1) * size)));
+    const mean = (k) => part.reduce((s, p) => s + p[k], 0) / part.length;
+    out.push({ ts: mean('ts'), t: mean('t'), h: mean('h'), p: mean('p') });
   }
+  return out;
 }
+const DAYS_SHORT = ['нд', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+const when = (ts) => { const d = new Date(ts * 1000); return S.hours > 24 ? `${DAYS_SHORT[d.getDay()]} ${hhmm(d)}` : hhmm(d); };
 
-// Startup LED Ring, Slider Guards and Animation Loop
-setTimeout(() => {
-  buildLedRing();
-  onRgbwInput();
-  renderLedRing();
-  bindSliderLockGuards();
-  startLedRingLiveAnimation();
-}, 200);
+function showChart() {
+  const box = $('chart'), meta = METRICS[S.metric], key = S.metric;
+  const pts = thin(S.climate.filter((p) => p && Number.isFinite(p[key])));
+  all('#metrics button').forEach((b) => press(b, b.dataset.metric === key));
+  box.replaceChildren();
+  $('chartTable').hidden = pts.length < 2;
+  if (pts.length < 2) { text('chartNote', 'Історія з\'явиться, коли лампа попрацює кілька хвилин.'); return; }
+  const W = box.clientWidth || box.parentElement.clientWidth, H = 210;
+  if (!W) return;
+  const vals = pts.map((p) => p[key]);
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  const step = meta.step.find((s) => (Math.max(hi - lo, s) / s) <= 4) || meta.step.at(-1);
+  let y0 = floor(lo / step) * step, y1 = Math.ceil(hi / step) * step;
+  if (y1 - y0 < step * 2) { y0 -= step; y1 += step; }
+  const L = 4, R = 44, T = 14, B = 28, t0 = pts[0].ts, t1 = pts.at(-1).ts;
+  const X = (ts) => L + ((ts - t0) / Math.max(1, t1 - t0)) * (W - L - R);
+  const Y = (v) => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
 
-function seekSpotify(e) {
-  if (!spotifyPlayback || !spotifyPlayback.duration_ms) return;
-  const container = document.getElementById('spProgressContainer');
-  if (!container) return;
-  const rect = container.getBoundingClientRect();
-  const clickX = e.clientX - rect.left;
-  const frac = Math.max(0, Math.min(1, clickX / rect.width));
-  const targetMs = Math.floor(frac * spotifyPlayback.duration_ms);
+  const svg = S_('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', tabindex: '0', 'aria-label': `${meta.name}: від ${num(lo, meta.digits)} до ${num(hi, meta.digits)}${meta.unit}` });
+  for (let v = y0; v <= y1 + 1e-6; v += step) {
+    svg.append(S_('line', { class: 'grid', x1: L, x2: W - R + 4, y1: Y(v), y2: Y(v) }));
+    svg.append(S_('text', { x: W, y: Y(v) + 4.5, 'text-anchor': 'end' }, num(v, step < 1 ? 1 : 0)));
+  }
+  // Підписи часу: рівні години або дні, з кроком під ширину
+  const unit = S.hours > 24 ? 86400 : 3600;
+  const every = Math.max(1, Math.ceil((t1 - t0) / unit / Math.max(2, floor((W - R) / 70)))) * unit;
+  const zone = new Date().getTimezoneOffset() * 60;
+  for (let ts = Math.ceil((t0 - zone) / every) * every + zone; ts <= t1; ts += every) {
+    const x = X(ts);
+    if (x < 18 || x > W - R - 6) continue;
+    const d = new Date(ts * 1000);
+    svg.append(S_('text', { x, y: H - 6, 'text-anchor': 'middle' }, S.hours > 24 ? `${DAYS_SHORT[d.getDay()]} ${d.getDate()}` : hhmm(d)));
+  }
+  // Лінія рветься там, де лампа була вимкнена
+  const gap = Math.max(1800, ((t1 - t0) / pts.length) * 3);
+  const runs = [[]];
+  pts.forEach((p, i) => { if (i && p.ts - pts[i - 1].ts > gap) runs.push([]); runs.at(-1).push(p); });
+  for (const run of runs) {
+    const line = run.map((p, i) => `${i ? 'L' : 'M'}${X(p.ts).toFixed(1)} ${Y(p[key]).toFixed(1)}`).join('');
+    if (run.length > 1) svg.append(S_('path', { class: 'area', d: `${line}L${X(run.at(-1).ts)} ${H - B}L${X(run[0].ts)} ${H - B}Z` }));
+    svg.append(S_('path', { class: 'curve', d: run.length > 1 ? line : `${line}h.01`, 'stroke-linejoin': 'round' }));
+  }
+  const cross = S_('line', { class: 'cross', y1: T, y2: H - B, visibility: 'hidden' });
+  const dot = S_('circle', { class: 'pt', r: 5, visibility: 'hidden' });
+  svg.append(cross, dot);
+  const tip = make('div', { className: 'tip', hidden: true });
+  box.append(svg, tip);
 
-  fetch('/api/v5/spotify/seek', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ position_ms: targetMs })
-  }).catch(() => {});
-
-  spotifyPlayback.progress_ms = targetMs;
-  spotifyPlayback.last_sync_ts = Date.now();
-  tickSpotifyProgress();
-}
-
-function previewMediaFile(event) {
-  const file = event.target.files && event.target.files[0];
-  const box = document.getElementById('mediaPreviewBox');
-  const img = document.getElementById('mediaPreviewImg');
-  if (!file || !box || !img) return;
-
-  const reader = new FileReader();
-  reader.onload = function(e) {
-    img.src = e.target.result;
-    box.style.display = 'block';
+  let at = pts.length - 1;
+  const point = (i) => {
+    at = clamp(i, 0, pts.length - 1);
+    const p = pts[at], x = X(p.ts);
+    cross.setAttribute('x1', x); cross.setAttribute('x2', x);
+    dot.setAttribute('cx', x); dot.setAttribute('cy', Y(p[key]));
+    [cross, dot].forEach((el) => el.setAttribute('visibility', 'visible'));
+    tip.hidden = false;
+    tip.textContent = `${num(p[key], meta.digits)}${meta.unit}, ${when(p.ts)}`;
+    const half = tip.offsetWidth / 2;
+    tip.style.left = clamp(x, half, W - half) + 'px';
   };
-  reader.readAsDataURL(file);
+  const hide = () => { tip.hidden = true; [cross, dot].forEach((el) => el.setAttribute('visibility', 'hidden')); };
+  const follow = (ev) => {
+    const ts = t0 + ((ev.clientX - box.getBoundingClientRect().left - L) / (W - L - R)) * (t1 - t0);
+    let best = 0;
+    pts.forEach((p, i) => { if (abs(p.ts - ts) < abs(pts[best].ts - ts)) best = i; });
+    point(best);
+  };
+  svg.addEventListener('pointermove', follow);
+  svg.addEventListener('pointerdown', follow);
+  svg.addEventListener('pointerleave', hide);
+  svg.addEventListener('focus', () => { if (svg.matches(':focus-visible')) point(at); });
+  svg.addEventListener('blur', hide);
+  svg.addEventListener('keydown', (ev) => {
+    const by = { ArrowLeft: -1, ArrowRight: 1, PageUp: -12, PageDown: 12 }[ev.key];
+    if (by) { ev.preventDefault(); point(at + by); }
+  });
+
+  const low = pts[vals.indexOf(lo)], high = pts[vals.indexOf(hi)];
+  text('chartNote', `Найменше ${num(lo, meta.digits)}${meta.unit} (${when(low.ts)}), найбільше ${num(hi, meta.digits)}${meta.unit} (${when(high.ts)}).`);
+  if ($('chartTable').open) showTable();
 }
+function showTable() {
+  const every = S.hours > 24 ? 6 * 3600 : 3600, rows = [];
+  let last = -Infinity;
+  for (const p of S.climate) if (p.ts - last >= every) { rows.push(p); last = p.ts; }
+  const cell = (tag, s) => make(tag, {}, s);
+  $('chartTable').querySelector('.table').replaceChildren(make('table', {},
+    make('thead', {}, make('tr', {}, ...['Час', 'Темп.', 'Волог.', 'Тиск'].map((s) => cell('th', s)))),
+    make('tbody', {}, ...rows.reverse().map((p) => make('tr', {}, cell('td', when(p.ts)), cell('td', num(p.t, 1) + '°'), cell('td', num(p.h) + '%'), cell('td', num(p.p)))))));
+}
+
+/* ═════ День: події ═════ */
+
+const loadEvents = () => api('/api/v5/calendar/events').then((d) => {
+  S.events = d.events || [];
+  S.calLinked = Boolean(d.is_linked);
+  if (d.next_event !== undefined) S.next = d.next_event;
+  showCalendarLink();
+  showEvents();
+  paintScreen();
+}).catch(() => {});
+
+function showCalendarLink() {
+  $('calConnect').hidden = S.calLinked;
+  text('setCal', S.calLinked ? 'Підключено' : 'Не підключено');
+  text('setCalBtn', S.calLinked ? 'Відключити' : 'Підключити');
+}
+function dayTitle(d) {
+  const today = new Date(), tomorrow = new Date(Date.now() + 864e5);
+  if (isoDay(d) === isoDay(today)) return 'Сьогодні';
+  if (isoDay(d) === isoDay(tomorrow)) return 'Завтра';
+  return `${DAYS_LONG[d.getDay()].replace(/^./, (c) => c.toUpperCase())}, ${d.getDate()} ${MONTHS[d.getMonth()]}`;
+}
+function showEvents() {
+  const list = $('events');
+  if (!S.events.length) { list.replaceChildren(make('li', { className: 'none' }, 'Найближчими днями вільно.')); return; }
+  const rows = [];
+  let day = '';
+  for (const ev of S.events) {
+    const at = ev.start_ts ? new Date(ev.start_ts * 1000) : null;
+    const title = at ? dayTitle(at) : 'Скоро';
+    if (title !== day) { rows.push(make('li', { className: 'day' }, title)); day = title; }
+    const name = ev.summary || 'Без назви';
+    const del = ev.id ? make('button', { type: 'button', className: 'round', title: 'Видалити', 'aria-label': `Видалити «${name}»`, on: { click: () => deleteEvent(ev, del) } }, svgIcon('trash')) : null;
+    rows.push(make('li', { className: ev.is_past ? 'past' : '' }, make('time', {}, ev.time || ev.start || ''), make('p', {}, name), del));
+  }
+  list.replaceChildren(...rows);
+}
+async function deleteEvent(ev, btn) {
+  if (!await ask({ title: 'Видалити подію?', text: ev.summary || '', yes: 'Видалити', danger: true })) return;
+  act(btn, async () => { await api(`/api/v5/calendar/events/${encodeURIComponent(ev.id)}`, { method: 'DELETE' }); await loadEvents(); });
+}
+async function connectCalendar(btn) {
+  const d = await act(btn, () => api('/api/v5/calendar/login'));
+  if (!d) return;
+  if (d.auth_url || d.url) { openExternal(d.auth_url || d.url); return; }
+  const url = await ask({
+    title: 'Посилання на календар',
+    text: 'Вхід через Google на сервері ще не налаштовано. Натомість можна вставити секретну адресу iCal: Google Календар, налаштування календаря, «Секретна адреса у форматі iCal».',
+    yes: 'Підключити', input: 'https://…/basic.ics',
+  });
+  if (url) act(btn, async () => {
+    const r = await api('/api/v5/calendar/ical', { method: 'POST', body: { url } });
+    toast(`Календар підключено: ${r.events_count} ${plural(r.events_count, 'подія', 'події', 'подій')}`);
+    loadEvents();
+  });
+}
+async function toggleCalendar(btn) {
+  if (!S.calLinked) { connectCalendar(btn); return; }
+  if (!await ask({ title: 'Відключити календар?', text: 'Події з Google зникнуть з лампи. Додані тут залишаться.', yes: 'Відключити', danger: true })) return;
+  act(btn, async () => { await api('/api/v5/calendar/disconnect', { method: 'POST' }); await loadEvents(); });
+}
+
+/* ═════ День: сон і таймер ═════ */
+
+const WEEK = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Нд'];
+function showAlarm() {
+  check($('alarmSwitch'), S.alarm.enabled);
+  if (!busy($('alarmTime'))) $('alarmTime').value = S.alarm.time;
+  all('#alarmDays button').forEach((b, i) => press(b, S.alarm.days.includes(i)));
+}
+function showQuiet() {
+  check($('quietSwitch'), S.quiet.enabled);
+  if (!busy($('quietStart'))) $('quietStart').value = S.quiet.start;
+  if (!busy($('quietEnd'))) $('quietEnd').value = S.quiet.end;
+}
+function saveAlarm(said) {
+  hold('alarm', 3000);
+  showAlarm();
+  debounced('alarm', async () => {
+    const d = await act(null, () => api('/api/v5/routine/alarm', { method: 'POST', body: S.alarm }));
+    holds.delete('alarm');
+    if (!d) { refresh(); return; }
+    S.alarm = { enabled: d.enabled, time: d.time, days: d.days };
+    showAlarm();
+    if (said) toast(d.enabled ? `Розбуджу о ${d.time}` : 'Будильник вимкнено');
+  }, 500);
+}
+function saveQuiet(said) {
+  hold('quiet', 3000);
+  showQuiet();
+  debounced('quiet', async () => {
+    const d = await act(null, () => api('/api/v5/routine/quiet-hours', { method: 'POST', body: S.quiet }));
+    holds.delete('quiet');
+    if (!d) { refresh(); return; }
+    S.quiet = { enabled: d.enabled, start: d.start, end: d.end };
+    showQuiet();
+    if (said) toast(d.enabled ? `Тиша з ${d.start} до ${d.end}` : 'Тихі години вимкнено');
+  }, 500);
+}
+
+const timerLeft = () => Math.max(0, Math.round(S.timer.paused || !S.timer.active ? S.timer.remaining_sec || 0 : (S.timerEnd - Date.now()) / 1000));
+let timerMin = 25;
+function applyTimer(t) {
+  if (!t || held('timer')) return;
+  S.timer = t;
+  S.timerEnd = Date.now() + (t.remaining_sec || 0) * 1000;
+  if (t.active) $('timerFold').open = true;
+  showTimer();
+}
+function showTimer() {
+  const t = S.timer, long = (sec) => (sec >= 3600 ? `${floor(sec / 3600)}:${pad(floor(sec / 60) % 60)}:${pad(floor(sec % 60))}` : mmss(sec));
+  text('timerTime', long(t.active ? timerLeft() : timerMin * 60));
+  text('timerBtn', t.active ? 'Зупинити' : 'Почати');
+  $('timerChips').hidden = Boolean(t.active);
+  text('timerNote', !t.active ? 'Для чаю, навчання чи духовки. У кінці лампа подзвонить.' : t.paused ? 'На паузі' : 'Відлік іде на екрані лампи');
+}
+async function toggleTimer(btn) {
+  if (!S.timer.active && S.online === false) { toast('Лампа не на зв\'язку, таймер нікому рахувати'); return; }
+  const d = await act(btn, () => api('/api/v5/timer', { method: 'POST', body: { minutes: S.timer.active ? 0 : timerMin } }));
+  if (!d) return;
+  holds.delete('timer');
+  applyTimer(d.timer);
+  hold('timer', 4000);
+}
+
+/* ═════ Перше налаштування ═════ */
+
+function showSetup(s) {
+  const left = [
+    !s.telegram && ['Telegram-бот', 'Наведи камеру на код на екрані лампи: повідомлення, гіфки й голосові з телефона.'],
+    !s.spotify && ['Spotify', 'Обкладинка пісні на екрані, світло в її кольорах.', connectSpotify],
+    !s.calendar && ['Google Календар', 'Найближча справа перед очима.', connectCalendar],
+  ].filter(Boolean);
+  $('setup').hidden = s.hidden || !left.length || S.role === 'viewer';
+  const key = left.map((r) => r[0]).join();
+  if (showSetup.key === key) return;
+  showSetup.key = key;
+  $('setupList').replaceChildren(...left.map(([name, why, go]) => make('div', { className: 'row' },
+    make('div', {}, make('b', {}, name), make('span', {}, why)),
+    go ? make('button', { type: 'button', className: 'btn', 'aria-label': 'Підключити ' + name, on: { click: (e) => go(e.currentTarget) } }, 'Підключити') : null)));
+}
+async function hideSetup(btn) {
+  if (await act(btn, () => api('/api/v5/setup/step/portal_tour', { method: 'POST', body: { status: 'done' } }))) $('setup').hidden = true;
+}
+
+/* ═════ Кілька ламп ═════ */
+
+function showLamps() {
+  const many = S.lamps.length > 1, current = S.lamps.find((l) => l.id === S.lamp) || S.lamps[0], key = JSON.stringify([S.lamp, S.lamps]);
+  text('lampsTitle', many ? 'Лампи' : 'Лампа');
+  if (showLamps.key === key) return;
+  showLamps.key = key;
+  $('lampName').hidden = many;
+  $('lampPick').hidden = !many;
+  text('lampName', current?.name || 'Лампа');
+  $('lampPick').replaceChildren(...S.lamps.map((l) => make('option', { value: l.id, selected: l.id === S.lamp }, l.name)));
+  $('lampList').replaceChildren(...S.lamps.map((l) => {
+    const name = make('button', { type: 'button', className: 'btn', on: { click: () => renameLamp(l, name) } }, 'Назвати');
+    const gone = many && l.id !== 'main' ? make('button', { type: 'button', className: 'round admin-only', 'aria-label': `Прибрати «${l.name}»`, title: 'Прибрати', on: { click: () => forgetLamp(l, gone) } }, svgIcon('trash')) : null;
+    return make('div', { className: 'row' }, make('div', {}, make('b', {}, l.name), make('span', { id: 'lamp-' + l.id }, '')), make('div', { className: 'stepper' }, name, gone));
+  }));
+  loadLamps();
+}
+async function loadLamps() {
+  const d = await api('/api/v5/lamps').catch(() => null);
+  d?.lamps.forEach((l) => {
+    const el = $('lamp-' + l.id);
+    if (el) el.textContent = l.online ? 'На зв\'язку' : l.seen_ago == null ? 'Ще не з\'являлась' : `Немає зв'язку ${ago(l.seen_ago)}`;
+  });
+}
+function pickLamp(id) {
+  if (id === S.lamp) return;
+  S.lamp = id;
+  store.set('lampId', id);
+  holds.clear();
+  Object.assign(S, { online: null, lastSeen: null, tele: {}, climate: [], timer: { active: false } });
+  setLink('Шукаю лампу…', '');
+  showTimer();
+  const old = ws;
+  ws = null;
+  old?.close();
+  refresh(true).then(openSocket);
+}
+async function renameLamp(lamp, btn) {
+  const name = await ask({ title: 'Як її назвати?', text: 'Назва допомагає розрізняти лампи в студії та сповіщеннях.', yes: 'Зберегти', input: 'Наприклад, Спальня', type: 'text', value: lamp.name, max: 32 });
+  if (name && name !== lamp.name && await act(btn, () => api(`/api/v5/lamps/${lamp.id}/name`, { method: 'POST', body: { name } }))) refresh();
+}
+async function forgetLamp(lamp, btn) {
+  if (!await ask({ title: `Прибрати «${lamp.name}»?`, text: 'Її історія та налаштування зникнуть. Якщо ця лампа знову вийде на зв\'язок, вона додасться як нова.', yes: 'Прибрати', danger: true })) return;
+  if (!await act(btn, () => api(`/api/v5/lamps/${lamp.id}`, { method: 'DELETE' }))) return;
+  if (S.lamp === lamp.id) pickLamp('main'); else refresh();
+}
+
+/* Захист: сервер сам перевіряє, що слабке місце, а що гаразд */
+async function loadGuard() {
+  if (S.role !== 'admin') return;
+  const d = await api('/api/v5/admin/security').catch(() => null);
+  $('guard').hidden = !d;
+  if (d) $('guardList').replaceChildren(...d.checks.map((c) => make('li', { className: 'row' + (c.ok ? '' : ' bad') }, svgIcon(c.ok ? 'ok' : 'warn'), make('div', {}, make('b', {}, c.text), c.hint ? make('span', {}, c.hint) : null))));
+}
+
+/* ═════ Ще ═════ */
+
+function showVoiceFields() {
+  const own = $('ttsProvider').value !== 'edge';
+  $('edgeRow').hidden = own;
+  $('cloneRow').hidden = $('keyRow').hidden = !own;
+}
+function showPresets(list) {
+  $('voicePresets').replaceChildren(...list.map((p) => {
+    const name = p.title || p.name;
+    const b = make('button', { type: 'button', on: { click: () => act(b, async () => { await api(`/api/v5/audio/preset/${encodeURIComponent(p.name)}/play`, { method: 'POST' }); toast('Лампа зараз це скаже'); }) } }, name);
+    return b;
+  }));
+}
+function ago(sec) {
+  if (sec < 3600) return `${floor(sec / 60)} хв`;
+  if (sec < 86400) return `${floor(sec / 3600)} год`;
+  const d = floor(sec / 86400);
+  return `${d} ${plural(d, 'день', 'дні', 'днів')}`;
+}
+function showFacts() {
+  const t = S.tele, facts = [['Прошивка', (t.fw || '').replace(/^v/, '').replace(/-.*/, '') || 'невідомо']];
+  if (t.rssi) facts.push(['Сигнал Wi-Fi', `${t.rssi > -60 ? 'сильний' : t.rssi > -72 ? 'добрий' : 'слабкий'} (${num(t.rssi)} дБм)`]);
+  if (t.up) facts.push(['Працює без перерви', ago(t.up)]);
+  if (S.role === 'admin') {
+    if (t.heap) facts.push(['Вільна пам\'ять', `${Math.round(t.heap / 1024)} КБ і ${num((t.psram_free || 0) / 1048576, 1)} МБ`]);
+    if (t.chip_t) facts.push(['Температура чипа', num(t.chip_t) + '°']);
+    if (t.rst) facts.push(['Останній перезапуск', t.rst]);
+    facts.push(['Обривів зв\'язку', String(t.ws_rec || 0)]);
+    if (t.fps) facts.push(['Плавність екрана', `${t.fps} ${plural(t.fps, 'кадр', 'кадри', 'кадрів')} за секунду, кадр ${num((t.f_ms || 0) + (t.p_ms || 0), 1)} мс`]);
+    if (t.ota_err) facts.push(['Оновлення не встало', t.ota_err]);
+  }
+  const key = JSON.stringify(facts);
+  if (showFacts.key === key) return;
+  showFacts.key = key;
+  $('facts').replaceChildren(...facts.map(([k, v]) => make('div', {}, make('dt', {}, k), make('dd', {}, v))));
+}
+
+async function togglePush(btn) {
+  await act(btn, async () => {
+    if (await Notification.requestPermission() !== 'granted') throw new Error('Браузер не дозволив сповіщення');
+    const reg = await navigator.serviceWorker.ready;
+    const { publicKey } = await api('/api/v5/push/vapid-key');
+    if (!publicKey) throw new Error('Сервер ще готує ключ. Спробуй за хвилину.');
+    const raw = atob((publicKey + '='.repeat((4 - (publicKey.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(raw, (c) => c.charCodeAt(0)) });
+    await api('/api/v5/push/subscribe', { method: 'POST', body: sub.toJSON() });
+    showPush(true);
+    toast('Сповіщення увімкнено');
+  });
+}
+function showPush(on) {
+  text('setPush', on ? 'Увімкнено на цьому пристрої' : 'Повідомлять, коли зникне зв\'язок із лампою.');
+  $('pushBtn').hidden = on;
+}
+
+const SYS = {
+  reboot: ['Перезапустити лампу?', 'Світло згасне секунд на п\'ятнадцять.', 'Перезапустити'],
+  start_ap: ['Увімкнути точку доступу?', 'Лампа відключиться від поточного Wi-Fi і створить свою мережу. Під\'єднайся до неї, щоб вибрати інший Wi-Fi.', 'Увімкнути'],
+  clear_cache: ['Очистити картинки в пам\'яті?', 'Лампа завантажить заставку заново. Гіфки в студії залишаться.', 'Очистити'],
+  rollback: ['Повернути попередню прошивку?', 'Лампа перезапуститься зі старішою версією.', 'Повернути'],
+};
+async function systemDo(action, btn) {
+  const [title, body, yes] = SYS[action];
+  if (!await ask({ title, text: body, yes, danger: action === 'rollback' })) return;
+  act(btn, async () => { await api('/api/v5/system/action', { method: 'POST', body: { action } }); toast('Команду передано'); });
+}
+async function updateServer(btn) {
+  const st = await act(btn, () => api('/api/v5/admin/server-update/status'));
+  if (!st) return;
+  if (!st.update_available) { toast('Уже найновіша версія'); return; }
+  if (!await ask({ title: 'Є нова версія', text: st.remote_message || '', yes: 'Оновити' })) return;
+  const ok = await act(btn, () => api('/api/v5/admin/server-update/apply', { method: 'POST' }));
+  if (ok) { toast('Оновлюю. Сторінка відкриється знову за кілька секунд.'); setTimeout(() => location.reload(), 6000); }
+}
+function saveLeds(btn) {
+  const n = (id, lo, hi) => clamp(parseInt($(id).value, 10) || 0, lo, hi);
+  const bottom_count = n('ledBottom', 1, 60), back_count = n('ledBack', 0, 60), front_offset = n('ledOffset', 0, 59), max_ma = n('ledMa', 500, 2500), reversed = isChecked($('ledReverse'));
+  S.bottom = bottom_count; S.back = back_count;
+  hold('led', 5000);
+  ringStale = true;
+  act(btn, async () => { cmd({ set_led_topology: true, bottom_count, back_count, front_offset, reversed, max_ma }, 'Збережено в лампі'); });
+}
+
+/* ═════ Розділи ═════ */
+
+const TABS = ['lamp', 'music', 'gifs', 'day', 'more'];
+function openTab(name, scroll = true) {
+  if (!TABS.includes(name)) name = 'lamp';
+  document.body.dataset.tab = name;
+  store.set('tab', name);
+  all('.tabs button').forEach((b) => (b.dataset.tab === name ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
+  all('.view').forEach((v) => { v.hidden = v.dataset.view !== name; });
+  if (scroll) scrollTo({ top: 0 });
+  ringStale = true;
+  lastSecond = 0;
+  paintScreen();
+  if (name === 'more' && signedIn) { loadLamps(); loadGuard(); }
+  if (name === 'day') { showChart(); if (signedIn) { refresh(true); loadEvents(); } }
+}
+
+/* ═════ Події інтерфейсу ═════ */
+
+function bind() {
+  const on = (id, ev, fn) => $(id).addEventListener(ev, fn);
+  all('.tabs button').forEach((b) => b.addEventListener('click', () => { tg()?.HapticFeedback?.selectionChanged?.(); openTab(b.dataset.tab); }));
+  all('input[type="range"]').forEach((el) => { paintRange(el); el.addEventListener('input', () => paintRange(el)); });
+
+  on('powerBtn', 'click', () => setMode(S.mode === OFF ? S.lastLit : OFF));
+  on('brt', 'input', (e) => {
+    S.brt = +e.target.value;
+    hold('brt');
+    text('brtOut', S.brt + '%');
+    ringStale = true;
+    tint();
+    throttled('brt', () => cmd({ brt_pct: S.brt }));
+  });
+  on('speed', 'input', (e) => { S.speed = +e.target.value; hold('speed'); store.set('speed', S.speed); throttled('speed', () => cmd({ speed: S.speed })); });
+  ['hue', 'sat', 'white'].forEach((id) => on(id, 'input', onColor));
+  all('#screenSeg button').forEach((b) => b.addEventListener('click', () => setScreen(+b.dataset.screen)));
+  all('#sleepChips button').forEach((b) => b.addEventListener('click', () => {
+    const min = +b.dataset.sleep;
+    all('#sleepChips button').forEach((x) => press(x, x === b));
+    hold('sleep', 4000);
+    cmd({ sleep: min }, min ? `Світло згасне за ${b.textContent}` : 'Таймер скасовано');
+  }));
+  on('dndBtn', 'click', async () => {
+    S.dnd = !S.dnd; hold('dnd'); showDnd();
+    const d = await act(null, () => api('/api/v5/dnd/toggle', { method: 'POST', body: { enabled: S.dnd } }));
+    if (d) toast(S.dnd ? 'Не турбувати: лампа мовчить і світить слабше' : 'Лампа знову зі звуком');
+    else { S.dnd = !S.dnd; showDnd(); }
+  });
+
+  on('msgForm', 'submit', (e) => {
+    e.preventDefault();
+    const msg = $('msgText').value.trim();
+    if (!msg) { $('msgText').focus(); return; }
+    cmd({ sender: 'Студія', msg }, 'Уже на екрані');
+    $('msgText').value = '';
+  });
+  on('speakBtn', 'click', (e) => {
+    const words = $('msgText').value.trim();
+    if (!words) { $('msgText').focus(); return; }
+    act(e.currentTarget, async () => {
+      await api(`/api/v1/audio/tts?text=${encodeURIComponent(words)}`, { method: 'POST' });
+      $('msgText').value = '';
+      toast('Лампа зараз це скаже');
+    });
+  });
+
+  all('[data-sp]').forEach((b) => b.addEventListener('click', () => spotifyDo(b.dataset.sp)));
+  on('seek', 'input', (e) => { hold('seeking', 1500); text('spPos', mmss(e.target.value / 1000)); });
+  on('seek', 'change', (e) => {
+    const position_ms = +e.target.value;
+    S.spotify.progress_ms = position_ms; S.spotifyAt = Date.now();
+    holds.delete('seeking'); hold('seek', 2000);
+    act(null, () => api('/api/v5/spotify/seek', { method: 'POST', body: { position_ms } }));
+  });
+  on('spLight', 'click', () => setMode(S.mode === SPOTIFY ? 0 : SPOTIFY));
+  on('spShow', 'click', () => { setScreen(2); toast('Платівка на екрані лампи'); });
+  all('#viewSeg button').forEach((b) => b.addEventListener('click', () => {
+    S.spView = +b.dataset.viewStyle;
+    hold('spView');
+    showSpView();
+    cmd({ sp_view: S.spView }, S.spView ? 'На лампі буде обкладинка' : 'На лампі буде платівка');
+  }));
+  on('spConnect', 'click', (e) => connectSpotify(e.currentTarget));
+  on('setSpotifyBtn', 'click', (e) => toggleSpotifyLink(e.currentTarget));
+
+  on('vol', 'input', (e) => { const volume = +e.target.value; hold('vol'); text('volOut', String(volume)); throttled('vol', () => cmd({ volume })); });
+  on('muteBtn', 'click', () => { S.muted = !S.muted; hold('muted'); showSound(); cmd({ muted: S.muted }); });
+  on('beepSwitch', 'click', () => { S.beep = !S.beep; hold('beep'); showSound(); cmd({ touch_beep: S.beep }); });
+
+  on('gifFile', 'change', (e) => pickGif(e.target.files[0]));
+  on('gifCancel', 'click', () => { pickGif(null); $('gifFile').click(); });
+  on('gifForm', 'submit', (e) => { e.preventDefault(); sendGif(); });
+  const drop = $('gifForm');
+  ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', (e) => pickGif(e.dataTransfer.files[0]));
+  on('gifStop', 'click', () => {
+    cmd({ stop_media: true });
+    if (S.saver) cmd({ clear_saver: true });
+    S.saver = '';
+    galleryKey = '';
+    showGallery();
+    setScreen(0);
+  });
+
+  all('#metrics button').forEach((b) => b.addEventListener('click', () => { S.metric = b.dataset.metric; showChart(); }));
+  all('#rangeSeg button').forEach((b) => b.addEventListener('click', () => {
+    S.hours = +b.dataset.hours;
+    all('#rangeSeg button').forEach((x) => press(x, x === b));
+    refresh(true);
+  }));
+  on('chartTable', 'toggle', () => { if ($('chartTable').open) showTable(); });
+
+  $('evDate').value = $('evDate').min = isoDay(new Date());
+  on('eventForm', 'submit', (e) => {
+    e.preventDefault();
+    const summary = $('evTitle').value.trim();
+    if (!summary) { $('evTitle').focus(); return; }
+    act(e.submitter, async () => {
+      await api('/api/v5/calendar/events', { method: 'POST', body: { summary, time_str: $('evTime').value || '12:00', date_str: $('evDate').value || null } });
+      $('evTitle').value = '';
+      toast('Подію додано');
+      await loadEvents();
+    });
+  });
+  on('calConnect', 'click', (e) => connectCalendar(e.currentTarget));
+  on('setCalBtn', 'click', (e) => toggleCalendar(e.currentTarget));
+
+  $('alarmDays').replaceChildren(...WEEK.map((name, i) => make('button', { type: 'button', on: { click: () => {
+    S.alarm.days = S.alarm.days.includes(i) ? S.alarm.days.filter((d) => d !== i) : [...S.alarm.days, i].sort();
+    saveAlarm(false);
+  } } }, name)));
+  on('alarmSwitch', 'click', () => { S.alarm.enabled = !S.alarm.enabled; saveAlarm(true); });
+  on('alarmTime', 'change', (e) => { if (e.target.value) { S.alarm.time = e.target.value; saveAlarm(S.alarm.enabled); } });
+  on('quietSwitch', 'click', () => { S.quiet.enabled = !S.quiet.enabled; saveQuiet(true); });
+  on('quietStart', 'change', (e) => { if (e.target.value) { S.quiet.start = e.target.value; saveQuiet(S.quiet.enabled); } });
+  on('quietEnd', 'change', (e) => { if (e.target.value) { S.quiet.end = e.target.value; saveQuiet(S.quiet.enabled); } });
+  on('briefBtn', 'click', (e) => act(e.currentTarget, async () => {
+    const d = await api('/api/v5/routine/morning-brief', { method: 'POST' });
+    $('briefText').textContent = new DOMParser().parseFromString(String(d.brief || ''), 'text/html').body.textContent.trim();
+    $('briefText').hidden = false;
+  }));
+  all('#timerChips button').forEach((b) => b.addEventListener('click', () => {
+    timerMin = +b.dataset.min;
+    all('#timerChips button').forEach((x) => press(x, x === b));
+    showTimer();
+  }));
+  on('setupHide', 'click', (e) => hideSetup(e.currentTarget));
+  on('timerBtn', 'click', (e) => toggleTimer(e.currentTarget));
+  on('lampPick', 'change', (e) => pickLamp(e.target.value));
+
+  const turn = (deg) => {
+    deg = ((deg % 360) + 360) % 360;
+    hold('angle');
+    setRange('angle', deg);
+    text('angleOut', deg + '°');
+    throttled('angle', () => cmd({ screen_angle: deg }));
+  };
+  on('angle', 'input', (e) => turn(+e.target.value));
+  all('[data-turn]').forEach((b) => b.addEventListener('click', () => turn(+$('angle').value + +b.dataset.turn)));
+
+  on('voiceForm', 'input', () => hold('voice', 60000));
+  on('ttsProvider', 'change', showVoiceFields);
+  on('voiceForm', 'submit', (e) => {
+    e.preventDefault();
+    act(e.submitter, async () => {
+      const provider = $('ttsProvider').value, own = provider !== 'edge';
+      await api('/api/v5/audio/voice-config', { method: 'POST', body: {
+        provider, voice_name: $('edgeVoice').value, voice_id: own ? $('cloneId').value.trim() : null, api_key: own ? $('cloneKey').value.trim() || null : null,
+      } });
+      $('cloneKey').value = '';
+      holds.delete('voice');
+      toast('Голос збережено');
+    });
+  });
+  on('personaForm', 'input', () => hold('persona', 60000));
+  on('personaForm', 'submit', (e) => {
+    e.preventDefault();
+    act(e.submitter, async () => {
+      await api('/api/v5/ai/persona', { method: 'POST', body: { persona_name: $('aiName').value.trim() || 'Помічник', system_prompt: $('aiPrompt').value.trim(), temperature: 0.7 } });
+      holds.delete('persona');
+      toast('Характер збережено');
+    });
+  });
+  on('aiTry', 'click', (e) => act(e.currentTarget, async () => {
+    const d = await api('/api/v1/ai/briefing', { method: 'POST', body: { custom_note: '', speak: true } });
+    $('aiAnswer').textContent = d.ai_forecast || d.screen_text || d.reply || 'Лампа вже говорить.';
+    $('aiAnswer').hidden = false;
+  }));
+  on('pushBtn', 'click', (e) => togglePush(e.currentTarget));
+
+  // Адміністратор
+  on('queueClear', 'click', (e) => act(e.currentTarget, async () => { await api('/api/v5/queue/clear', { method: 'POST' }); showQueue(0); }));
+  all('[data-sys]').forEach((b) => b.addEventListener('click', () => systemDo(b.dataset.sys, b)));
+  on('srvUpdate', 'click', (e) => updateServer(e.currentTarget));
+  on('srvBackup', 'click', (e) => act(e.currentTarget, async () => { await api('/api/v5/admin/backup-telegram', { method: 'POST' }); toast('Копію надіслано в Telegram'); }));
+  on('srvHealth', 'click', (e) => act(e.currentTarget, async () => {
+    const d = await api('/api/v5/admin/health-report');
+    $('healthBox').textContent = typeof d.report === 'string' ? d.report.replace(/<[^>]+>/g, '') : JSON.stringify(d.report, null, 2);
+    $('healthBox').hidden = false;
+  }));
+  on('pushTest', 'click', (e) => act(e.currentTarget, async () => {
+    const { delivered_count: n } = await api('/api/v5/push/test', { method: 'POST' });
+    toast(n ? `Надіслано на ${n} ${plural(n, 'пристрій', 'пристрої', 'пристроїв')}` : 'Ще ніхто не увімкнув сповіщення');
+  }));
+  on('ledFold', 'toggle', () => $('stage').classList.toggle('calibrating', $('ledFold').open));
+  on('ledFold', 'input', () => hold('led', 60000));
+  on('ledMa', 'input', (e) => text('ledMaOut', e.target.value));
+  on('ledReverse', 'click', (e) => { hold('led', 60000); check(e.currentTarget, !isChecked(e.currentTarget)); });
+  on('ledSave', 'click', (e) => saveLeds(e.currentTarget));
+  on('silentForm', 'submit', (e) => {
+    e.preventDefault();
+    const message = $('silentText').value.trim();
+    if (message) act(e.submitter, async () => { await api('/api/v5/admin/routine/silent-push', { method: 'POST', body: { message } }); $('silentText').value = ''; toast('Повідомлення надіслано без звуку'); });
+  });
+  on('birthdayBtn', 'click', async (e) => {
+    const btn = e.currentTarget;
+    const name = await ask({ title: 'Кого вітаємо?', text: 'Лампа засяє святково й напише «З днем народження, …!», а в Telegram прийде привітання.', yes: 'Привітати', input: 'Ім\'я, наприклад Оленку', type: 'text', value: store.get('birthday', ''), max: 18 });
+    if (name) {
+      store.set('birthday', name);
+      act(btn, async () => { await api('/api/v5/admin/routine/birthday-celebration', { method: 'POST', body: { name } }); toast('Свято почалося'); });
+    }
+  });
+  on('resetBtn', 'click', async (e) => {
+    const btn = e.currentTarget;
+    if (await ask({ title: 'Скинути тестові дані?', text: 'Spotify і Google Календар відключаться, а тестові події та історія клімату зникнуть назавжди. Гіфки, звуки й характер помічника залишаться.', yes: 'Скинути', danger: true })) {
+      act(btn, async () => { await api('/api/v5/admin/sandbox-reset', { method: 'POST' }); toast('Готово, лампа як нова'); refresh(true); loadEvents(); });
+    }
+  });
+
+  on('logoutBtn', 'click', () => act(null, async () => {
+    await api('/api/v5/auth/logout', { method: 'POST' });
+    try { Object.keys(localStorage).filter((k) => k.startsWith('lamp.')).forEach((k) => localStorage.removeItem(k)); } catch { /* немає доступу */ }
+    location.reload();
+  }));
+  $('loginModal').addEventListener('cancel', (e) => e.preventDefault());
+  on('loginForm', 'submit', async (e) => {
+    e.preventDefault();
+    const btn = e.submitter || $('loginForm').querySelector('button');
+    btn.disabled = true;
+    $('loginError').hidden = true;
+    try {
+      const res = await fetch('/api/v5/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('loginPwd').value }) });
+      if (!res.ok) throw new Error(res.status === 429 ? 'Забагато спроб. Зачекай кілька хвилин.' : 'Пароль не підійшов');
+      $('loginPwd').value = '';
+      $('loginModal').close();
+      enter();
+    } catch (err) {
+      $('loginError').textContent = err.message === 'Failed to fetch' ? 'Немає зв\'язку із сервером' : err.message;
+      $('loginError').hidden = false;
+      $('loginPwd').select();
+    } finally { btn.disabled = false; }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { clearTimeout(wsTimer); if (ws) { ws.close(); ws = null; } return; }
+    ringStale = true;
+    lastSecond = 0;
+    wsDelay = 1500;
+    if (signedIn) { refresh(); openSocket(); }
+  });
+  addEventListener('resize', () => { ringStale = true; lastSecond = 0; debounced('resize', showChart, 150); });
+}
+
+/* ═════ Старт ═════ */
+
+async function enter() {
+  signedIn = true;
+  if (!await refresh(true)) { if (signedIn) { setLink('Немає зв\'язку із сервером', 'off'); setTimeout(enter, 5000); } return; }
+  openSocket();
+  loadEvents();
+  loadGuard();
+}
+
+function loadTelegram() {
+  return new Promise((done) => {
+    const s = make('script', { src: 'https://telegram.org/js/telegram-web-app.js', async: true });
+    s.onload = s.onerror = () => done();
+    document.head.append(s);
+  });
+}
+
+async function boot() {
+  buildModes();
+  buildSwatches();
+  bind();
+  showColor();
+  setRange('speed', S.speed);
+  const cached = store.get('state');
+  if (cached) { applyState(cached); S.online = null; }
+  showLight();
+  showAlarm(); showQuiet(); showTimer(); showSpView(); showSpotify(); showCalendarLink(); showEvents(); showFacts(); showSound();
+  openTab(store.get('tab', 'lamp'), false);
+  setLink('Шукаю лампу…', '');
+  requestAnimationFrame(frame);
+  document.fonts?.ready.then(() => { lastSecond = 0; });
+
+  const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !inTelegram;
+  $('pushRow').hidden = !canPush;
+  if ('serviceWorker' in navigator && !inTelegram) {
+    navigator.serviceWorker.register('/sw.js').then(async (reg) => { if (canPush) showPush(Boolean(await reg.pushManager.getSubscription())); }).catch(() => {});
+  }
+
+  if (inTelegram) {
+    await loadTelegram();
+    const app = tg();
+    if (app?.initData) {
+      app.ready(); app.expand();
+      app.setHeaderColor?.('#1b1714'); app.setBackgroundColor?.('#1b1714'); app.setBottomBarColor?.('#1b1714');
+      app.disableVerticalSwipes?.();
+      $('logoutBtn').hidden = true;
+      try {
+        await api('/api/v5/auth/tg-webapp', { method: 'POST', body: { init_data: app.initData } });
+      } catch (err) { setLink(err.message, 'off'); return; }
+    }
+  }
+  enter();
+  // Сокет сам приносить зміни; рідке опитування ловить «лампа зникла» і час без сокета
+  setInterval(() => {
+    if (document.hidden || !signedIn) return;
+    if (wsReady()) wsSend({ action: 'get_state' });
+    else { refresh(); openSocket(); }
+  }, 20000);
+  setInterval(() => { if (!document.hidden && signedIn) loadEvents(); }, 120000);
+}
+boot();

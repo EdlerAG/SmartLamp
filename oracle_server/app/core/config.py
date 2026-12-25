@@ -39,7 +39,7 @@ def _resolve_ram_cache_dir(fallback_storage: str) -> str:
 @dataclass(frozen=True, slots=True)
 class Settings:
     PROJECT_NAME: str = "SmartLamp Sovereign Cloud"
-    VERSION: str = "8.0.0"
+    VERSION: str = "8.2.0"
 
     # Безпека та мережа
     APP_ENV: str = os.getenv("APP_ENV", "development").lower()
@@ -54,12 +54,12 @@ class Settings:
     # Telegram
     TG_BOT_TOKEN: str = os.getenv("TG_BOT_TOKEN", "")
     TG_ADMIN_ID: str = os.getenv("TG_ADMIN_ID", "")
-    TG_GIRL_ID: str = os.getenv("TG_GIRL_ID", "1294097414")
+    TG_GIRL_ID: str = os.getenv("TG_GIRL_ID", "")
     ALLOWED_ADMIN_IDS: tuple[str, ...] = tuple(
-        sorted({x.strip() for x in os.getenv("ALLOWED_ADMIN_IDS", os.getenv("TG_ADMIN_ID", "1047202957")).split(",") if x.strip()})
+        sorted({x.strip() for x in os.getenv("ALLOWED_ADMIN_IDS", os.getenv("TG_ADMIN_ID", "")).split(",") if x.strip()})
     )
     ALLOWED_USER_IDS: tuple[str, ...] = tuple(
-        sorted({x.strip() for x in os.getenv("ALLOWED_USER_IDS", os.getenv("TG_GIRL_ID", "1294097414,1334785533")).split(",") if x.strip()})
+        sorted({x.strip() for x in os.getenv("ALLOWED_USER_IDS", os.getenv("TG_GIRL_ID", "")).split(",") if x.strip()})
     )
     SERVER_MANAGES_BOT: bool = os.getenv("SERVER_MANAGES_BOT", "true").lower() == "true"
 
@@ -68,7 +68,7 @@ class Settings:
     SPOTIFY_CLIENT_SECRET: str = os.getenv("SPOTIFY_CLIENT_SECRET", "")
     SPOTIFY_REDIRECT_URI: str = os.getenv("SPOTIFY_REDIRECT_URI", "")
 
-    # Google Calendar OAuth2 (v5.0 Особистий Календар Насті)
+    # Google Calendar OAuth2
     GOOGLE_CLIENT_ID: str = os.getenv("GOOGLE_CLIENT_ID", "")
     GOOGLE_CLIENT_SECRET: str = os.getenv("GOOGLE_CLIENT_SECRET", "")
     GOOGLE_REDIRECT_URI: str = os.getenv("GOOGLE_REDIRECT_URI", "")
@@ -93,7 +93,7 @@ class Settings:
     DB_PATH: str = os.path.join(STORAGE_DIR, "magicbox_v5.db")
     FIRMWARE_PATH: str = os.path.join(STORAGE_DIR, "ota", "latest_firmware.bin")
     STICKERS_DIR: str = os.path.join(STORAGE_DIR, "stickers")   # Кастомні наліпки та .mbx гіфки
-    SOUNDS_DIR: str = os.path.join(STORAGE_DIR, "sounds")       # Кастомні MP3 звуки реакцій та голосові замітки
+    SOUNDS_DIR: str = os.path.join(STORAGE_DIR, "sounds")       # Свої MP3-звуки та голосові замітки
 
     # Надшвидкий буфер у RAM (/dev/shm) для активних стрімів та інфографіки
     RAM_MEDIA_DIR: str = _resolve_ram_cache_dir(STORAGE_DIR)
@@ -118,6 +118,13 @@ for _folder in (
     settings.RAM_MEDIA_DIR,
 ):
     os.makedirs(_folder, exist_ok=True)
+
+
+def weak_secrets() -> tuple[bool, bool]:
+    """(слабкий ключ лампи, слабкий пароль студії): стандартні з прикладів або надто короткі."""
+    examples = {"smartlamp-secret-key", "change-me-secret-key", "change-me-password", "0511"}
+    return (settings.API_KEY in examples or len(settings.API_KEY) < 16,
+            settings.DASHBOARD_PASSWORD in examples or len(settings.DASHBOARD_PASSWORD) < 10)
 
 
 def validate_security_keys() -> None:

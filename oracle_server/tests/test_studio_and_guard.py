@@ -1,0 +1,104 @@
+"""Обкладинка на весь екран, вигляд музики на лампі та перевірка захисту у студії."""
+import dataclasses
+import io
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.core.config import settings
+from app.core.events import realtime_hub
+from app.services.database_service import db_service
+from app.services.spotify_service import spotify_service
+from app.services.state_service import state_service
+from main import app
+
+LAMP = {"X-Device-Key": settings.API_KEY}
+TELEMETRY = {"t": 21.5, "h": 45, "p": 748.0, "m": 0, "scr": 0}
+
+
+@pytest.fixture()
+def client():
+    state_service.clear_queue()
+    return TestClient(app)
+
+
+def session(role):
+    db_service.create_session(f"guard-{role}", role=role, duration_sec=600)
+    return {"Cookie": f"mb_session=guard-{role}"}
+
+
+def picture(colour):
+    out = io.BytesIO()
+    Image.new("RGB", (64, 64), colour).save(out, "PNG")
+    return out.getvalue()
+
+
+def test_cover_fills_the_round_screen_in_the_lamps_colour_format():
+    raw = spotify_service._create_cover_bytes(picture((255, 0, 0)))
+    assert len(raw) == 240 * 240 * 2
+    middle = (120 * 240 + 120) * 2
+    assert raw[middle] >> 3 == 31 and raw[middle + 1] & 31 == 0      # RGB565, старший байт перший: чистий червоний
+
+
+def test_cover_is_only_for_the_lamp(client):
+    assert client.get("/api/v5/spotify/cover.rgb565?t=x").status_code in (401, 403)
+
+
+def test_music_view_is_remembered_and_repeated_to_the_lamp(client):
+    try:
+        assert client.post("/api/v5/command", json={"sp_view": 1}, headers=LAMP).status_code == 200
+        assert client.post("/api/v5/box/sync", json=TELEMETRY, headers=LAMP).json()["sp_view"] == 1
+        assert client.get("/api/v5/state", headers=session("owner")).json()["spotify_view"] == 1
+        # Лампа перезапустилася й нічого не пам'ятає: сервер нагадає
+        assert client.post("/api/v5/box/sync", json=TELEMETRY, headers=LAMP).json()["sp_view"] == 1
+    finally:
+        db_service.set_setting("spotify_view", 0)
+    assert client.post("/api/v5/command", json={"sp_view": 7}, headers=LAMP).status_code == 422
+
+
+def test_guard_names_weak_spots_only_to_the_admin(client, monkeypatch):
+    assert client.get("/api/v5/admin/security", headers=session("owner")).status_code == 403
+    monkeypatch.setattr("app.api.endpoints_control.weak_secrets", lambda: (False, True))
+    client.post("/api/v5/box/sync", json={**TELEMETRY, "sig": 0}, headers=LAMP)
+    checks = client.get("/api/v5/admin/security", headers=session("admin")).json()["checks"]
+    bad = {c["text"] for c in checks if not c["ok"]}
+    assert {"Пароль студії простий", "Лампа прийме будь-яку прошивку", "Студія відкрита без HTTPS"} <= bad
+    assert all(c["hint"] for c in checks if not c["ok"])
+
+    monkeypatch.setattr("app.api.endpoints_control.weak_secrets", lambda: (False, False))
+    client.post("/api/v5/box/sync", json={**TELEMETRY, "sig": 1}, headers=LAMP)
+    good = {c["text"] for c in client.get("/api/v5/admin/security", headers=session("admin")).json()["checks"] if c["ok"]}
+    assert {"Пароль студії надійний", "Лампа приймає лише підписану прошивку"} <= good
+
+
+def test_guard_never_shows_the_secrets_themselves(client):
+    text = client.get("/api/v5/admin/security", headers=session("admin")).text
+    assert settings.API_KEY not in text and settings.DASHBOARD_PASSWORD not in text
+
+
+def test_guard_knows_whether_the_lamp_line_is_encrypted(client):
+    with client.websocket_connect("/ws/box", headers=LAMP) as ws:
+        ws.receive_text()
+        assert realtime_hub.link.secure is False
+    with client.websocket_connect("/ws/box", headers={**LAMP, "X-Forwarded-Proto": "https"}) as ws:
+        ws.receive_text()
+        assert realtime_hub.link.secure is True
+
+
+def test_setup_card_hides_when_asked(client):
+    owner = session("owner")
+    db_service.update_setup_step("portal_tour", "pending")
+    assert client.get("/api/v5/state", headers=owner).json()["setup"]["hidden"] is False
+    client.post("/api/v5/setup/step/portal_tour", json={"status": "done"}, headers=owner)
+    assert client.get("/api/v5/state", headers=owner).json()["setup"]["hidden"] is True
+
+
+def test_password_may_be_ukrainian(client, monkeypatch):
+    """compare_digest не приймає кирилиці: раніше такий пароль давав помилку сервера замість відповіді."""
+    login = "/api/v5/auth/login"
+    monkeypatch.setattr("app.api.endpoints_control.settings", dataclasses.replace(settings, DASHBOARD_PASSWORD="тепле світло"))
+    assert client.post(login, json={"password": "не той"}).status_code == 401
+    assert client.post(login, json={"password": "тепле світло"}).status_code == 200
+    client.cookies.clear()
+    assert client.get("/api/v5/state", headers={"X-Device-Key": "ключ".encode()}).status_code == 401

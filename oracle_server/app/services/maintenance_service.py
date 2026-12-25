@@ -1,11 +1,12 @@
 # Файл: oracle_server/app/services/maintenance_service.py
+import asyncio
 import os
 import sqlite3
 import datetime
-from typing import Dict, Any, Optional
-import httpx
+from typing import Any, Dict, Optional
 
 from app.core.config import settings
+from app.core.lamp import current_lamp
 from app.core.logger import logger
 from app.core.memory_guard import memory_guard
 from app.services.database_service import db_service
@@ -154,21 +155,21 @@ class MaintenanceService:
                 clim = conn.execute(
                     "SELECT MIN(temp) as min_t, MAX(temp) as max_t, AVG(temp) as avg_t, "
                     "AVG(hum) as avg_h, AVG(pres) as avg_p FROM climate_history "
-                    "WHERE ts >= ? AND ts <= ?",
-                    (start_ts, end_ts),
+                    "WHERE lamp = ? AND ts >= ? AND ts <= ?",
+                    (current_lamp(), start_ts, end_ts),
                 ).fetchone()
 
                 # 2. Відключення світла за добу
                 outg = conn.execute(
                     "SELECT COUNT(*) as cnt, COALESCE(SUM(duration_sec), 0) as sec "
-                    "FROM power_outages WHERE disconnected_at >= ? AND disconnected_at <= ?",
-                    (start_ts, end_ts),
+                    "FROM power_outages WHERE lamp = ? AND disconnected_at >= ? AND disconnected_at <= ?",
+                    (current_lamp(), start_ts, end_ts),
                 ).fetchone()
 
                 # 3. Ребути плати за добу
                 reboots = conn.execute(
-                    "SELECT COUNT(*) as cnt FROM event_log WHERE category = 'boot' AND ts >= ? AND ts <= ?",
-                    (float(start_ts), float(end_ts)),
+                    "SELECT COUNT(*) as cnt FROM event_log WHERE lamp = ? AND category = 'boot' AND ts >= ? AND ts <= ?",
+                    (current_lamp(), float(start_ts), float(end_ts)),
                 ).fetchone()
 
             rollup_data = {

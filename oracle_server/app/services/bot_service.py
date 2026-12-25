@@ -1,14 +1,15 @@
-import html
 import os
 import time
 import datetime
 import orjson
 import asyncio
 import re
-from typing import Optional, Dict, Any, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from app.core.logger import logger
 from app.core.config import settings
+from app.core.lamp import MAIN_LAMP, for_lamp
+from app.core.security import sign_box_url
 from app.core.http_client import http_pool
 from app.core.memory_guard import memory_guard
 from app.services.database_service import db_service
@@ -24,6 +25,7 @@ from app.services.google_calendar_service import google_calendar_service
 from app.services.server_updater import server_updater
 from app.services.ota_service import ota_service
 from app.services.setup_service import setup_service
+from app.services.lamp_service import lamp_service
 
 
 def _build_admin_kb(web_btn: Dict[str, Any]) -> Dict[str, Any]:
@@ -34,7 +36,7 @@ def _build_admin_kb(web_btn: Dict[str, Any]) -> Dict[str, Any]:
                 {"text": "🎛 Головний пульт"},
                 {"text": "💡 Освітлення"},
             ],
-            [{"text": "🎵 Spotify"}, {"text": "⏱ Фокус Pomodoro"}, {"text": "📊 Клімат кімнати"}],
+            [{"text": "🎵 Spotify"}, {"text": "⏱ Таймер"}, {"text": "📊 Клімат кімнати"}],
             [{"text": "📅 Календар & Розклад"}, {"text": "🌙 Режим DND"}, {"text": "🔊 Гучність & Звук"}],
             [{"text": "🩺 Діагностика лампи"}, {"text": "🔄 Оновити сервер"}, {"text": "📌 Інструкція"}],
         ],
@@ -50,58 +52,36 @@ def _build_girl_kb(web_btn: Dict[str, Any]) -> Dict[str, Any]:
                 {"text": "🎛 Головний пульт"},
                 {"text": "💡 Освітлення"},
             ],
-            [{"text": "🎵 Spotify"}, {"text": "⏱ Фокус Pomodoro"}, {"text": "📊 Клімат кімнати"}],
+            [{"text": "🎵 Spotify"}, {"text": "⏱ Таймер"}, {"text": "📊 Клімат кімнати"}],
             [{"text": "📅 Календар & Розклад"}, {"text": "🌙 Режим DND"}, {"text": "🔊 Гучність & Звук"}],
             [{"text": "🌤 Прогноз погоди"}, {"text": "📌 Інструкція"}],
         ],
         "resize_keyboard": True,
     }
 
-GUIDE_TEXT = """🪄 <b>ІНСТРУКЦІЯ SMARTLAMP SOVEREIGN v5.5</b>
-━━━━━━━━━━━━━━━━━━
-Твоя розумна шкатулка SmartLamp — це автономний центр затишку, світла, музики та мікроклімату кімнати:
+GUIDE_TEXT = """<b>Що вміє лампа</b>
 
-💡 <b>СВІТЛО ТА РЕЖИМИ</b>
-• 12 затишних атмосферних режимів (Теплий бурштин, Захід сонця, Жива свічка, Північне сяйво, Океанський бриз та ін.)
-• Розумна авто-яскравість (підлаштовується під освітленість у кімнаті) або ручний вибір.
-• Таймер автоматичного вимкнення світла перед сном (15, 30, 60 хв).
+<b>Просто надішли сюди</b>
+• Текст: з'явиться на екрані лампи
+• Голосове: лампа його програє
+• Гіфку або фото: покаже на екрані, можна лишити заставкою
+• <code>14:30 Семінар</code> чи <code>Завтра 11:00 Іспит</code>: додасть у розклад
 
-📊 <b>МІКРОКЛІМАТ ТА БЛЕКАУТИ</b>
-• Високоточні сенсори SHT31 та BMP280: температура, вологість та атмосферний тиск із трендом.
-• <b>«Чорна скринька» телеметрії</b>: якщо вимикається світло або Wi-Fi, шкатулка автономно записує показання в пам'ять, а при появі зв'язку виливає повний графік на сервер без прогалин!
-• Графік за 24 години генерується в 1 клік кнопкою «📈 Графік».
+<b>Кнопки на лампі</b>
+• Зверху: інше світло. Довго: вимкнути
+• Ліворуч: наступний екран. Довго: нічний режим або таймер
+• Праворуч: яскравість. Під час музики: наступна пісня
+• Обидва боки 10 секунд: обрати інший Wi-Fi
 
-🎵 <b>SPOTIFY VINYL HUB</b>
-• Вініловий плеєр обертається на круглому дисплеї з живою обкладинкою треку.
-• Підсвітка <b>AmbiLight</b> автоматично підлаштовує колір під колір обкладинки поточної пісні!
-
-⏱ <b>ФОКУС ТА НАВЧАННЯ (POMODORO)</b>
-• Режими фокусу 15, 25, 45 або 60 хвилин.
-• На круглому дисплеї з'являється елегантний хорологічний циферблат відліку, лампа приглушує зайві звуки та вмикає м'яке робоче світло.
-
-📅 <b>КАЛЕНДАР ТА РОЗКЛАД</b>
-• Щоб додати подію на екран лампи, просто напиши в чат:
-  <code>14:30 Семінар</code> або <code>Завтра 11:00 Іспит</code>.
-• Найближча подія автоматично відображається на дисплеї шкатулки!
-
-🖼 <b>АНІМАЦІЇ, ЗАСТАВКИ ТА ФОТО</b>
-• Надішли будь-яку GIF-анімацію або фотографію в цей чат — і вона миттєво відтвориться на круглому дисплеї!
-• Можна встановити її постійною заставкою або за таймером.
-
-🎙 <b>ГОЛОСОВІ ПОВІДОМЛЕННЯ</b>
-• Надішли голосове повідомлення в цей чат — і лампа відтворить його через вбудований динамік!
-
-🌙 <b>РЕЖИМ DND (ТИХА НІЧ)</b>
-• Повна тиша: динамік стає на MUTE, кліки вимикаються, світло переходить у нічник.
-
-📱 <b>SMART STUDIO (MINI APP)</b>
-• Натискай кнопку <b>«📱 Web Studio»</b> у головному пульті або біля меню, щоб відкрити інтерактивну панель керування прямо в Telegram!
-━━━━━━━━━━━━━━━━━━
-<i>Натисни «🎛 Головний пульт» нижче, щоб відкрити панель керування.</i>"""
+<b>Корисне</b>
+• /timer таймер, до трьох годин
+• /lamp вибрати лампу, якщо їх кілька
+• /setup Spotify, календар і тиша вночі
+• Студія: усе керування на одній сторінці, кнопка внизу"""
 
 
 class TelegramBotService:
-    __slots__ = ("last_update_id", "synced", "webhook_cleared", "admin_preview_girl", "rename_pending")
+    __slots__ = ("last_update_id", "synced", "webhook_cleared", "admin_preview_girl", "rename_pending", "username")
 
     def __init__(self) -> None:
         self.last_update_id: int = 0
@@ -109,6 +89,13 @@ class TelegramBotService:
         self.webhook_cleared: bool = False
         self.admin_preview_girl: bool = False
         self.rename_pending: dict[str, str] = {}
+        self.username: Optional[str] = None
+
+    def public_name(self) -> Optional[str]:
+        """Ім'я бота для коду на екрані лампи: '' якщо бота на сервері немає, None якщо ще не знаємо."""
+        if not settings.SERVER_MANAGES_BOT or len(settings.TG_BOT_TOKEN) < 15:
+            return ""
+        return self.username or db_service.get_setting("bot_username", None)
 
     async def _api(self, method: str, payload: Dict[str, Any], timeout: float = 8.0) -> Optional[Dict[str, Any]]:
         if not settings.TG_BOT_TOKEN:
@@ -170,6 +157,27 @@ class TelegramBotService:
     def _admin_kb(self) -> Dict[str, Any]:
         return _build_admin_kb(self._web_button("📱 Studio"))
 
+    @staticmethod
+    def _weather_message(w: Dict[str, Any]) -> str:
+        from app.services.weather_ai_service import RAIN_CODES
+        if w.get("outdoor_available"):
+            wet = w["rain_prob_6h"] >= 45 or w["weather_code"] in RAIN_CODES
+            tip = "Варто взяти парасольку ☂️" if wet else "Опадів найближчим часом не очікується"
+            outdoors = (
+                f"• На вулиці: <b>{w['weather_desc']}</b>, {w['outdoor_temp']:+.1f}°C\n"
+                f"• Вітер: {w['wind_kmh']} км/год, ймовірність опадів: {w['rain_prob_6h']}%\n"
+            )
+        else:
+            tip = "Прогноз зараз недоступний, спробуйте за хвилину"
+            outdoors = "• На вулиці: даних поки немає\n"
+        return (
+            f"🌤 <b>ПОГОДА ТА ПРОГНОЗ</b>\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"{outdoors}"
+            f"• Барометр: {w.get('pressure_mm', 750.0):.0f} мм рт. ст. ({w.get('baro_verdict', 'стабільно')})\n\n"
+            f"💡 {tip}."
+        )
+
     def _girl_kb(self) -> Dict[str, Any]:
         return _build_girl_kb(self._web_button("📱 Studio"))
 
@@ -200,6 +208,8 @@ class TelegramBotService:
                 self._web_button("📱 Web Studio"),
             ],
         ]
+        if len(lamp_service.ids()) > 1:
+            buttons.insert(0, [{"text": f"Лампа: {lamp_service.name(self._chat_lamp(chat_id))}", "callback_data": f"lamp:{self._chat_lamp(chat_id)}"}])
         if is_admin:
             buttons.append([
                 {"text": "🛠 Адмін-Центр", "callback_data": "hub:admin"},
@@ -309,29 +319,17 @@ class TelegramBotService:
         }
 
     @staticmethod
-    def _pomodoro_inline_kb() -> Dict[str, Any]:
-        st = routine_service.get_pomodoro_status()
-        active = st.get("active", False)
-        mode = st.get("mode", "idle")
-        rem_min = st.get("remaining_min", 0)
-
-        rows = []
-        if active:
-            status_txt = f"Активний ({mode.upper()}): залишилось {rem_min} хв"
-            rows.append([{"text": f"🛑 Зупинити ({status_txt})", "callback_data": "pomo:stop"}])
+    def _timer_view() -> tuple[str, Dict[str, Any]]:
+        timer = routine_service.get_timer()
+        if timer["active"]:
+            left = max(1, round(timer["remaining_sec"] / 60))
+            text = f"⏱ <b>Таймер</b>\nЛишилось {left} хв" + (" (на паузі)" if timer["paused"] else "")
+            rows = [[{"text": "Зупинити", "callback_data": "timer:0"}]]
         else:
-            rows.append([
-                {"text": "⏱ 15 хв (Короткий)", "callback_data": "pomo:15"},
-                {"text": "⏱ 25 хв (Класичний)", "callback_data": "pomo:25"},
-            ])
-            rows.append([
-                {"text": "⏱ 45 хв (Глибокий)", "callback_data": "pomo:45"},
-                {"text": "⏱ 60 хв (Сесія)", "callback_data": "pomo:60"},
-            ])
-        if spotify_service.is_linked():
-            rows.append([{"text": "🎧 Фокус-музика у Spotify (Play/Pause)", "callback_data": "pomo:spotify_lofi"}])
+            text = "⏱ <b>Таймер</b>\nНа скільки поставити? У кінці лампа подзвонить."
+            rows = [[{"text": f"{m} хв", "callback_data": f"timer:{m}"} for m in group] for group in ((5, 10, 15), (25, 45, 60))]
         rows.append([{"text": "⬅️ Головне меню", "callback_data": "menu:hub"}])
-        return {"inline_keyboard": rows}
+        return text, {"inline_keyboard": rows}
 
     @staticmethod
     def _dnd_inline_kb() -> Dict[str, Any]:
@@ -386,7 +384,7 @@ class TelegramBotService:
             f"📅 <b>КАЛЕНДАР ТА РОЗКЛАД</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"{link_status}\n\n"
-            f"📌 <b>Найближча подія на екрані шкатулки:</b>\n{next_txt}\n\n"
+            f"📌 <b>Найближча подія на екрані лампи:</b>\n{next_txt}\n\n"
             f"📋 <b>Майбутні події:</b>\n{ev_block}\n\n"
             f"{hint_txt}"
         )
@@ -409,120 +407,71 @@ class TelegramBotService:
 
         return text, {"inline_keyboard": buttons}
 
-    async def _render_onboarding_mood_step(self, chat_id: str) -> None:
-        """Крок 1 майстра першого налаштування: Привітання та вибір атмосфери."""
-        welcome_text = (
-            "✨ <b>Привіт! Я твоя розумна шкатулка MagicBox.</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "Я створена для твого затишку: допомагатиму зосередитись на навчанні (Pomodoro), "
-            "буду крутити твій улюблений вініл зі Spotify, показуватиму розклад дня та створюватиму чарівне атмосферне світло.\n\n"
-            "Давай налаштуємо мене всього за пару кроків!\n\n"
-            "🎨 <b>Крок 1 із 4: Обери початкову атмосферу / настрій:</b>"
-        )
-        mood_kb = {
-            "inline_keyboard": [
-                [{"text": "🕯️ Затишок (Теплий бурштин)", "callback_data": "setup_mood:cozy"}],
-                [{"text": "🌸 Сакура (Пастельний рожевий)", "callback_data": "setup_mood:sakura"}],
-                [{"text": "🌊 Океан (Глибокий бірюзовий)", "callback_data": "setup_mood:ocean"}],
-                [{"text": "❄️ Північ (Арктичне сяйво)", "callback_data": "setup_mood:nordic"}],
-                [{"text": "☢️ Чорнобиль (Смарагдове сяйво)", "callback_data": "setup_mood:chornobyl"}],
-            ]
-        }
+    async def _ask_first_light(self, chat_id: str) -> None:
+        """Перше знайомство: одне запитання, і лампа в кімнаті одразу відповідає світлом."""
         await self._api("sendMessage", {
             "chat_id": chat_id,
-            "text": welcome_text,
+            "text": "<b>Привіт! Лампа тепер твоя.</b>\n\nЯким світлом засвітити її зараз? Обери, і глянь на неї.",
             "parse_mode": "HTML",
-            "reply_markup": mood_kb,
+            "reply_markup": {"inline_keyboard": [
+                [{"text": "🕯 Тепле", "callback_data": "setup_mood:cozy"}, {"text": "🌸 Сакура", "callback_data": "setup_mood:sakura"}],
+                [{"text": "🌊 Океан", "callback_data": "setup_mood:ocean"}, {"text": "❄️ Північне сяйво", "callback_data": "setup_mood:nordic"}],
+                [{"text": "☢️ Чорнобиль", "callback_data": "setup_mood:chornobyl"}],
+            ]},
         })
 
-    async def _render_onboarding_spotify_step(self, chat_id: str, msg_id: int) -> None:
-        """Крок 2 майстра першого налаштування: Підключення Spotify."""
-        auth_url = spotify_service.get_authorize_url(settings.PUBLIC_SERVER_URL)
-        sp_text = (
-            "Чудовий вибір! Атмосферу на шкатулці вже оновлено ✨\n\n"
-            "🎵 <b>Крок 2 із 4: Музика та Spotify Vinyl Hub</b>\n"
-            "Підключи свій Spotify, щоб на круглому дисплеї плавно крутився вініл з обкладинкою твого треку, "
-            "а підсвітка кімнати м'яко переливалася кольорами пісні!\n\n"
-            "<i>Ти зможеш підключити або змінити Spotify пізніше у будь-який момент.</i>"
-        )
-        buttons = []
-        if auth_url:
-            buttons.append([{"text": "🔗 Підключити Spotify", "url": auth_url}])
-        buttons.append([{"text": "⏭️ Пропустити цей крок", "callback_data": "setup_skip:spotify"}])
-        buttons.append([{"text": "➡️ Продовжити", "callback_data": "setup_next:spotify"}])
-        await self._api("editMessageText", {
-            "chat_id": chat_id,
-            "message_id": msg_id,
-            "text": sp_text,
-            "parse_mode": "HTML",
-            "reply_markup": {"inline_keyboard": buttons},
-        })
+    # Тиша вночі перемикається по колу однією кнопкою
+    _QUIET_CHOICES = (("22:00", "08:00"), ("23:00", "08:00"), ("23:00", "09:00"), ("00:00", "10:00"), None)
 
-    async def _render_onboarding_calendar_step(self, chat_id: str, msg_id: int) -> None:
-        """Крок 3 майстра першого налаштування: Підключення Google Calendar."""
-        cal_auth_url = google_calendar_service.get_authorize_url(settings.PUBLIC_SERVER_URL)
-        cal_text = (
-            "📅 <b>Крок 3 із 4: Google Календар та розклад дня</b>\n"
-            "Шкатулка може виводити найближчу пару, зустріч або важливу справу прямо на круглий дисплей перед очима, "
-            "щоб нічого не забути.\n\n"
-            "<i>Ти зможеш підключити календар або додавати події простими повідомленнями в цей чат пізніше.</i>"
-        )
-        cal_buttons = []
-        if cal_auth_url:
-            cal_buttons.append([{"text": "📅 Підключити Google Календар", "url": cal_auth_url}])
-        cal_buttons.append([{"text": "⏭️ Пропустити цей крок", "callback_data": "setup_skip:calendar"}])
-        cal_buttons.append([{"text": "➡️ Продовжити", "callback_data": "setup_next:calendar"}])
-        await self._api("editMessageText", {
-            "chat_id": chat_id,
-            "message_id": msg_id,
-            "text": cal_text,
-            "parse_mode": "HTML",
-            "reply_markup": {"inline_keyboard": cal_buttons},
-        })
+    def _setup_view(self) -> Tuple[str, Dict[str, Any]]:
+        """Усе, що варто підключити, одним списком. Нічого не обов'язкове, порядок довільний."""
+        base = state_service.resolve_public_url(settings.PUBLIC_SERVER_URL).rstrip("/")
+        rows: List[List[Dict[str, Any]]] = []
+        for service, linked, on, off, menu in (
+            ("spotify", spotify_service.is_linked(), "✅ Spotify підключено", "🎵 Підключити Spotify", "hub:spotify"),
+            ("calendar", google_calendar_service.is_linked(), "✅ Календар підключено", "📅 Підключити Google Календар", "cal_act:refresh"),
+        ):
+            rows.append([{"text": on, "callback_data": menu} if linked
+                         else {"text": off, "url": sign_box_url(f"{base}/connect/{service}", ttl_sec=7 * 86400)}])
+        quiet = routine_service.get_quiet_hours()
+        rows.append([{"text": f"🌙 Тиша вночі: {quiet['start']}–{quiet['end']}" if quiet["enabled"] else "🌙 Тиша вночі: вимкнено",
+                      "callback_data": "setup_quiet"}])
+        rows.append([self._web_button("📱 Відкрити студію")])
+        rows.append([{"text": "Готово", "callback_data": "setup_done"}])
+        return (
+            "<b>Лампа готова, нею вже можна користуватися.</b>\n\n"
+            "За бажанням підключи ще:\n"
+            "• Spotify: обкладинка пісні на екрані, світло в її кольорах\n"
+            "• Календар: найближча справа перед очима\n"
+            "• Тиша вночі: лампа не дзвенить, натисни, щоб змінити години\n\n"
+            "Повернутися сюди можна будь-коли: /setup"
+        ), {"inline_keyboard": rows}
 
-    async def _render_onboarding_qh_step(self, chat_id: str, msg_id: int) -> None:
-        """Крок 4 майстра першого налаштування: Налаштування тихих годин."""
-        qh_text = (
-            "🌙 <b>Крок 4 із 4: Нічний режим та спокій (Quiet Hours)</b>\n"
-            "Під час нічного режиму шкатулка автоматично вимикає зайві звуки та динамік (MUTE), "
-            "щоб твій відпочинок був бездоганно тихим і солодким. Обери зручний для тебе час:"
-        )
-        qh_buttons = [
-            [{"text": "🌙 22:00 – 08:00 (Стандартний)", "callback_data": "setup_qh:22_08"}],
-            [{"text": "🌙 23:00 – 09:00 (Для сов)", "callback_data": "setup_qh:23_09"}],
-            [{"text": "🌙 00:00 – 10:00 (Пізній)", "callback_data": "setup_qh:00_10"}],
-            [{"text": "⏭️ Залишити за замовчуванням", "callback_data": "setup_skip:qh"}],
-        ]
-        await self._api("editMessageText", {
-            "chat_id": chat_id,
-            "message_id": msg_id,
-            "text": qh_text,
-            "parse_mode": "HTML",
-            "reply_markup": {"inline_keyboard": qh_buttons},
-        })
+    async def _show_setup(self, chat_id: str, msg_id: Optional[int] = None) -> None:
+        text, keyboard = self._setup_view()
+        payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML", "reply_markup": keyboard}
+        if msg_id is None:
+            res = await self._api("sendMessage", payload)
+            msg_id = ((res or {}).get("result") or {}).get("message_id")
+        else:
+            await self._api("editMessageText", {**payload, "message_id": msg_id})
+        if msg_id:
+            db_service.set_setting("setup_message", f"{chat_id}:{msg_id}")
 
-    async def _render_onboarding_finish_step(self, chat_id: str, msg_id: int) -> None:
-        """Фінал майстра налаштування: Привітання та передача пульту."""
-        finish_text = (
-            "🎉 <b>Ура! Твоя шкатулка MagicBox повністю готова до роботи!</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "Вона вже на зв'язку поруч із тобою на столику.\n\n"
-            "💡 <b>Як зі мною взаємодіяти:</b>\n"
-            "• Керуй світлом, звуком, фокусом та режимами кнопками внизу цього чату.\n"
-            "• Натискай <b>📱 Studio</b>, щоб відкрити гарну сенсорну панель керування прямо в Telegram!\n"
-            "• Надсилай мені будь-яку гіфку чи фото — і вони з'являться на екрані.\n"
-            "• Пиши текст або записуй голосове — шкатулка відтворюватиме твої повідомлення.\n\n"
-            "Приємного користування та безмежного затишку! ✨"
-        )
-        await self._api("editMessageText", {
-            "chat_id": chat_id,
-            "message_id": msg_id,
-            "text": finish_text,
-            "parse_mode": "HTML",
-        })
+    async def refresh_setup(self) -> None:
+        """Ставить галочку в списку, щойно людина повернулася з входу в Spotify чи Google."""
+        chat_id, _, msg_id = str(db_service.get_setting("setup_message", "") or "").rpartition(":")
+        if chat_id and msg_id.isdigit():
+            await self._show_setup(chat_id, int(msg_id))
+
+    async def _finish_setup(self, chat_id: str, msg_id: int) -> None:
+        for step in ("quiet_hours", "portal_tour"):
+            setup_service.advance_step(step, "done")
+        db_service.set_setting("setup_message", "")
+        await self._api("editMessageText", {"chat_id": chat_id, "message_id": msg_id, "text": GUIDE_TEXT, "parse_mode": "HTML"})
         await self._api("sendMessage", {
             "chat_id": chat_id,
-            "text": "🎛 Твій пульт керування MagicBox активовано:",
+            "text": "Готово. Кнопки внизу керують світлом, звуком і таймером.",
             "reply_markup": self._girl_kb(),
         })
 
@@ -546,10 +495,8 @@ class TelegramBotService:
         elif h_val > 65:
             hum_eval = "Висока вологість"
 
-        l_pct = d.get("l", 50)
         m_idx = d.get("m", 0)
         m_name = MODES_UA[m_idx % len(MODES_UA)]
-        auto_b = d.get("auto_b", True)
         b_pct = d.get("b_pct", 65)
         vol = d.get("vol", 12)
         muted = d.get("muted", False)
@@ -557,8 +504,8 @@ class TelegramBotService:
         rssi = d.get("rssi", -60)
         dnd = d.get("dnd", False)
 
-        pomo_st = routine_service.get_pomodoro_status()
-        pomo_line = f"⏱ Фокус Pomodoro: <b>{pomo_st['remaining_min']} хв ({pomo_st['mode'].upper()})</b>" if pomo_st["active"] else "⏱ Фокус Pomodoro: <b>Вимкнено</b>"
+        timer = routine_service.get_timer()
+        timer_line = f"⏱ Таймер: <b>{max(1, round(timer['remaining_sec'] / 60))} хв</b>\n" if timer["active"] else ""
 
         vol_str = "🔇 MUTE" if muted or vol == 0 else f"{int(vol * 100 / 21)}% ({vol}/21)"
         brt_str = f"{b_pct}%"
@@ -574,7 +521,7 @@ class TelegramBotService:
             f"💧 Вологість: <b>{h_val:.0f}%</b> ({hum_eval})\n"
             f"🧭 Атмосферний тиск: <b>{p_val:.0f} мм рт. ст.</b> ({trend_sym})\n\n"
             f"💡 Освітлення: <b>{m_name}</b> ({brt_str})\n"
-            f"{pomo_line}\n"
+            f"{timer_line}"
             f"🌙 Режим DND: <b>{'Увімкнено 🌙' if dnd else 'Вимкнено'}</b>\n"
             f"🔊 Гучність: <b>{vol_str}</b> (Кліки: {'ВКЛ' if t_beep else 'ВИКЛ'})\n"
             f"{sp_line}"
@@ -613,13 +560,12 @@ class TelegramBotService:
             return text, {"inline_keyboard": buttons}
 
         status_str = "▶️ Грає" if playing else "⏸ Пауза"
-        bg_style = int(db_service.get_setting("spotify_bg_style", "0") or 0)
-        bg_label = "🎨 Кольорова аура" if bg_style == 0 else "🌑 Глибокий чорний"
+        view_label = "🖼 Обкладинка" if int(db_service.get_setting("spotify_view", 0) or 0) else "💿 Платівка"
         track_info = f"<b>{title}</b>\n👤 {artist}\n⏱ {time_str}" if title else "<i>Очікування початку треку...</i>"
         text = (
             f"🎵 <b>SPOTIFY ПЛЕЄР</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
-            f"Статус: {status_str} · Стиль: <b>{bg_label}</b>\n\n"
+            f"Статус: {status_str} · На лампі: <b>{view_label}</b>\n\n"
             f"{track_info}\n\n"
             f"💡 Вінілова платівка обертається на екрані лампи (Вікно 3) та живить AmbiLight підсвітку."
         )
@@ -632,7 +578,7 @@ class TelegramBotService:
                     {"text": "⏭ Наступний", "callback_data": "sp_act:next"},
                 ],
                 [
-                    {"text": f"🖼 Фон плеєра: {'🎨 Кольорова аура' if bg_style == 0 else '🌑 Глибокий чорний'}", "callback_data": "spotify:toggle_bg"},
+                    {"text": f"На лампі: {view_label}", "callback_data": "spotify:toggle_view"},
                 ],
                 [
                     {"text": "🎨 Увімкнути Spotify AmbiLight", "callback_data": "mode:11"},
@@ -757,6 +703,25 @@ class TelegramBotService:
             ]
         }
 
+    # ── Кілька ламп: кожен чат керує тією, яку вибрав у /lamp ──
+
+    @staticmethod
+    def _chat_lamp(chat_id: str) -> str:
+        chosen = str(db_service.get_setting(f"bot_lamp:{chat_id}", MAIN_LAMP) or MAIN_LAMP)
+        return chosen if lamp_service.exists(chosen) else MAIN_LAMP
+
+    async def _for_chat(self, handler: Callable[[Dict[str, Any]], Awaitable[None]], update: Dict[str, Any]) -> None:
+        chat = (update.get("message") or update).get("chat") or {}
+        with for_lamp(self._chat_lamp(str(chat.get("id", "")))):
+            await handler(update)
+
+    def _lamps_view(self, chat_id: str) -> Tuple[str, Dict[str, Any]]:
+        chosen = self._chat_lamp(chat_id)
+        return "<b>Якою лампою керувати звідси?</b>", {"inline_keyboard": [
+            [{"text": ("✅ " if lamp_id == chosen else "") + lamp_service.name(lamp_id), "callback_data": f"lamp:{lamp_id}"}]
+            for lamp_id in lamp_service.ids()
+        ]}
+
     async def _handle_callback(self, cb: Dict[str, Any]) -> None:
         cb_id = cb.get("id", "")
         data = cb.get("data", "")
@@ -853,46 +818,13 @@ class TelegramBotService:
                 "reply_markup": self._volume_inline_kb(),
             })
 
-        elif data.startswith("pomo:"):
-            act = data.split(":", 1)[1]
-            if act == "stop":
-                routine_service.stop_pomodoro()
-                await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "🛑 Pomodoro зупинено"})
-                await self._api("editMessageText", {
-                    "chat_id": chat_id,
-                    "message_id": msg_id,
-                    "text": "🛑 <b>Фокус Pomodoro зупинено</b>. Лампа повернулась до звичайного режиму.",
-                    "parse_mode": "HTML",
-                    "reply_markup": self._pomodoro_inline_kb(),
-                })
-            elif act == "spotify_lofi":
-                cur_p = spotify_service.get_cached_state().get("playing", False)
-                await spotify_service.player_action("pause" if cur_p else "play")
-                await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "🎧 Spotify фокус-трек перемкнуто"})
-                await self._api("editMessageReplyMarkup", {
-                    "chat_id": chat_id,
-                    "message_id": msg_id,
-                    "reply_markup": self._pomodoro_inline_kb(),
-                })
-            else:
-                try:
-                    dur = int(act)
-                except ValueError:
-                    dur = 25
-                routine_service.start_pomodoro(dur)
-                await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": f"⏳ Фокус {dur} хв запущено!"})
-                await self._api("editMessageText", {
-                    "chat_id": chat_id,
-                    "message_id": msg_id,
-                    "text": (
-                        f"⏱ <b>ФОКУС POMODORO · АКТИВНО</b>\n"
-                        f"━━━━━━━━━━━━━━━━━━\n"
-                        f"Тривалість: <b>{dur} хвилин</b>\n"
-                        f"На лампі увімкнено хорологічний циферблат відліку та спокійне бурштинове світло."
-                    ),
-                    "parse_mode": "HTML",
-                    "reply_markup": self._pomodoro_inline_kb(),
-                })
+        elif data.startswith(("timer:", "pomo:")):
+            value = data.split(":", 1)[1]
+            minutes = int(value) if value.isdigit() else 0
+            timer = routine_service.start_timer(minutes) if minutes else routine_service.stop_timer()
+            timer_t, timer_k = self._timer_view()
+            await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Таймер на {timer['minutes']} хв" if minutes else "Таймер зупинено"})
+            await self._api("editMessageText", {"chat_id": chat_id, "message_id": msg_id, "text": timer_t, "parse_mode": "HTML", "reply_markup": timer_k})
 
         elif data == "dnd:toggle":
             res = state_service.toggle_dnd()
@@ -913,7 +845,7 @@ class TelegramBotService:
             sub = data.split(":", 1)[1]
             is_viewer = is_admin and not is_girl
             if sub == "refresh":
-                google_calendar_service._cached_event = None
+                google_calendar_service.invalidate()
                 cal_t, cal_k = await self._calendar_view(settings.PUBLIC_SERVER_URL, is_viewer=is_viewer)
                 await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Розклад оновлено!"})
                 await self._api("editMessageText", {"chat_id": chat_id, "message_id": msg_id, "text": cal_t, "parse_mode": "HTML", "reply_markup": cal_k})
@@ -923,7 +855,7 @@ class TelegramBotService:
                     return
                 ev_id = sub[4:]
                 await google_calendar_service.delete_event(ev_id)
-                google_calendar_service._cached_event = None
+                google_calendar_service.invalidate()
                 cal_t, cal_k = await self._calendar_view(settings.PUBLIC_SERVER_URL, is_viewer=False)
                 await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "🗑 Подію видалено!"})
                 await self._api("editMessageText", {"chat_id": chat_id, "message_id": msg_id, "text": cal_t, "parse_mode": "HTML", "reply_markup": cal_k})
@@ -957,17 +889,10 @@ class TelegramBotService:
                 await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Spotify: {action}"})
                 await self._api("editMessageText", {"chat_id": chat_id, "message_id": msg_id, "text": sp_t, "parse_mode": "HTML", "reply_markup": sp_k})
 
-        elif data == "spotify:toggle_bg":
-            cur_style = int(db_service.get_setting("spotify_bg_style", "0") or 0)
-            new_style = 1 if cur_style == 0 else 0
-            db_service.set_setting("spotify_bg_style", str(new_style))
-            state_service.enqueue_raw({"sp_bg": new_style})
-            try:
-                from app.core.events import realtime_hub
-                realtime_hub.emit_spotify_to_box(spotify_service.get_cached_state())
-            except Exception:
-                pass
-            style_msg = "🌑 Стиль плеєра: Глибокий чорний" if new_style == 1 else "🎨 Стиль плеєра: Кольорова аура"
+        elif data in ("spotify:toggle_view", "spotify:toggle_bg"):
+            new_view = 0 if int(db_service.get_setting("spotify_view", 0) or 0) else 1
+            state_service.enqueue_raw({"sp_view": new_view})
+            style_msg = "🖼 На лампі буде обкладинка" if new_view else "💿 На лампі буде платівка"
             sp_t, sp_k = self._build_spotify_view(settings.PUBLIC_SERVER_URL)
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": style_msg})
             await self._api("editMessageText", {"chat_id": chat_id, "message_id": msg_id, "text": sp_t, "parse_mode": "HTML", "reply_markup": sp_k})
@@ -1264,15 +1189,7 @@ class TelegramBotService:
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id})
             res = await weather_ai_service.generate_smart_briefing()
             w = res["weather"]
-            rain_tip = "Варто взяти парасольку ☂️" if w.get("rain_prob_6h", 0) >= 45 else "Опадів найближчим часом не очікується"
-            w_msg = (
-                f"🌤 <b>ПОГОДА ТА ПРОГНОЗ ДЛЯ КИЄВА</b>\n"
-                f"━━━━━━━━━━━━━━━━━━\n"
-                f"• На вулиці: <b>{w.get('weather_desc', 'Ясно')}</b>, {w.get('outdoor_temp', 15.0):+.1f}°C\n"
-                f"• Вітер: {w.get('wind_kmh', 5.0)} км/год, ймовірність опадів: {w.get('rain_prob_6h', 0)}%\n"
-                f"• Барометр: {w.get('pressure_mm', 750.0):.0f} мм рт. ст. ({w.get('baro_verdict', 'стабільно')})\n\n"
-                f"💡 Рекомендація: {rain_tip}."
-            )
+            w_msg = self._weather_message(w)
             w_k = {
                 "inline_keyboard": [
                     [{"text": "⬅️ До клімату", "callback_data": "hub:climate"}, {"text": "⬅️ Головне меню", "callback_data": "menu:hub"}],
@@ -1324,13 +1241,13 @@ class TelegramBotService:
         elif data == "hub:routine":
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id})
             routine_t = (
-                "⏱ <b>ФОКУС POMODORO ТА РЕЖИМ СНУ</b>\n"
+                "⏱ <b>ТАЙМЕР ТА РЕЖИМ СНУ</b>\n"
                 "━━━━━━━━━━━━━━━━━━\n"
                 "Оберіть дію або налаштуйте тихі години:"
             )
             routine_k = {
                 "inline_keyboard": [
-                    [{"text": "⏱ Сесія Pomodoro (Фокус)", "callback_data": "hub:pomo_menu"}],
+                    [{"text": "⏱ Таймер", "callback_data": "hub:timer"}],
                     [{"text": "🌙 Режим DND (Не турбувати)", "callback_data": "hub:dnd_menu"}],
                     [{"text": "⏳ Таймер сну (Вимкнення світла)", "callback_data": "menu:sleep"}],
                     [{"text": "⬅️ Головне меню", "callback_data": "menu:hub"}],
@@ -1344,15 +1261,10 @@ class TelegramBotService:
                 "reply_markup": routine_k,
             })
 
-        elif data == "hub:pomo_menu":
+        elif data in ("hub:timer", "hub:pomo_menu"):
+            timer_t, timer_k = self._timer_view()
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id})
-            await self._api("editMessageText", {
-                "chat_id": chat_id,
-                "message_id": msg_id,
-                "text": "⏱ <b>ФОКУС ТА НАВЧАННЯ (POMODORO)</b>\nОберіть тривалість сесії концентрації:",
-                "parse_mode": "HTML",
-                "reply_markup": self._pomodoro_inline_kb(),
-            })
+            await self._api("editMessageText", {"chat_id": chat_id, "message_id": msg_id, "text": timer_t, "parse_mode": "HTML", "reply_markup": timer_k})
 
         elif data == "hub:dnd_menu":
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id})
@@ -1366,19 +1278,14 @@ class TelegramBotService:
 
         elif data in ("cmd:start_ap", "wifi:ap"):
             state_service.enqueue_raw({"sys_cmd": "start_ap"})
-            await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "📡 Точку доступу MagicBox-AP активовано!"})
+            await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Глянь на екран лампи"})
             await self._api("sendMessage", {
                 "chat_id": chat_id,
-                "text": "📡 <b>ТОЧКА ДОСТУПУ MAGICBOX АКТИВОВАНА!</b>\n\n"
-                        "Шкатулка перейшла в сервісний режим налаштування мережі:\n"
-                        "📶 Wi-Fi мережа: <b>MagicBox-AP</b>\n"
-                        "🔑 Пароль: <i>відкрита (без пароля)</i>\n"
-                        "🌐 Портал налаштування: <code>http://192.168.4.1</code>\n\n"
-                        "<b>Що робити:</b>\n"
-                        "1. Підключіться з телефону або ноутбука до мережі <b>MagicBox-AP</b>.\n"
-                        "2. Дочекайтеся відкриття вікна або перейдіть у браузері за посиланням вище.\n"
-                        "3. Оберіть домашній Wi-Fi та збережіть пароль.\n\n"
-                        "<i>Підказка: якщо немає зв'язку з ботом, затисніть обидві бічні сенсорні кнопки на 10 секунд!</i>",
+                "text": "<b>Обери інший Wi-Fi</b>\n\n"
+                        "1. Наведи камеру телефона на код на екрані лампи й під'єднайся до її мережі.\n"
+                        "2. На сторінці, що відкриється, обери свій Wi-Fi і введи пароль.\n\n"
+                        "Якщо пароль не підійде, лампа скаже про це й дасть спробувати ще. Старий Wi-Fi вона не забуде, доки не під'єднається до нового.\n\n"
+                        "Коли з ботом немає зв'язку, тримай обидва боки лампи 10 секунд",
                 "parse_mode": "HTML",
             })
 
@@ -1517,64 +1424,59 @@ class TelegramBotService:
 
         elif data.startswith("setup_mood:"):
             mood = data.split(":")[1].strip()
-            saved_mood = setup_service.set_mood(mood)
-            mood_mode_map = {"cozy": 0, "sakura": 5, "ocean": 7, "nordic": 6, "chornobyl": 8, "chernobyl": 8}
-            mode_idx = mood_mode_map.get(saved_mood, 0)
-            state_service.enqueue_raw({"set_mode": mode_idx})
-            await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Атмосферу {saved_mood} обрано! ✨"})
-            await self._render_onboarding_spotify_step(chat_id, msg_id)
+            setup_service.choose_light(mood)
+            await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Глянь на лампу"})
+            await self._show_setup(chat_id, msg_id)
 
-        elif data in ("setup_skip:spotify", "setup_next:spotify"):
-            if data == "setup_skip:spotify":
-                setup_service.advance_step("spotify", "skipped")
+        elif data.startswith("lamp:"):
+            lamp_id = data.split(":", 1)[1]
+            if lamp_service.exists(lamp_id):
+                db_service.set_setting(f"bot_lamp:{chat_id}", lamp_id)
+            await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": lamp_service.name(self._chat_lamp(chat_id))})
+            text, keyboard = self._lamps_view(chat_id)
+            await self._api("editMessageText", {"chat_id": chat_id, "message_id": msg_id, "text": text, "parse_mode": "HTML", "reply_markup": keyboard})
+
+        elif data == "setup_quiet":
+            now = routine_service.get_quiet_hours()
+            current = (now["start"], now["end"]) if now["enabled"] else None
+            choices = self._QUIET_CHOICES
+            picked = choices[(choices.index(current) + 1) % len(choices)] if current in choices else choices[0]
+            routine_service.set_quiet_hours(picked is not None, *(picked or (now["start"], now["end"])))
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id})
-            await self._render_onboarding_calendar_step(chat_id, msg_id)
+            await self._show_setup(chat_id, msg_id)
 
-        elif data in ("setup_skip:calendar", "setup_next:calendar"):
-            if data == "setup_skip:calendar":
-                setup_service.advance_step("calendar", "skipped")
+        elif data == "setup_done":
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id})
-            await self._render_onboarding_qh_step(chat_id, msg_id)
-
-        elif data.startswith("setup_qh:") or data == "setup_skip:qh":
-            if data.startswith("setup_qh:"):
-                qh_type = data.split(":")[1]
-                if qh_type == "22_08":
-                    routine_service.set_quiet_hours(True, "22:00", "08:00")
-                elif qh_type == "23_09":
-                    routine_service.set_quiet_hours(True, "23:00", "09:00")
-                elif qh_type == "00_10":
-                    routine_service.set_quiet_hours(True, "00:00", "10:00")
-                setup_service.advance_step("quiet_hours", "done")
-            else:
-                setup_service.advance_step("quiet_hours", "skipped")
-            setup_service.advance_step("portal_tour", "done")
-            await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Налаштування завершено! 🎉"})
-            await self._render_onboarding_finish_step(chat_id, msg_id)
+            await self._finish_setup(chat_id, msg_id)
 
         elif data == "setup_menu:mood":
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id})
-            await self._render_onboarding_mood_step(chat_id)
+            await self._ask_first_light(chat_id)
+
+        # Кнопки зі старих повідомлень і нагадувань ведуть до того самого списку
+        elif data.startswith(("setup_skip:", "setup_next:", "setup_qh:")):
+            await self._api("answerCallbackQuery", {"callback_query_id": cb_id})
+            await self._show_setup(chat_id, msg_id)
 
         elif data.startswith("reminder_later:"):
             step = data.split(":")[1]
             setup_service.mark_reminder_sent(step)
-            await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Нагадаю пізніше ✨"})
+            await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Гаразд, нагадаю пізніше"})
             await self._api("editMessageText", {
                 "chat_id": chat_id,
                 "message_id": msg_id,
-                "text": "✨ <b>Домовились!</b> Нагадаю про це пізніше. Команда /setup доступна у будь-який час.",
+                "text": "Гаразд, нагадаю пізніше. Підключити самостійно можна будь-коли: /setup",
                 "parse_mode": "HTML",
             })
 
         elif data.startswith("reminder_dismiss:"):
             step = data.split(":")[1]
             setup_service.advance_step(step, "dismissed")
-            await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Більше не нагадуватиму 👌"})
+            await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Більше не нагадуватиму"})
             await self._api("editMessageText", {
                 "chat_id": chat_id,
                 "message_id": msg_id,
-                "text": "👌 <b>Зрозумів, більше не турбуватиму з цим!</b>\nЯкщо захочеш підключити згодом — команда /setup завжди до твоїх послуг.",
+                "text": "Більше не нагадуватиму. Якщо захочеш підключити: /setup",
                 "parse_mode": "HTML",
             })
 
@@ -1791,12 +1693,12 @@ class TelegramBotService:
                 if not claimed_ok:
                     await self._api("sendMessage", {
                         "chat_id": chat_id,
-                        "text": "⛔ Невірний або вже використаний код прив'язки. Відскануйте актуальний QR-код з екрана шкатулки.",
+                        "text": "Цей код уже не діє. Наведи камеру на той, що зараз на екрані лампи.",
                     })
                     return
                 state_service.save_auth_ids(girl_id=chat_id)
                 db_service.log_event("user", "auth", "claim_device_deeplink", {"chat_id": chat_id, "prefix": claim_secret[:4]})
-                await self._render_onboarding_mood_step(chat_id)
+                await self._ask_first_light(chat_id)
                 return
 
         # Авторизація адміністратора (лише якщо admin_id ще не задано в .env/БД або користувач вже в ALLOWED_ADMIN_IDS)
@@ -1828,7 +1730,7 @@ class TelegramBotService:
                 })
                 return
 
-            if text.startswith("/sandbox_reset") or "Скинути для Насті" in text or "Скинути пісочницю" in text:
+            if text.startswith("/sandbox_reset") or "Скинути пісочницю" in text:
                 spotify_service.disconnect()
                 google_calendar_service.disconnect()
                 purged = db_service.purge_sandbox_test_data()
@@ -2094,9 +1996,11 @@ class TelegramBotService:
         # Навігаційне меню та пульт
         if text.startswith("/start"):
             # Якщо це власниця, яка ще не завершила крок mood, запускаємо онбординг
+            if is_girl:
+                setup_service.advance_step("pairing", "done")      # лампа чекає саме на це, щоб іти далі
             steps = db_service.get_setup_state()
             if is_girl and steps.get("mood", {}).get("status") == "pending":
-                await self._render_onboarding_mood_step(chat_id)
+                await self._ask_first_light(chat_id)
                 return
 
             guide_res = await self._api("sendMessage", {
@@ -2274,38 +2178,13 @@ class TelegramBotService:
                 })
             return
 
+        if text.startswith("/lamp"):
+            lamps_text, keyboard = self._lamps_view(chat_id)
+            await self._api("sendMessage", {"chat_id": chat_id, "text": lamps_text, "parse_mode": "HTML", "reply_markup": keyboard})
+            return
+
         if text.startswith("/setup"):
-            state = setup_service.get_full_status()
-            mood = state.get("theme_mood", "cozy")
-            mood_names = {
-                "cozy": "🕯️ Затишок",
-                "sakura": "🌸 Сакура",
-                "ocean": "🌊 Океан",
-                "nordic": "❄️ Північ",
-                "chornobyl": "☢️ Чорнобиль",
-                "chernobyl": "☢️ Чорнобиль"
-            }
-            txt = (
-                "⚙️ <b>Центр налаштування MagicBox</b>\n"
-                "━━━━━━━━━━━━━━━━━━\n"
-                f"🎨 <b>Атмосфера:</b> {mood_names.get(mood, mood)}\n"
-                f"🎵 <b>Spotify:</b> {'Підключено ✓' if state.get('spotify_linked') else 'Не підключено'}\n"
-                f"📅 <b>Google Календар:</b> {'Підключено ✓' if state.get('calendar_linked') else 'Не підключено'}\n"
-                f"🌙 <b>Тихий режим:</b> 22:00 – 08:00\n\n"
-                "Обери параметр, який бажаєш налаштувати або змінити:"
-            )
-            buttons = [
-                [{"text": "🎨 Змінити атмосферу (Настрій)", "callback_data": "setup_menu:mood"}],
-                [{"text": "🎵 Налаштувати Spotify", "callback_data": "spotify:setup_info"}],
-                [{"text": "📅 Налаштувати Календар", "callback_data": "google:setup_info"}],
-                [{"text": "🌙 Тихі години", "callback_data": "dnd:quiet_info"}]
-            ]
-            await self._api("sendMessage", {
-                "chat_id": chat_id,
-                "text": txt,
-                "parse_mode": "HTML",
-                "reply_markup": {"inline_keyboard": buttons}
-            })
+            await self._show_setup(chat_id)
             return
 
         if text.startswith("/reset"):
@@ -2412,18 +2291,9 @@ class TelegramBotService:
             })
             return
 
-        if text.startswith("/pomodoro") or text.startswith("/focus") or "Pomodoro" in text or "Фокус" in text:
-            await self._api("sendMessage", {
-                "chat_id": chat_id,
-                "text": (
-                    "⏱ <b>ФОКУС ТА НАВЧАННЯ (POMODORO)</b>\n"
-                    "━━━━━━━━━━━━━━━━━━\n"
-                    "Оберіть тривалість сесії концентрації:\n"
-                    "Лампа перейде на хорологічний циферблат відліку та тепле спокійне світло."
-                ),
-                "parse_mode": "HTML",
-                "reply_markup": self._pomodoro_inline_kb(),
-            })
+        if text.startswith(("/timer", "/pomodoro", "/focus")) or text in ("⏱ Таймер", "⏱ Фокус Pomodoro"):
+            timer_t, timer_k = self._timer_view()
+            await self._api("sendMessage", {"chat_id": chat_id, "text": timer_t, "parse_mode": "HTML", "reply_markup": timer_k})
             return
 
         if text.startswith("/dnd") or "Режим DND" in text:
@@ -2481,15 +2351,7 @@ class TelegramBotService:
         if text.startswith("/weather") or "Погода" in text:
             res = await weather_ai_service.generate_smart_briefing()
             w = res["weather"]
-            rain_tip = "Варто взяти парасольку ☂️" if w.get("rain_prob_6h", 0) >= 45 else "Опадів найближчим часом не очікується"
-            w_msg = (
-                f"🌤 <b>ПОГОДА ТА ПРОГНОЗ ДЛЯ КИЄВА</b>\n"
-                f"━━━━━━━━━━━━━━━━━━\n"
-                f"• На вулиці: <b>{w.get('weather_desc', 'Ясно')}</b>, {w.get('outdoor_temp', 15.0):+.1f}°C\n"
-                f"• Вітер: {w.get('wind_kmh', 5.0)} км/год, ймовірність опадів: {w.get('rain_prob_6h', 0)}%\n"
-                f"• Барометр: {w.get('pressure_mm', 750.0):.0f} мм рт. ст. ({w.get('baro_verdict', 'стабільно')})\n\n"
-                f"💡 Рекомендація: {rain_tip}."
-            )
+            w_msg = self._weather_message(w)
             await self._api("sendMessage", {
                 "chat_id": chat_id,
                 "text": w_msg,
@@ -2563,10 +2425,8 @@ class TelegramBotService:
                 start_dt=event_dt,
                 source="tg_bot",
             )
-            from app.api.endpoints_box import invalidate_calendar_cache
             from app.core.events import realtime_hub
-            invalidate_calendar_cache()
-            realtime_hub.emit_to_box_immediate()
+            realtime_hub.emit_calendar_to_box(await google_calendar_service.get_next_event())
             cal_t, cal_k = await self._calendar_view(settings.PUBLIC_SERVER_URL, is_viewer=False)
             await self._api("sendMessage", {
                 "chat_id": chat_id,
@@ -2588,7 +2448,7 @@ class TelegramBotService:
                 })
             await self._api("sendMessage", {
                 "chat_id": chat_id,
-                "text": f"📩 Повідомлення виведено на екран шкатулки.{online_note}",
+                "text": f"📩 Повідомлення вже на екрані лампи.{online_note}",
                 "reply_markup": self._girl_kb(),
             })
         else:
@@ -2615,12 +2475,17 @@ class TelegramBotService:
             )
             return
 
-        logger.info("🤖 Telegram bot polling active for @%s (token: ...%s)", "SmartLampEdlerAGBot", settings.TG_BOT_TOKEN[-6:])
+        logger.info("🤖 Telegram bot polling active")
 
         try:
             if not self.webhook_cleared:
                 await self._api("deleteWebhook", {"drop_pending_updates": False})
                 self.webhook_cleared = True
+
+                me = await self._api("getMe", {})
+                self.username = ((me or {}).get("result") or {}).get("username")
+                if self.username:
+                    db_service.set_setting("bot_username", self.username)
 
                 # Гарантоване встановлення кнопки 📱 Studio для меню
                 try:
@@ -2629,7 +2494,7 @@ class TelegramBotService:
                     await self._api("setChatMenuButton", {
                         "menu_button": {"type": "web_app", "text": "📱 Studio", "web_app": {"url": app_url}}
                     })
-                    for cid in (1047202957, 1294097414):
+                    for cid in set().union(*self._get_auth_sets()):
                         await self._api("setChatMenuButton", {
                             "chat_id": cid,
                             "menu_button": {"type": "web_app", "text": "📱 Studio", "web_app": {"url": app_url}}
@@ -2657,9 +2522,9 @@ class TelegramBotService:
                         self.last_update_id = upd["update_id"]
                         try:
                             if "callback_query" in upd:
-                                await self._handle_callback(upd["callback_query"])
+                                await self._for_chat(self._handle_callback, upd["callback_query"])
                             elif "message" in upd:
-                                await self._handle_message(upd["message"])
+                                await self._for_chat(self._handle_message, upd["message"])
                         except Exception as upd_err:
                             logger.error("Error handling Telegram update %s: %s", upd.get("update_id"), upd_err)
                 else:

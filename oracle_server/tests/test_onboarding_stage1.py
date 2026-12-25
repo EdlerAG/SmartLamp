@@ -64,7 +64,7 @@ class TestOnboardingStage1(unittest.TestCase):
         self.assertIn("theme_mood", status)
 
         # Встановлюємо настрій 'sakura'
-        mood = setup_service.set_mood("sakura")
+        mood = setup_service.choose_light("sakura")
         self.assertEqual(mood, "sakura")
         self.assertEqual(db_service.get_theme_mood(), "sakura")
 

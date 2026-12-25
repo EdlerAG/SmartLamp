@@ -5,7 +5,7 @@
 - Щоденна перевірка о 11:00 за київським часом.
 - Тільки якщо лампа онлайн і не діють тихі години.
 - Лише для власниці (owner).
-- Не більше 4 нагадувань на фічу з інтервалом не менше 24 годин.
+- Не більше 3 нагадувань про кожну можливість, не частіше разу на добу.
 - Кнопки: [Підключити], [Пізніше], [Не нагадувати].
 """
 
@@ -14,14 +14,29 @@ from datetime import datetime
 import zoneinfo
 from typing import Optional
 
-from app.core.logger import logger
 from app.core.config import settings
+from app.core.logger import logger
+from app.core.security import sign_box_url
 from app.services.database_service import db_service
 from app.services.state_service import state_service
 from app.services.routine_service import routine_service
 from app.services.setup_service import setup_service
 from app.services.spotify_service import spotify_service
 from app.services.google_calendar_service import google_calendar_service, KYIV_TZ
+
+
+_TEXTS = {
+    "spotify": (
+        "<b>Музика на лампі</b>\n\n"
+        "Підключи Spotify, і лампа покаже обкладинку пісні, що грає, а світло підлаштується під її кольори.",
+        "🎵 Підключити Spotify",
+    ),
+    "calendar": (
+        "<b>Розклад на лампі</b>\n\n"
+        "Підключи Google Календар, і найближча справа буде на екрані, а за 15 хвилин до початку лампа нагадає.",
+        "📅 Підключити Google Календар",
+    ),
+}
 
 
 class ReminderService:
@@ -91,82 +106,34 @@ class ReminderService:
             if last_run_day == today_str:
                 return False
 
-        # Перевіряємо незавершені кроки (не більше одного нагадування на день)
-        # 1. Spotify
-        if not spotify_service.is_linked() and setup_service.is_reminder_due("spotify"):
-            sent = await self._send_spotify_reminder(owner_id)
-            if sent:
-                setup_service.mark_reminder_sent("spotify")
-                if today_str:
-                    db_service.set_setting("reminder_last_check_day", today_str)
-                return True
-
-        # 2. Google Calendar
-        if not google_calendar_service.is_linked() and setup_service.is_reminder_due("calendar"):
-            sent = await self._send_calendar_reminder(owner_id)
-            if sent:
-                setup_service.mark_reminder_sent("calendar")
+        # Не більше одного нагадування на день і лише про те, що справді можна підключити
+        for service, provider in (("spotify", spotify_service), ("calendar", google_calendar_service)):
+            if not provider.client_id or provider.is_linked() or not setup_service.is_reminder_due(service):
+                continue
+            if await self._send(service, owner_id):
+                setup_service.mark_reminder_sent(service)
                 if today_str:
                     db_service.set_setting("reminder_last_check_day", today_str)
                 return True
 
         return False
 
-    async def _send_spotify_reminder(self, chat_id: str) -> bool:
+    async def _send(self, service: str, chat_id: str) -> bool:
         from app.services.bot_service import bot_service
-        text = (
-            "🎵 <b>Музика для твоєї шкатулки</b>\n\n"
-            "Привіт! Ти ще не підключила <b>Spotify</b> до своєї MagicBox.\n\n"
-            "Зі Spotify лампа показує вінілову обкладинку на екрані та підлаштовує "
-            "фонове Ambi-освітлення під колір пісні, що грає.\n\n"
-            "Хочеш підключити зараз?"
-        )
-        auth_url = spotify_service.get_authorize_url(state_service.resolve_public_url())
-        buttons = []
-        if auth_url:
-            buttons.append([{"text": "🎵 Підключити Spotify", "url": auth_url}])
-        else:
-            buttons.append([{"text": "🎵 Підключити Spotify", "callback_data": "setup_next:spotify"}])
-
-        buttons.append([
-            {"text": "⏳ Пізніше", "callback_data": "reminder_later:spotify"},
-            {"text": "❌ Більше не нагадувати", "callback_data": "reminder_dismiss:spotify"}
-        ])
-
+        text, button = _TEXTS[service]
+        base = state_service.resolve_public_url(settings.PUBLIC_SERVER_URL).rstrip("/")
         res = await bot_service._api("sendMessage", {
             "chat_id": chat_id,
             "text": text,
             "parse_mode": "HTML",
-            "reply_markup": {"inline_keyboard": buttons}
-        })
-        return bool(res and res.get("ok"))
-
-    async def _send_calendar_reminder(self, chat_id: str) -> bool:
-        from app.services.bot_service import bot_service
-        text = (
-            "📅 <b>Твій розклад та важливі події</b>\n\n"
-            "Привіт! Нагадую, що ти можеш підключити свій <b>Google Календар</b>.\n\n"
-            "Шкатулка показуватиме найближчу пару чи зустріч на екрані Smart Hub "
-            "і м'яко нагадуватиме за 15 хвилин до початку.\n\n"
-            "<i>(Твої події є суто приватними і доступні лише тобі)</i>"
-        )
-        auth_url = google_calendar_service.get_authorize_url(state_service.resolve_public_url())
-        buttons = []
-        if auth_url:
-            buttons.append([{"text": "📅 Підключити Календар", "url": auth_url}])
-        else:
-            buttons.append([{"text": "📅 Підключити Календар", "callback_data": "setup_next:calendar"}])
-
-        buttons.append([
-            {"text": "⏳ Пізніше", "callback_data": "reminder_later:calendar"},
-            {"text": "❌ Більше не нагадувати", "callback_data": "reminder_dismiss:calendar"}
-        ])
-
-        res = await bot_service._api("sendMessage", {
-            "chat_id": chat_id,
-            "text": text,
-            "parse_mode": "HTML",
-            "reply_markup": {"inline_keyboard": buttons}
+            "reply_markup": {"inline_keyboard": [
+                # Повідомлення можуть відкрити й увечері, тому посилання живе тиждень
+                [{"text": button, "url": sign_box_url(f"{base}/connect/{service}", ttl_sec=7 * 86400)}],
+                [
+                    {"text": "Пізніше", "callback_data": f"reminder_later:{service}"},
+                    {"text": "Не нагадувати", "callback_data": f"reminder_dismiss:{service}"},
+                ],
+            ]},
         })
         return bool(res and res.get("ok"))
 

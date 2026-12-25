@@ -15,11 +15,13 @@ from fastapi.staticfiles import StaticFiles
 from starlette.responses import FileResponse
 
 from app.core.config import settings, validate_security_keys
+from app.core.lamp import for_lamp
 from app.core.logger import logger
 from app.core.http_client import http_pool
 from app.core.memory_guard import memory_guard
 from app.api.router import api_router
 from app.services.database_service import db_service
+from app.services.lamp_service import lamp_service
 from app.services.state_service import state_service
 from app.services.blackout_service import blackout_service
 from app.services.bot_service import bot_service
@@ -57,7 +59,9 @@ async def _maintenance_scheduler_loop() -> None:
             today_key = now_k.strftime("%Y-%m-%d")
             if now_k.hour == 3 and db_service.get_setting("last_rollup_day", "") != today_key:
                 yesterday = (now_k - _dt.timedelta(days=1)).date()
-                await asyncio.to_thread(maintenance_service.calculate_and_save_daily_rollup, yesterday)
+                for lamp_id in lamp_service.ids():
+                    with for_lamp(lamp_id):
+                        await asyncio.to_thread(maintenance_service.calculate_and_save_daily_rollup, yesterday)
                 db_service.set_setting("last_rollup_day", today_key)
             week_key = now_k.strftime("%Y-W%W")
             if now_k.weekday() == 6 and now_k.hour == 4 and db_service.get_setting("last_backup_week", "") != week_key:
@@ -143,8 +147,8 @@ if STATIC_DIR.exists():
     @app.api_route("/sw.js", methods=["GET", "HEAD"], include_in_schema=False)
     async def get_sw():
         from fastapi.responses import Response
-        sw_path = STATIC_DIR / "sw.js"
-        sw_body = sw_path.read_text(encoding="utf-8").replace("{{APP_VERSION}}", settings.VERSION)
+        from app.web.portal_html import render_static
+        sw_body = render_static("sw.js")
         return Response(
             content=sw_body,
             media_type="application/javascript",
