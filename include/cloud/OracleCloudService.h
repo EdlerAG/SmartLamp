@@ -1103,9 +1103,8 @@ public:
                     } else {
                         Serial.printf("[OracleCloud] ❌ OTA Failed: %s\n", err.c_str());
                         state.showHudToast("Оновлення не встановлено", err.c_str(), 6000);
-                        if (ws_client) {
-                            esp_websocket_client_start(ws_client);
-                        }
+                        ws_closed_ms.store(0);
+                        initWebSocketClient();                       // зупинений клієнт сам не піднімається
                     }
                 }
             }

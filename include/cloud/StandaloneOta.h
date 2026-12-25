@@ -55,15 +55,23 @@ public:
         http.setTimeout(10000);
         http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);   // прошивка живе за тією адресою, яку назвав сервер
 
-        esp_task_wdt_reset();
-        if (!(is_https ? http.begin(sec_client, str_url) : http.begin(net_client, str_url))) {
-            err = "Не вдалося відкрити з'єднання";
-            return false;
+        // Сервер міг саме перезапускатися: з'єднатися пробуємо тричі
+        int code = -1;
+        for (uint8_t attempt = 0; attempt < 3 && code < 0; ++attempt) {
+            if (attempt) {
+                http.end();
+                vTaskDelay(pdMS_TO_TICKS(4000));
+            }
+            esp_task_wdt_reset();
+            if (!(is_https ? http.begin(sec_client, str_url) : http.begin(net_client, str_url))) {
+                err = "Не вдалося відкрити з'єднання";
+                return false;
+            }
+            http.setUserAgent("SmartLamp-OTA");
+            if (device_key && device_key[0] != '\0') http.addHeader("X-Device-Key", device_key);
+            code = http.GET();
+            esp_task_wdt_reset();
         }
-        http.setUserAgent("SmartLamp-OTA");
-        if (device_key && device_key[0] != '\0') http.addHeader("X-Device-Key", device_key);
-        const int code = http.GET();
-        esp_task_wdt_reset();
         const int total = http.getSize();
         if (code != HTTP_CODE_OK || total < (int)SignedImage::MIN_SIZE) {
             err = code == HTTP_CODE_OK ? String("Файл прошивки неповний") : "Сервер відповів " + String(code);
