@@ -217,7 +217,7 @@ public:
                  "\"ota\":%u,\"ota_pct\":%u,\"ws_rec\":%u,\"scr_ang\":%d,\"sav_f\":%u,\"anm_f\":%u,"
                  "\"cpu_mhz\":%u,\"chip_t\":%.1f,"
                  "\"stk_net\":%lu,\"stk_cld\":%lu,\"stk_led\":%lu,\"stk_push\":%lu,"
-                 "\"led_bot\":%u,\"led_bak\":%u,\"led_cnt\":%u,\"led_off\":%u,\"led_rev\":%s,\"led_ma\":%u,\"spd\":%u,\"rgbw\":[%u,%u,%u,%u],\"t_off\":%.1f,\"h_off\":%.0f,\"p_off\":%.0f,\"up\":%lu,\"ota_sha\":\"%s\",\"ota_err\":\"%s\",\"sig\":%u,\"fps\":%u,\"f_ms\":%.1f,\"p_ms\":%.1f,\"f_gap\":%u,\"mus_fps\":%u,\"boots\":\"%s\"}",
+                 "\"led_bot\":%u,\"led_bak\":%u,\"led_cnt\":%u,\"led_off\":%u,\"led_rev\":%s,\"led_ma\":%u,\"spd\":%u,\"rgbw\":[%u,%u,%u,%u],\"t_off\":%.1f,\"h_off\":%.0f,\"p_off\":%.0f,\"up\":%lu,\"ota_sha\":\"%s\",\"ota_err\":\"%s\",\"sig\":%u,\"fps\":%u,\"f_ms\":%.1f,\"p_ms\":%.1f,\"f_gap\":%u,\"f_stl\":%u,\"mus_fps\":%u,\"boots\":\"%s\"}",
                  Config::FW_VERSION,
                  state.temperature, state.humidity, send_p, state.pressure_diff, state.light_percent,
                  state.light_mode, getModeNameUa(state.light_mode),
@@ -248,7 +248,7 @@ public:
                   state.temp_offset, state.humidity_offset, state.pressure_offset,
                   (unsigned long)(millis() / 1000UL), state.last_ota_sha256, state.ota_error, OTA_SIGNATURE_REQUIRED ? 1u : 0u,
                  (unsigned)state.frame_fps, state.frame_render_us10 / 100.0f, state.frame_push_us10 / 100.0f,
-                 (unsigned)state.frame_gap_ms, (unsigned)state.music_fps, state.boot_log);
+                 (unsigned)state.frame_gap_ms, (unsigned)state.frame_stalls, (unsigned)state.music_fps, state.boot_log);
         if (for_cloud) state.frame_gap_ms = 0;
     }
 

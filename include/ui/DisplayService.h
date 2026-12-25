@@ -95,6 +95,7 @@ private:
         fps_since_ms = now;
         state.frame_push_us10 = (uint16_t)min<uint32_t>(pusher.push_us / 10U, 60000U);
         state.frame_gap_ms = max((uint32_t)state.frame_gap_ms, pusher.takeWorstGapMs());
+        state.frame_stalls = pusher.stalls;
     }
 
     static uint16_t* newPage() {
@@ -217,8 +218,7 @@ public:
         f.angle  = (state.screen_angle % 360 + 360) % 360;
         f.light  = (applied_lcd_brt == 0 || applied_lcd_brt > 100) ? 256 : (uint16_t)constrain((int)applied_lcd_brt + 25, 36, 130);
         f.due_ms = due_ms;
-        pusher.push(f);
-        if (!pusher.async()) return;
+        if (!pusher.push(f) || !pusher.async()) return;
         page ^= 1;
         canvas.setBuffer(pages[page], 240, 240, 16);                // цей буфер уже показано: push() дочекався
         state.shared_canvas_buf = (uint8_t*)pages[page];
@@ -387,10 +387,9 @@ public:
             effective_lcd_brt = 120;
         }
 
-        if (applied_lcd_brt != effective_lcd_brt) {
+        if (applied_lcd_brt != effective_lcd_brt && pusher.waitIdle()) {   // дисплеєм керує лише одне ядро водночас
             bool was_off = (applied_lcd_brt == 0);
             applied_lcd_brt = effective_lcd_brt;
-            pusher.waitIdle();                                       // дисплеєм керує лише одне ядро водночас
             if (applied_lcd_brt == 0) {
                 lcd.setBrightness(0);
                 lcd.sleep();

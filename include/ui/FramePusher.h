@@ -31,19 +31,25 @@ public:
     bool async() const { return task != nullptr; }
     uint32_t stackFree() const { return task ? (uint32_t)uxTaskGetStackHighWaterMark(task) : 0; }
 
-    // Чекає, поки попередній кадр піде на екран. Після цього його буфер вільний
-    void waitIdle() {
-        if (!task) return;
-        xSemaphoreTake(idle, portMAX_DELAY);
+    // Чекає, поки попередній кадр піде на екран. Після цього його буфер вільний. false: передача застрягла, спробуй згодом
+    bool waitIdle() {
+        if (!task) return true;
+        if (!takeIdle()) return false;
         xSemaphoreGive(idle);
+        return true;
     }
 
-    void push(const Frame& f) {
-        if (!task) { send(f); return; }
-        xSemaphoreTake(idle, portMAX_DELAY);
+    // false: попередній кадр ще не пішов, цей пропускаємо
+    bool push(const Frame& f) {
+        if (!task) { send(f); return true; }
+        if (!takeIdle()) return false;
         frame = f;
+        pending = true;
         xTaskNotifyGive(task);
+        return true;
     }
+
+    volatile uint16_t stalls = 0;                                   // скільки разів передача не встигла за WAIT_MS
 
     volatile uint32_t push_us = 0;                                  // скільки тривала передача останнього кадру
     volatile uint32_t frames = 0;
@@ -60,15 +66,33 @@ private:
     TaskHandle_t      task = nullptr;
     SemaphoreHandle_t idle = nullptr;
     Frame             frame;
+    volatile bool     pending = false;                              // у frame лежить кадр, якого ще не передали
+    uint32_t          stuck_since_ms = 0;
     uint32_t          last_us = 0;
     volatile uint32_t worst_gap_us = 0;
+
+    static constexpr uint32_t WAIT_MS = 250, GIVE_UP_MS = 8000;
+
+    // Нескінченно не чекаємо: через один кадр не мають зупинитися кнопки, світло й таймер
+    bool takeIdle() {
+        if (xSemaphoreTake(idle, pdMS_TO_TICKS(WAIT_MS)) == pdTRUE) { stuck_since_ms = 0; return true; }
+        const uint32_t now = millis();
+        if (!stuck_since_ms) stuck_since_ms = now ? now : 1;
+        if (stalls < 65535) stalls = stalls + 1;
+        // Не ожила сама: збій із записом усіх задач (його прочитає сервер) кращий за завмерлий екран
+        if (now - stuck_since_ms > GIVE_UP_MS) abort();
+        xTaskNotifyGive(task);                                      // раптом загубилося саме сповіщення
+        return false;
+    }
 
     void run() {
         for (;;) {
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            if (!pending) continue;
             const int32_t early = frame.due_ms ? (int32_t)(frame.due_ms - millis()) : 0;
             if (early > 0 && early <= 50) vTaskDelay(pdMS_TO_TICKS(early));
             send(frame);
+            pending = false;
             xSemaphoreGive(idle);
             vTaskDelay(pdMS_TO_TICKS(2));                           // на цьому ядрі ще мережа: хай як густо йдуть кадри, час є і їй
         }

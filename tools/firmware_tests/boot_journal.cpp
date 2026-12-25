@@ -46,7 +46,7 @@ int main() {
     memset(st.ota_error, 'x', sizeof(st.ota_error) - 1);
     memset(st.claim_secret, 'c', sizeof(st.claim_secret) - 1);
     strcpy(st.reset_reason, "TASK_WDT");
-    st.frame_fps = 255; st.frame_gap_ms = 65535; st.frame_render_us10 = 65535; st.frame_push_us10 = 65535;
+    st.frame_fps = 255; st.frame_gap_ms = 65535; st.frame_stalls = 65535; st.frame_render_us10 = 65535; st.frame_push_us10 = 65535;
     st.temperature = -40.5f; st.humidity = 100; st.pressure = 1000.5f; st.light_mode = 11;
     st.ws_reconnect_cnt = 4000000000u; st.stk_net = st.stk_cloud = st.stk_led = 4000000000u;
     CommandRouter::buildStatusJson(st, json, sizeof(json), true);

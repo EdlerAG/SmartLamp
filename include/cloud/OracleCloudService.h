@@ -1,5 +1,7 @@
 #pragma once
 #include <esp_task_wdt.h>
+#include <esp_core_dump.h>
+#include <esp_flash.h>
 #include "core/IService.h"
 #include "Config.h"
 #include "core/AppState.h"
@@ -488,6 +490,43 @@ private:
         }
         b_http.end();
     }
+
+    // Після збою у флеші лишається знімок усіх задач. Віддаємо його своєму серверу, щоб причину можна було знайти,
+    // і стираємо, коли той прийняв. Три спроби на запуск, з паузою у дві хвилини
+    uint8_t  crash_tries = 0;
+    uint32_t crash_next_ms = 30000;
+    void sendCrashDump() {
+        if (crash_tries >= 3 || millis() < crash_next_ms || !state.oracle_online || state.audio_playing || state.ota_in_progress ||
+            state.song_art_wanted[0] || base_server_url.length() < 8) return;
+        size_t addr = 0, size = 0;
+        if (esp_core_dump_image_get(&addr, &size) != ESP_OK || size == 0 || size > 0x10000) { crash_tries = 3; return; }
+        ++crash_tries;
+        crash_next_ms = millis() + 120000;
+        uint8_t* dump = (uint8_t*)ps_malloc(size);
+        if (!dump) return;
+        esp_task_wdt_reset();
+        if (esp_flash_read(esp_flash_default_chip, dump, addr, size) == ESP_OK) {
+            const String url = base_server_url + "/api/v5/box/crash?fw=" + Config::FW_VERSION;
+            WiFiClient plain;
+            WiFiClientSecure tls;
+            HTTPClient req;
+            req.setConnectTimeout(4000);
+            req.setTimeout(8000);
+            tls.setCACert(SMARTLAMP_ROOT_CA_PEM);
+            if (url.startsWith("https://") ? req.begin(tls, url) : req.begin(plain, url)) {
+                req.addHeader("Content-Type", "application/octet-stream");
+                introduce(req);
+                if (req.POST(dump, size) == 200) {
+                    esp_core_dump_image_erase();
+                    crash_tries = 3;
+                }
+                req.end();
+            }
+        }
+        esp_task_wdt_reset();
+        free(dump);
+    }
+
     void processServerResponse(const String& json_str) {
         processServerResponse(json_str.c_str(), json_str.length());
     }
@@ -1087,6 +1126,7 @@ public:
         }
 
         loadSongArt();
+        sendCrashDump();
 
         // Захист від навантаження каналу під час I2S аудіо
         if (state.audio_playing && !state.cmd_send_tg_ack && !state.has_more_cloud_cmds) {

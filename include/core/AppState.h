@@ -360,6 +360,7 @@ struct AppState {
     volatile uint16_t frame_push_us10       = 0;    // передача кадру на дисплей, десятки мкс
     volatile uint8_t  frame_fps             = 0;
     volatile uint16_t frame_gap_ms          = 0;    // найдовша пауза між кадрами від попереднього звіту
+    volatile uint16_t frame_stalls          = 0;    // скільки разів передача кадру не встигла й кадр пропущено
     volatile uint32_t frame_ms              = 0;    // розклад кадру, за яким крутиться платівка; 0: розкладу немає
     char              boot_log[17]          = "";   // останні запуски, див. BootJournal
     volatile uint8_t  music_fps             = 30;   // кадрів за секунду, поки крутиться платівка: 30, 45 або 60
