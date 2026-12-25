@@ -282,6 +282,27 @@ def test_bot_talks_to_the_lamp_chosen_in_that_chat(client):
         assert (waiting(MAIN_LAMP), waiting(CHIP_B)) == ([5], [6])
 
 
+def test_secrets_saved_before_encryption_get_encrypted():
+    path = os.path.join(tempfile.mkdtemp(), "old.db")
+    DatabaseService(path).close()
+    old = sqlite3.connect(path)
+    old.execute("INSERT INTO kv_settings VALUES ('spotify_refresh_token', '\"plain-token-123\"')")
+    old.execute("INSERT INTO kv_settings VALUES (?, '\"plain-token-456\"')", (f"{CHIP_B}/spotify_refresh_token",))
+    old.execute("INSERT INTO kv_settings VALUES ('google_client_secret', '\"\"')")
+    old.execute("INSERT INTO kv_settings VALUES ('alarm_time', '\"07:15\"')")
+    old.commit()
+    old.close()
+    for _ in range(2):
+        db = DatabaseService(path)
+        assert db.get_setting("spotify_refresh_token") == "plain-token-123"
+        with for_lamp(CHIP_B):
+            assert db.get_setting("spotify_refresh_token") == "plain-token-456"
+        assert db.get_setting("google_client_secret") == "" and db.get_setting("alarm_time") == "07:15"
+        db.close()
+        with open(path, "rb") as f:
+            assert b"plain-token" not in f.read()
+
+
 class _Google:
     """Google з двома людьми: код входу стає ключем, а ключ показує події саме цієї людини."""
 

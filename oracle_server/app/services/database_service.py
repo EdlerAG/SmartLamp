@@ -174,6 +174,7 @@ class DatabaseService:
         self._media_cache: Optional[List[Dict[str, Any]]] = None
         self._kv_cache: Dict[str, Any] = {}
         self._init_schema()
+        self._encrypt_old_secrets()
 
     def _get_conn(self) -> sqlite3.Connection:
         if self._conn is None:
@@ -186,6 +187,10 @@ class DatabaseService:
             conn.execute("PRAGMA cache_size=-1000;")  # 1.0 МБ кешу
             conn.execute("PRAGMA mmap_size=4194304;")  # 4.0 МБ пам'яті під відображення для швидкого читання
             conn.execute("PRAGMA busy_timeout=5000;")
+            try:
+                os.chmod(self._db_path, 0o600)          # у базі ключі від чужих акаунтів: читає лише сам сервер
+            except OSError as e:
+                logger.warning("Cannot restrict access to the database file: %s", e)
             self._conn = conn
         return self._conn
 
@@ -440,6 +445,24 @@ class DatabaseService:
     @staticmethod
     def _is_secret(key: str) -> bool:
         return key.rsplit("/", 1)[-1] in _SENSITIVE_KV_KEYS         # «лампа/ключ» шифруємо так само, як «ключ»
+
+    def _encrypt_old_secrets(self) -> None:
+        """Шифрує ключі, записані ще до появи шифрування: без цього вони лежали б відкрито, доки їх не перезапишуть."""
+        conn = self._get_conn()
+        opened = [
+            (_encrypt_kv_json(row["value"]), row["key"])
+            for row in conn.execute("SELECT key, value FROM kv_settings").fetchall()
+            if self._is_secret(row["key"]) and row["value"] not in ('""', "{}", "null") and not row["value"].startswith(_ENC_PREFIX)
+        ]
+        opened = [(value, key) for value, key in opened if value.startswith(_ENC_PREFIX) and _decrypt_kv_json(value)]
+        if not opened:
+            return
+        conn.execute("PRAGMA secure_delete=ON;")        # щоб старий запис не лишився у вільному місці файла
+        conn.executemany("UPDATE kv_settings SET value = ? WHERE key = ?", opened)
+        conn.commit()
+        conn.execute("VACUUM;")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        logger.info("Encrypted %d secrets saved by an older version", len(opened))
 
     def get_setting(self, key: str, default: Any = None) -> Any:
         key = self._own_key(key)
