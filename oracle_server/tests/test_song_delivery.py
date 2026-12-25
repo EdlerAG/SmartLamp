@@ -137,11 +137,47 @@ def test_lamp_gets_art_over_websocket_and_http(sp):
 
 def test_poll_is_faster_while_music_is_watched(sp):
     poll(sp, track("one", progress=60_000, images=["u"]))
-    sp._hub_active = False
+    sp._hub_active, sp._last_poll_time = False, 0.0
     assert sp.next_poll_delay() == 3.5 and not sp.is_near_end()
     sp._hub_active = True
     assert sp.next_poll_delay() == 2.5 and not sp.is_near_end()
     poll(sp, track("one", progress=198_500, images=["u"]))
     assert sp.is_near_end() and 1.0 <= sp.next_poll_delay() < 2.1
     poll(sp, track("one", progress=198_500, playing=False, images=["u"]))
-    assert sp.next_poll_delay() == 7.0 and not sp.is_near_end()
+    sp._last_poll_time = 0.0
+    assert sp.next_poll_delay() == 1.5 and not sp.is_near_end()
+    sp._hub_active = False
+    assert sp.next_poll_delay() == 7.0
+
+
+def test_play_after_a_pause_is_noticed_fast(sp, monkeypatch):
+    """Питає і власна задача сервера, і звіт лампи раз на 3 с. Разом вони не мають ні спізнюватись, ні питати вдвічі частіше."""
+    clock = {"now": 1_000_000.0}
+    monkeypatch.setattr(time, "time", lambda: clock["now"])
+    asked = []
+
+    async def ask(*_args, **_kwargs):
+        asked.append(clock["now"])
+        return None
+
+    monkeypatch.setattr(SpotifyService, "_api", ask)
+    sp._cached_state.update(playing=False, track_id="one")
+    sp._hub_active, sp._rate_limited_until, sp._last_poll_time = False, 0.0, 0.0
+    start = clock["now"]
+
+    async def live(seconds):
+        end, wake, report = clock["now"] + seconds, clock["now"], clock["now"]
+        while clock["now"] < end:
+            clock["now"] = min(wake, report)
+            if clock["now"] >= report:
+                await sp.get_sync_state(box_screen=2, box_unread=False, box_led_mode=0)
+                report += 3.0
+            if clock["now"] >= wake:
+                await sp.fetch_current_playback()
+                wake = clock["now"] + sp.next_poll_delay()
+
+    asyncio.run(live(7200))
+    gaps = {limit: [b - a for a, b in zip(asked, asked[1:]) if low <= a - start < limit] for low, limit in ((0, 170), (200, 1700), (1900, 7100))}
+    assert max(gaps[170]) < 1.9 and min(gaps[170]) >= 1.49
+    assert max(gaps[1700]) < 3.0 and min(gaps[1700]) >= 2.49
+    assert max(gaps[7100]) < 5.5 and min(gaps[7100]) >= 4.99

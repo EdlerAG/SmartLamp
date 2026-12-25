@@ -98,6 +98,7 @@ class SpotifyService:
         "_cover_cache",
         "_bpm_cache",
         "_hub_active",
+        "_eager_since",
         "_action_lock_until",
         "_rate_limited_until",
         "_vinyl_gen_lock",
@@ -196,6 +197,7 @@ class SpotifyService:
         self._cover_cache: Dict[str, bytes] = {}
         self._bpm_cache: Dict[str, int] = {}
         self._hub_active: bool = False
+        self._eager_since: float = time.time()     # коли востаннє грала музика або відкрили її екран
         self._action_lock_until: float = 0.0
         self._rate_limited_until: float = 0.0
 
@@ -1245,9 +1247,15 @@ class SpotifyService:
 
     def _poll_interval(self) -> float:
         """Пісню, яку перемкнули на телефоні, помічаємо лише опитуванням, тому поки на музику дивляться, питаємо частіше."""
+        now = time.time()
         if self._cached_state.get("playing"):
+            self._eager_since = now
             return 2.5 if self._hub_active else 3.5
-        return 3.5 if self._hub_active else 7.0
+        if not self._hub_active:
+            return 7.0
+        # Play найчастіше натискають невдовзі після паузи: тоді екран має ожити майже одразу
+        idle = now - self._eager_since
+        return 1.5 if idle < 180.0 else 2.5 if idle < 1800.0 else 5.0
 
     def _seconds_left(self) -> float:
         st = self.get_cached_state()
@@ -1260,9 +1268,12 @@ class SpotifyService:
 
     def next_poll_delay(self) -> float:
         """Через скільки секунд варто опитати Spotify знову: під кінець пісні швидше, щоб зловити зміну треку."""
-        if not self._cached_state.get("playing"):
-            return 7.0
-        return max(1.0, self._seconds_left() + 0.4) if self.is_near_end() else self._poll_interval()
+        if self.is_near_end():
+            return max(1.0, self._seconds_left() + 0.4)
+        # Щойно могли опитати через звіт лампи: рахуємо від того разу, щоб пауза між запитами не подвоїлась
+        interval = self._poll_interval()
+        left = interval - (time.time() - self._last_poll_time)
+        return max(0.3, left) if 0.0 < left <= interval else interval
 
     async def get_sync_state(
         self,
@@ -1277,6 +1288,8 @@ class SpotifyService:
         """
         hub_active = (box_screen == 2) and (not box_unread)
         ambi_active = (box_led_mode == 11)
+        if (hub_active or ambi_active) and not self._hub_active:
+            self._eager_since = time.time()
         self._hub_active = hub_active or ambi_active
         dash_active = False
         try:
