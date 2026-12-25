@@ -1,6 +1,6 @@
 import time
 from pydantic import BaseModel, Field
-from typing import Optional, List, Dict, Any
+from typing import Literal, Optional, List, Dict, Any
 
 
 class BoxTelemetryPayload(BaseModel):
@@ -46,6 +46,7 @@ class BoxTelemetryPayload(BaseModel):
     stk_net: Optional[int] = 0
     stk_cld: Optional[int] = 0
     stk_led: Optional[int] = 0
+    stk_push: Optional[int] = None
     sav_f: Optional[int] = 0
     anm_f: Optional[int] = 0
     sp_playing: Optional[bool] = False
@@ -67,6 +68,9 @@ class BoxTelemetryPayload(BaseModel):
     fps: Optional[int] = None    # кадрів за секунду на екрані
     f_ms: Optional[float] = None  # малювання кадру, мс
     p_ms: Optional[float] = None  # передача кадру на дисплей, мс
+    f_gap: Optional[int] = None   # найдовша пауза між кадрами від попереднього звіту, мс
+    mus_fps: Optional[int] = None  # частота, вибрана для екрана музики
+    boots: Optional[str] = Field(None, max_length=32)  # останні запуски лампи, див. include/core/BootJournal.h
 
 
 class CommandPayload(BaseModel):
@@ -83,6 +87,7 @@ class CommandPayload(BaseModel):
     brt_pct: Optional[int] = Field(None, ge=0, le=100, description="Точна яскравість у відсотках 0..100")
     brt_preset: Optional[int] = Field(None, ge=0, le=3, description="Індекс пресету яскравості 0..3")
     screen_angle: Optional[int] = Field(None, ge=0, le=359, description="Кут повороту екрана 0..359°")
+    music_fps: Optional[Literal[30, 45, 60]] = Field(None, description="Кадрів за секунду, поки крутиться платівка")
     set_screen: Optional[int] = Field(None, ge=0, le=3, description="Номер активного екрана 0..3")
     sleep: Optional[int] = Field(None, ge=0, le=180)
     volume: Optional[int] = Field(None, ge=0, le=21)

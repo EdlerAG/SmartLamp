@@ -366,7 +366,7 @@ _USER_CMD_KEYS = frozenset({
     "custom_r", "custom_g", "custom_b", "custom_w", "set_screen", "sleep",
     "volume", "muted", "touch_beep", "touch_profile", "dnd", "silent",
     "stop_media", "media_timer", "sender", "msg", "clear_saver", "screen_angle",
-    "cl_bg", "sp_view", "timer_min",
+    "cl_bg", "sp_view", "timer_min", "music_fps",
 })
 _ADMIN_CMD_KEYS = frozenset({
     "sys_cmd", "ota_url", "ota_sha256", "set_oracle_url", "set_oracle_key",

@@ -51,7 +51,7 @@ _EPHEMERAL_LIVE_KEYS = frozenset({"sys_cmd", "led_cal_px"})
 _COALESCE_STATE_KEYS = frozenset({
     "set_brt", "brt_pct", "brt_preset", "speed", "set_speed",
     "custom_r", "custom_g", "custom_b", "custom_w",
-    "set_mode", "set_screen", "screen_angle", "scr_angle",
+    "set_mode", "set_screen", "screen_angle", "scr_angle", "music_fps",
     "volume", "muted", "touch_beep", "touch_profile", "dnd", "sleep",
     "clear_saver", "cl_bg", "sp_view",
     "set_led_topology", "bottom_count", "back_count", "front_offset", "reversed", "max_ma",

@@ -1,6 +1,7 @@
 """Обкладинка на весь екран, вигляд музики на лампі та перевірка захисту у студії."""
 import dataclasses
 import io
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -102,3 +103,18 @@ def test_password_may_be_ukrainian(client, monkeypatch):
     assert client.post(login, json={"password": "тепле світло"}).status_code == 200
     client.cookies.clear()
     assert client.get("/api/v5/state", headers={"X-Device-Key": "ключ".encode()}).status_code == 401
+
+
+def test_frame_rate_command_and_restart_journal(client):
+    """Частоту кадрів музики можна змінити командою, а журнал запусків лампи доходить до студії."""
+    for fps in (30, 45, 60):
+        assert client.post("/api/v5/command", json={"music_fps": fps}, headers=LAMP).status_code == 200
+    assert client.post("/api/v5/command", json={"music_fps": 90}, headers=LAMP).status_code == 422
+    with client.websocket_connect("/ws/box", headers=LAMP) as ws:
+        ws.send_json({**TELEMETRY, "f_gap": 34, "mus_fps": 45, "stk_push": 900, "boots": "S0B0B0B3"})
+        for _ in range(50):
+            tele = client.get("/api/v5/state", headers=LAMP).json()["telemetry"]
+            if tele.get("boots"):
+                break
+            time.sleep(0.02)
+    assert (tele["boots"], tele["f_gap"], tele["mus_fps"], tele["stk_push"]) == ("S0B0B0B3", 34, 45, 900)

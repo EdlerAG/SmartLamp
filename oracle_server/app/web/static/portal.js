@@ -1511,16 +1511,29 @@ function ago(sec) {
   const d = floor(sec / 86400);
   return `${d} ${plural(d, 'день', 'дні', 'днів')}`;
 }
+/** Кілька запусків поспіль, що не прожили й 20 секунд: лампа каже, чому екран був чорний (BootJournal.h). */
+function bootTrouble(boots) {
+  const list = (boots || '').match(/[A-Z]\d/g) || [];
+  const end = list.findIndex((b, i) => i > 0 && b[1] !== '0');
+  const failed = list.slice(1, end < 0 ? list.length : end);
+  if (failed.length < 2) return '';
+  const times = `${failed.length} ${plural(failed.length, 'раз', 'рази', 'разів')} поспіль`;
+  return failed.filter((b) => 'CW'.includes(b[0])).length * 2 > failed.length
+    ? `Не могла запуститися ${times}`
+    : `Живлення обривалося ${times}. Спробуй інший кабель або блок`;
+}
 function showFacts() {
   const t = S.tele, facts = [['Прошивка', (t.fw || '').replace(/^v/, '').replace(/-.*/, '') || 'невідомо']];
   if (t.rssi) facts.push(['Сигнал Wi-Fi', `${t.rssi > -60 ? 'сильний' : t.rssi > -72 ? 'добрий' : 'слабкий'} (${num(t.rssi)} дБм)`]);
   if (t.up) facts.push(['Працює без перерви', ago(t.up)]);
+  const trouble = bootTrouble(t.boots);
+  if (trouble) facts.push(['Останнє ввімкнення', trouble]);
   if (S.role === 'admin') {
     if (t.heap) facts.push(['Вільна пам\'ять', `${Math.round(t.heap / 1024)} КБ і ${num((t.psram_free || 0) / 1048576, 1)} МБ`]);
     if (t.chip_t) facts.push(['Температура чипа', num(t.chip_t) + '°']);
     if (t.rst) facts.push(['Останній перезапуск', t.rst]);
     facts.push(['Обривів зв\'язку', String(t.ws_rec || 0)]);
-    if (t.fps) facts.push(['Плавність екрана', `${t.fps} ${plural(t.fps, 'кадр', 'кадри', 'кадрів')} за секунду, кадр ${num((t.f_ms || 0) + (t.p_ms || 0), 1)} мс`]);
+    if (t.fps) facts.push(['Плавність екрана', `${t.fps} ${plural(t.fps, 'кадр', 'кадри', 'кадрів')} за секунду, ${t.f_gap ? `пауза щонайбільше ${t.f_gap} мс` : `кадр ${num((t.f_ms || 0) + (t.p_ms || 0), 1)} мс`}`]);
     if (t.ota_err) facts.push(['Оновлення не встало', t.ota_err]);
   }
   const key = JSON.stringify(facts);
