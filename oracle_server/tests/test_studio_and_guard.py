@@ -176,3 +176,31 @@ def test_google_sign_in_cancel_and_refusals_are_explained(client, monkeypatch):
         assert back(code="x").status_code == 200 and service.is_linked()
     finally:
         service.disconnect()
+
+
+def test_studio_script_is_packed_once_and_kept_by_the_browser(client):
+    import gzip
+    from pathlib import Path
+    from unittest.mock import patch
+
+    source = (Path(__file__).resolve().parents[1] / "app/web/static/portal.js").read_bytes()
+    client.get("/static/portal.js?v=1")
+    with patch("main.gzip.compress", side_effect=AssertionError("стискає вдруге")):
+        got = client.get("/static/portal.js?v=1", headers={"Accept-Encoding": "gzip"})
+    assert got.content == source and got.headers["content-encoding"] == "gzip"
+    assert int(got.headers["content-length"]) == len(gzip.compress(source, 9)) and "javascript" in got.headers["content-type"]
+    assert "immutable" in got.headers["cache-control"] and got.headers["vary"] == "Accept-Encoding"
+    plain = client.get("/static/portal.js", headers={"Accept-Encoding": "identity"})
+    assert plain.content == source and "content-encoding" not in plain.headers and "immutable" not in plain.headers["cache-control"]
+    assert client.get("/static/portal.js", headers={"If-None-Match": got.headers["etag"]}).status_code == 304
+    assert client.get("/static/no.js").status_code == 404
+
+
+def test_server_starts_without_the_push_library():
+    """pywebpush тягне aiohttp і requests: зайві мегабайти й секунди запуску, поки сповіщень немає."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    code = "import sys, main; print([m for m in ('pywebpush', 'aiohttp', 'requests') if m in sys.modules])"
+    out = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=90)
+    assert out.stdout.strip().endswith("[]"), out.stdout + out.stderr[-500:]

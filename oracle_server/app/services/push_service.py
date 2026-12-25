@@ -1,5 +1,6 @@
 # Файл: oracle_server/app/services/push_service.py
 import asyncio
+import importlib.util
 import logging
 from typing import Dict, Any, Optional
 import orjson
@@ -11,14 +12,18 @@ from app.services.lamp_service import ADMIN, lamp_service
 
 logger = logging.getLogger("magicbox.push")
 
-try:
-    from py_vapid import Vapid
-    from py_vapid.utils import b64urlencode
-    from cryptography.hazmat.primitives import serialization
-    from pywebpush import webpush, WebPushException
-    PYWEBPUSH_AVAILABLE = True
-except ImportError:
-    PYWEBPUSH_AVAILABLE = False
+PYWEBPUSH_AVAILABLE = importlib.util.find_spec("pywebpush") is not None
+
+# pywebpush тягне за собою aiohttp і requests, тож вантажимо його з першим сповіщенням, а не під час запуску
+webpush: Any = None
+
+
+def _load_webpush() -> Any:
+    global webpush
+    if webpush is None:
+        from pywebpush import webpush as send
+        webpush = send
+    return webpush
 
 
 class PushService:
@@ -41,6 +46,9 @@ class PushService:
             return
 
         try:
+            from cryptography.hazmat.primitives import serialization
+            from py_vapid import Vapid
+            from py_vapid.utils import b64urlencode
             v = Vapid()
             v.generate_keys()
             raw_pub = v.public_key.public_bytes(
@@ -106,10 +114,12 @@ class PushService:
 
         def _sync_send() -> bool:
             try:
+                send = _load_webpush()
                 if self._vapid is None:
+                    from py_vapid import Vapid
                     # webpush розуміє рядок лише як DER, а в базі лежить PEM, тому передаємо готовий об'єкт
                     self._vapid = Vapid.from_pem(str(self._private_pem).encode("utf-8"))
-                webpush(
+                send(
                     subscription_info=sub,
                     data=payload,
                     vapid_private_key=self._vapid,
@@ -117,16 +127,13 @@ class PushService:
                     timeout=5,
                 )
                 return True
-            except WebPushException as ex:
+            except Exception as ex:
                 status_code = getattr(getattr(ex, "response", None), "status_code", 0)
                 if status_code in (404, 410):
                     logger.info("Removing expired push subscription (%s): %s", status_code, endpoint[:40])
                     db_service.delete_push_subscription(endpoint)
                 else:
-                    logger.warning("WebPush error (%s): %s", status_code, ex)
-                return False
-            except Exception as ex:
-                logger.warning("Failed to deliver push to %s: %s", endpoint[:40], ex)
+                    logger.warning("Failed to deliver push to %s (%s): %s", endpoint[:40], status_code, ex)
                 return False
 
         return await asyncio.to_thread(_sync_send)

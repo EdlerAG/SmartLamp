@@ -7,12 +7,14 @@ os.environ["MALLOC_TRIM_THRESHOLD_"] = "65536"
 os.environ["MALLOC_ARENA_MAX"] = "2"
 
 import asyncio
+import gzip
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
-from starlette.responses import FileResponse
+from starlette.datastructures import Headers
+from starlette.responses import FileResponse, Response
 
 from app.core.config import settings, validate_security_keys
 from app.core.lamp import for_lamp
@@ -124,11 +126,25 @@ async def add_security_headers(request: Request, call_next):
 app.include_router(api_router)
 
 class CachedStaticFiles(StaticFiles):
+    """Скрипт і стилі стискаємо один раз. Адреса з версією (?v=…) міняється разом із файлом, тож її браузер тримає в себе рік."""
+    _packed: dict = {}
+
     async def get_response(self, path: str, scope):
         resp = await super().get_response(path, scope)
+        versioned = b"v=" in scope.get("query_string", b"")
         if path.endswith((".css", ".js", ".svg", ".png", ".woff2")):
-            resp.headers["Cache-Control"] = "public, max-age=3600"
-        return resp
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable" if versioned else "public, max-age=3600"
+        if resp.status_code != 200 or scope["method"] != "GET" or not path.endswith((".css", ".js")):
+            return resp
+        if "gzip" not in Headers(scope=scope).get("accept-encoding", ""):
+            return resp
+        etag = resp.headers.get("etag", "")
+        packed = self._packed.get(path)
+        if packed is None or packed[0] != etag:
+            body = await asyncio.to_thread(lambda: gzip.compress(Path(resp.path).read_bytes(), 9))
+            packed = self._packed[path] = (etag, body)
+        headers = {k: v for k, v in resp.headers.items() if k not in ("content-length", "accept-ranges")}
+        return Response(packed[1], headers={**headers, "Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
 
 
 # Підключення статичних ресурсів (CSS, JS, PWA icons, SW)
