@@ -70,6 +70,7 @@ private:
             if (early > 0 && early <= 50) vTaskDelay(pdMS_TO_TICKS(early));
             send(frame);
             xSemaphoreGive(idle);
+            vTaskDelay(pdMS_TO_TICKS(2));                           // на цьому ядрі ще мережа: хай як густо йдуть кадри, час є і їй
         }
     }
 
