@@ -1,8 +1,17 @@
 #pragma once
 #include <Arduino.h>
+#include <type_traits>
+
+// В Arduino constrain — макрос, що рахує свій вираз тричі. З millis() усередині він міг вийти за межі:
+// пауза між кадрами ставала «-1», і лампа завмирала. Тут вираз рахується один раз, а тип результату той самий
+#undef constrain
+template <class A, class L, class H>
+constexpr auto constrain(A a, L low, H high) -> typename std::decay<decltype(a < low ? low : (a > high ? high : a))>::type {
+    return a < low ? low : (a > high ? high : a);
+}
 
 #ifndef SMARTLAMP_FW_VERSION
-#define SMARTLAMP_FW_VERSION "v8.4.1-Sovereign"
+#define SMARTLAMP_FW_VERSION "v8.4.2-Sovereign"
 #endif
 
 namespace Config {

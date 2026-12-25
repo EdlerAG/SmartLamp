@@ -38,6 +38,12 @@ int main() {
     j.text(s);
     CHECK(s[1] == '4');
 
+    // Межі рахують вираз один раз, навіть коли він щоразу інший (годинник іде)
+    int asked = 0;
+    auto clock = [&] { return 3 - 2 * asked++; };
+    CHECK(constrain(clock(), 1, 4) == 3 && asked == 1);
+    CHECK(constrain(-7, 1, 4) == 1 && constrain(9, 1, 4) == 4 && constrain(0.5f, 0.0f, 1.0f) == 0.5f);
+
     // Найдовший можливий звіт вміщується у буфер OracleCloudService
     AppState& st = *new AppState();
     static char json[1792];

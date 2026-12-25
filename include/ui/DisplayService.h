@@ -269,7 +269,10 @@ public:
     }
 
     // Скільки можна відпочити до наступного кадру: 1..4 мс, щоб кнопки й світло не чекали
-    uint32_t restMs() const { return (uint32_t)constrain((int32_t)(last_frame_ms + frame_interval - millis()), (int32_t)1, (int32_t)4); }
+    uint32_t restMs() const {
+        const int32_t left = (int32_t)(last_frame_ms + frame_interval - millis());
+        return left < 1 ? 1 : left > 4 ? 4 : (uint32_t)left;
+    }
 
     void renderCurrentScreen(uint32_t now) {
         // Кожен екран сам замальовує весь кадр

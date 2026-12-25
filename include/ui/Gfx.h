@@ -1,4 +1,5 @@
 #pragma once
+#include "Config.h"
 #include <LovyanGFX.hpp>
 #include <math.h>
 #include <string.h>
