@@ -1,7 +1,8 @@
 #pragma once
 #include "ui/DisplayDriver.h"
 #include "ui/ScreenRenderer.h"
-#include "ui/CoverArt.h"
+#include "ui/SongArt.h"
+#include "ui/SongSwitch.h"
 #include "core/IService.h"
 #include "core/AppState.h"
 #include "core/StorageService.h"
@@ -14,11 +15,12 @@ private:
     LGFX_Sprite canvas{&lcd};
     LGFX_Sprite qr_cache{&canvas};
     LGFX_Sprite vinylSprite{&canvas};
-    LGFX_Sprite bgSprite{&canvas};
     LGFX_Sprite slideSprite{&lcd};
     bool        slide_snapshot_taken = false;
 
     uint32_t last_frame_ms      = 0;
+    uint32_t last_music_ms      = 0;
+    uint32_t frame_interval     = 33;
     uint32_t last_anim_tick_ms  = 0;
     uint32_t last_saver_tick_ms = 0;
     uint8_t  cur_anim_frame     = 0;
@@ -52,27 +54,26 @@ private:
         return advanced;
     }
 
-    // Потокобезпечний буфер для передачі готового вінілу з Core 0 -> Core 1 (лише Core 1 пише у vinylSprite!)
-    uint8_t*          vinyl_pending_buf = nullptr;
-    std::atomic<bool> vinyl_pending_ready{false};
-
-    bool              vinyl_is_default = true;
-
-    CoverArt                   cover;
+    SongArt                    song_art;
     ScreenRenderer::CoverStage cover_stage;
+    bool                       disc_waits = false;      // на диску ще попередня пісня
 
-    // Обкладинка цієї пісні вже тут? Якщо ні, просимо Core 0 завантажити. Нову показуємо на весь екран один раз
-    void updateCover(uint32_t now) {
+    // Перемикає пісню, коли для неї все є. Нова обкладинка один раз розкривається на весь екран,
+    // а платівку міняємо, поки її не видно
+    void updateSong(uint32_t now) {
         const bool visible = state.screen_mode == SCREEN_SMART_HUB && !state.tg_unread;
-        if (cover.take() && visible) {
-            cover_stage.introduce(now);
-            state.ui_force_dirty = true;
+        const SongSwitch::Change change = SongSwitch::step(state, song_art, visible, now);
+        const bool here = song_art.shows(state.spotify.track_id);
+        cover_stage.full = here ? song_art.full() : nullptr;
+        cover_stage.half = here ? song_art.half() : nullptr;
+        cover_stage.version = song_art.version();
+        if (change.art && here && visible) cover_stage.introduce(now);
+        if (!visible) cover_stage.intro_ms = 0;
+        if (change.song || change.art) disc_waits = state.ui_force_dirty = true;
+        if (disc_waits && (!here || cover_stage.discFree())) {
+            disc_waits = false;
+            ScreenRenderer::putDisc(vinylSprite, here ? song_art.disc() : nullptr);
         }
-        const bool here = cover.isFor(state.spotify.track_id);
-        cover_stage.full = here ? cover.full() : nullptr;
-        cover_stage.half = here ? cover.half() : nullptr;
-        state.spotify_cover_wanted = visible && !here && state.spotify.track_id[0] != '\0' &&
-                                     (state.spotify.playing || state.spotify_view == 1);
     }
 
     uint32_t fps_since_ms = 0;
@@ -89,46 +90,10 @@ private:
         }
     }
 
-    void applyPendingVinylOnCore1() {
-        // Spotify від'єднали або музики немає: стара обкладинка на платівці не лишається
-        if (!vinyl_is_default && state.spotify.track_id[0] == '\0' && state.spotify.title[0] == '\0') {
-            ScreenRenderer::drawDefaultVinyl(vinylSprite);
-            vinyl_is_default = true;
-            state.ui_force_dirty = true;
-        }
-        if (!vinyl_pending_ready.load(std::memory_order_acquire)) return;
-        const uint8_t* src = vinyl_pending_buf;
-        if (src) {
-            uint8_t* dst = (uint8_t*)vinylSprite.getBuffer();
-            if (dst) {
-                memcpy(dst, src, Config::VINYL_BYTES_RGB565);
-                vinyl_is_default = false;
-            }
-            vinyl_angle = 0.0f;
-            state.spotify.vinyl_ready = true;
-            state.spotify_vinyl_needed = false;
-            state.spotify_vinyl_loading = false;
-            state.ui_force_dirty = true;
-        }
-        vinyl_pending_ready.store(false, std::memory_order_release);
-    }
-
 public:
     DisplayService(AppState& st) : state(st) {}
 
-    CoverArt& getCover() { return cover; }
-
-    bool stageVinylFromCore0(const uint8_t* src) {
-        if (!vinyl_pending_buf) {
-            vinyl_pending_buf = (uint8_t*)ps_malloc(Config::VINYL_BYTES_RGB565);
-            if (!vinyl_pending_buf) return false;
-        }
-        if (vinyl_pending_ready.load(std::memory_order_acquire)) return false;
-        memcpy(vinyl_pending_buf, src, Config::VINYL_BYTES_RGB565);
-        vinyl_pending_ready.store(true, std::memory_order_release);
-        state.ui_force_dirty = true;
-        return true;
-    }
+    SongArt& songArt() { return song_art; }
 
     const char* getName() const override { return "Display"; }
 
@@ -197,17 +162,12 @@ public:
         vinylSprite.createSprite(Config::VINYL_DIAMETER, Config::VINYL_DIAMETER);
         vinylSprite.setPivot(68, 68);
 
-        bgSprite.setPsram(true);
-        bgSprite.setColorDepth(16);
-        bgSprite.createSprite(240, 240);
-        bgSprite.fillScreen(0x0000);
-
         slideSprite.setPsram(true);
         slideSprite.setColorDepth(16);
         slideSprite.createSprite(240, 240);
         slideSprite.fillScreen(HallmarkTheme::BG_PRIMARY);
 
-        ScreenRenderer::drawDefaultVinyl(vinylSprite);
+        ScreenRenderer::putDisc(vinylSprite, nullptr);
 
         // Вітальний екран
         if (state.onboarded && !state.ap_mode_active) {
@@ -220,50 +180,38 @@ public:
         }
     }
 
-    void applySoftwareDimming() {
-        // GC9A01 без апаратного BL PWM: програмне нічне/DND затемнення (лише при <= 100, щоб вдень не витрачати CPU)
-        if (applied_lcd_brt > 100 || applied_lcd_brt == 0) return;
-        uint16_t* buf = (uint16_t*)canvas.getBuffer();
-        if (!buf) return;
-        const uint32_t scale = (uint32_t)constrain((int)applied_lcd_brt + 25, 36, 130);
-        for (int i = 0; i < 240 * 240; ++i) {
-            uint16_t raw = buf[i];
-            if (!raw) continue;
-            uint16_t px = __builtin_bswap16(raw);
-            uint32_t r = (((px >> 11) & 0x1F) * scale) >> 8;
-            uint32_t g = (((px >> 5)  & 0x3F) * scale) >> 8;
-            uint32_t b = ((px & 0x1F)         * scale) >> 8;
-            buf[i] = __builtin_bswap16((uint16_t)((r << 11) | (g << 5) | b));
-        }
-    }
+    // Кадр іде на дисплей рядками: поки один передається через DMA, у другому буфері рахується наступний,
+    // одразу з поворотом і нічним притлумленням (GC9A01 без апаратного BL PWM). Кути поза круглим екраном не передаємо
+    void pushCanvas() {
+        const uint16_t* src = (const uint16_t*)canvas.getBuffer();
+        if (!src) return;
+        const int16_t ang = (state.screen_angle % 360 + 360) % 360;
 
-    void pushCanvas(bool apply_dim = true) {
-        if (apply_dim) applySoftwareDimming();
-        int16_t ang = state.screen_angle;
-        ang = (ang % 360 + 360) % 360;
-
-        // Визначаємо найближчу апаратну орієнтацію (0°, 90°, 180°, 270°)
-        uint8_t hw_rot = ((ang + 45) / 90) % 4;
+        // Кут у межах 10° від 0, 90, 180 чи 270 фіксуємо апаратно: пікселі 1:1, без жодного розмиття
+        const uint8_t hw_rot = ((ang + 45) / 90) % 4;
         int16_t residual = ang - (hw_rot * 90);
-        if (residual < -180) residual += 360;
-        if (residual > 180)  residual -= 360;
+        if (residual > 180) residual -= 360;
+        const bool straight = abs(residual) <= 10;
+        const uint8_t rotation = straight ? hw_rot : 0;
+        if (lcd.getRotation() != rotation) lcd.setRotation(rotation);
+        const float a = straight ? 0.0f : (float)ang * 0.017453293f, c = cosf(a), s = sinf(a);
+        const uint32_t light = (applied_lcd_brt == 0 || applied_lcd_brt > 100) ? 256 : (uint32_t)constrain((int)applied_lcd_brt + 25, 36, 130);
 
-        // Апаратна фіксація на контролері GC9A01 (0..3):
-        // Якщо кут кратний 90° або відхилення в межах +/- 10°, фіксуємо апаратний поворот матриці.
-        // Це дає 100% кришталево чистий 1:1 рендеринг по SPI DMA без жодного програмного розмиття пікселів!
-        if (abs(residual) <= 10) {
-            if (lcd.getRotation() != hw_rot) {
-                lcd.setRotation(hw_rot);
+        constexpr int BLOCK = 8;                                    // одне вікно на вісім рядків: команд менше, а зайвих пікселів мало
+        static DMA_ATTR uint16_t s_line[2][240];
+        uint8_t n = 0;
+        lcd.startWrite();
+        for (int top = 0; top < 240; top += BLOCK) {
+            int xa, xb;
+            Gfx::screenChord(top < 120 ? top + BLOCK - 1 : top, xa, xb);
+            lcd.setAddrWindow(xa, top, xb - xa, BLOCK);
+            for (int y = top; y < top + BLOCK; ++y, n ^= 1) {
+                Gfx::turnRow(s_line[n], src, y, xa, xb, c, s, light);
+                lcd.writePixelsDMA((const lgfx::swap565_t*)s_line[n], xb - xa);
             }
-            canvas.pushSprite(0, 0);
-        } else {
-            // Швидкий цілочисельний поворот замість надважкого 4-точкового плаваючого AA
-            // Скорочує час кадру з 35 мс до 8 мс, усуваючи просідання FPS та ривки!
-            if (lcd.getRotation() != 0) {
-                lcd.setRotation(0);
-            }
-            canvas.pushRotated(&lcd, (float)ang);
         }
+        lcd.waitDMA();
+        lcd.endWrite();
     }
 
     bool isHighFpsNeeded() const {
@@ -281,8 +229,12 @@ public:
                state.btn_l_pressed || state.btn_t_pressed || state.btn_r_pressed;
     }
 
+    // Скільки можна відпочити до наступного кадру: 1..4 мс, щоб кнопки й світло не чекали
+    uint32_t restMs() const { return (uint32_t)constrain((int32_t)(last_frame_ms + frame_interval - millis()), (int32_t)1, (int32_t)4); }
+
     void renderCurrentScreen(uint32_t now) {
-        canvas.fillScreen(HallmarkTheme::BG_PRIMARY);
+        // Екран музики сам замальовує весь кадр
+        if (state.screen_mode != SCREEN_SMART_HUB || state.tg_unread) canvas.fillScreen(HallmarkTheme::BG_PRIMARY);
         switch (state.screen_mode) {
             case SCREEN_CLIMATE:
                 ScreenRenderer::drawClimate(canvas, state);
@@ -306,7 +258,7 @@ public:
                 break;
 
             case SCREEN_SMART_HUB:
-                ScreenRenderer::drawSmartHub(canvas, vinylSprite, bgSprite, state, vinyl_angle, now, cover_stage);
+                ScreenRenderer::drawSmartHub(canvas, vinylSprite, state, vinyl_angle, now, cover_stage);
                 break;
 
             default:
@@ -332,16 +284,15 @@ public:
         } else if (state.screen_mode == SCREEN_SMART_HUB) {
             if (state.tg_unread) target_fps = 15;
             else if (state.spotify.playing || state.spotify.isSwitchingOptimistic(now) || state.tonearm_moving || cover_stage.moving() || (now - state.last_user_activity_ms < 1500)) {
-                int16_t ang = (state.screen_angle % 360 + 360) % 360;
-                int16_t rem = ang % 90;
-                bool rotated = (rem > 10 && rem < 80);
-                target_fps = rotated ? 24 : 30;
+                target_fps = 30;
             } else target_fps = 6;
         }
 
-        uint32_t frame_interval = 1000 / target_fps;
-        if ((now - last_frame_ms < frame_interval) && !state.ui_force_dirty && !state.slide_active) return;
-        last_frame_ms = now;
+        frame_interval = 1000 / target_fps;
+        const uint32_t waited = now - last_frame_ms;
+        if ((waited < frame_interval) && !state.ui_force_dirty && !state.slide_active) return;
+        // Кадр, що почався трохи пізніше, не зсуває наступні: крок лишається рівним
+        last_frame_ms = (waited >= frame_interval && waited < 2 * frame_interval) ? last_frame_ms + frame_interval : now;
         state.ui_force_dirty = false;
 
         // Плавний перехід між екранами (Slide Transition 60 FPS, 240 мс)
@@ -358,7 +309,6 @@ public:
 
                 renderCurrentScreen(now);
                 ScreenRenderer::drawPageIndicator(canvas, state);
-                applySoftwareDimming(); // Затемнюємо лише новий кадр, щоб не затемнювати двічі попередній slideSprite
 
                 float p = (float)elapsed / (float)AppState::SLIDE_DURATION_MS;
                 float ease = 1.0f - powf(1.0f - p, 3.0f); // Cubic ease out
@@ -393,7 +343,7 @@ public:
                     memcpy(new_buf, old_buf, Config::FRAME_BYTES_RGB565);
                 }
 
-                pushCanvas(false);
+                pushCanvas();
                 return;
             }
         }
@@ -412,18 +362,20 @@ public:
     void update() override {
         uint32_t now = millis();
 
-        // Атомарний забір нової обкладинки Spotify з PSRAM staging виключно на Core 1 (0% tearing/race)
-        applyPendingVinylOnCore1();
-        updateCover(now);
+        updateSong(now);
 
         state.updateTimer(now);
 
         uint8_t effective_lcd_brt = state.current_lcd_brt;
         // Нічний комфорт для очей (Night Eye Comfort без фоторезистора):
         // Якщо настала ніч (23:00..07:00), увімкнено тихі години або DND,
-        // і користувач не взаємодіє з лампою понад 25 с — делікатно приглушуємо дисплей до 45 одиниць (~18%)
+        // і користувач не взаємодіє з лампою понад 25 с — делікатно приглушуємо дисплей до 45 одиниць (~18%).
+        // Поки грає музика, на лампу дивляться: яскравість не чіпаємо, і коротка тиша між піснями теж не рахується
+        const bool music = state.spotify.playing && now - state.spotify.last_sync_ms < 60000UL;
+        if (music) last_music_ms = now ? now : 1;
         bool is_night = state.isNightHours() || state.quiet_hours_active || state.dnd_mode;
-        bool user_idle = (now - state.last_user_activity_ms > 25000UL) && !state.isHudActive(now);
+        bool user_idle = (now - state.last_user_activity_ms > 25000UL) && !state.isHudActive(now) &&
+                         (last_music_ms == 0 || now - last_music_ms > 25000UL);
         if (is_night && user_idle && effective_lcd_brt > 45) {
             effective_lcd_brt = 45;
         }

@@ -306,13 +306,48 @@ struct AppState {
     // --- SPOTIFY VINYL HUB (v4.5) ---
     SpotifyTrackInfo  spotify;
     volatile int8_t   cmd_spotify_action    = 0; // 0: none, 1: next, 2: prev, 3: play_pause
-    volatile bool     spotify_vinyl_needed  = false;
-    volatile bool     spotify_vinyl_loading = false;
     volatile bool     sp_linked             = false; // Офіційний Spotify акаунт прив'язано до сервера
     volatile bool     tonearm_moving        = false;
-    volatile bool     spotify_bg_dirty      = true; // примусове перемалювання фону Spotify-деку
     volatile uint8_t  spotify_view          = 0;    // 0: платівка, 1: обкладинка на весь екран
-    std::atomic<bool> spotify_cover_wanted{false};  // екран показує пісню, а обкладинки ще немає
+
+    // Зміна пісні (ui/SongSwitch.h): нова чекає тут, доки не прийде її обкладинка
+    SpotifyTrackInfo  song_in;                      // нова пісня від сервера
+    uint32_t          song_in_ms            = 0;    // коли про неї дізналися; 0: нової немає
+    SpotifyTrackInfo  song_next;                    // наступна в черзі
+    volatile bool     song_skip             = false;// натиснули «Далі»
+    char              song_left[36]         = "";   // з якої пісні пішли самі, не чекаючи сервера
+    uint32_t          song_left_ms          = 0;
+    uint32_t          song_shown_ms         = 0;
+    char              song_art_wanted[36]   = "";   // чию обкладинку завантажити
+    char              song_art_missing[36]  = "";   // чиєї обкладинки сервер не має
+    uint32_t          song_art_missing_ms   = 0;
+
+    bool isSongArtMissing(const char* id, uint32_t now) const {
+        return song_art_missing[0] && strcmp(id, song_art_missing) == 0 && now - song_art_missing_ms < 15000UL;
+    }
+
+    void markSongArtMissing(const char* id, uint32_t now) {
+        portENTER_CRITICAL(&mux);
+        strncpy(song_art_missing, id, sizeof(song_art_missing) - 1);
+        song_art_missing_ms = now;
+        portEXIT_CRITICAL(&mux);
+    }
+
+    void skipSong(uint32_t now) {
+        portENTER_CRITICAL(&mux);
+        cmd_spotify_action = 1;
+        spotify.triggerOptimisticNext(now);
+        song_skip = true;
+        portEXIT_CRITICAL(&mux);
+    }
+
+    void previousSong() {
+        portENTER_CRITICAL(&mux);
+        cmd_spotify_action = 2;
+        song_left[0] = '\0';                        // сервер має право повернути пісню, з якої ми щойно пішли
+        portEXIT_CRITICAL(&mux);
+    }
+
     volatile uint16_t frame_render_us10     = 0;    // скільки триває малювання кадру, десятки мкс
     volatile uint16_t frame_push_us10       = 0;    // передача кадру на дисплей, десятки мкс
     volatile uint8_t  frame_fps             = 0;

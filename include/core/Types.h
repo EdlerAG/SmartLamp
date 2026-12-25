@@ -134,7 +134,6 @@ struct SpotifyTrackInfo {
     uint8_t  ambi3_b = 54;
     uint16_t bpm = 120;
     uint8_t  energy = 65; // 0..100
-    bool     vinyl_ready = false;
     uint32_t optimistic_until_ms = 0;
     uint32_t optimistic_play_pause_until_ms = 0;
 
@@ -147,7 +146,7 @@ struct SpotifyTrackInfo {
     }
 
     void triggerOptimisticNext(uint32_t now) {
-        optimistic_until_ms = now + 4000;
+        optimistic_until_ms = now + 6000;
         progress_ms = 0;
         last_server_progress_ms = 0;
         last_sync_millis = now;

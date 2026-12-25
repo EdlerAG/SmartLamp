@@ -54,14 +54,6 @@ private:
     std::atomic<uint32_t> ws_rx_tail{0};        // пише лише Core0Cloud
     bool                  ws_rx_dropping = false;
 
-    uint8_t*          ws_vinyl_stage_buf = nullptr;
-    std::atomic<bool> ws_vinyl_stage_ready{false};
-
-    uint32_t          vinyl_ws_req_sent_ms = 0;
-    uint32_t          last_vinyl_auto_retry_ms = 0;
-    char              cover_track[36] = "";
-    uint8_t           cover_tries     = 0;
-    uint32_t          cover_try_ms    = 0;
 
     static void ws_event_handler(void *handler_args, esp_event_base_t base, int32_t event_id, void *event_data) {
         OracleCloudService* self = (OracleCloudService*)handler_args;
@@ -76,7 +68,7 @@ private:
         } else if (event_id == WEBSOCKET_EVENT_DISCONNECTED || event_id == WEBSOCKET_EVENT_CLOSED) {
             self->ws_connected.store(false);
             self->rx_binary_in_progress.store(false);
-            if (event_id == WEBSOCKET_EVENT_CLOSED) self->ws_closed_ms.store(millis() | 1);
+            if (event_id == WEBSOCKET_EVENT_CLOSED) self->ws_closed_ms.store(max<uint32_t>(1, millis()));
         } else if (event_id == WEBSOCKET_EVENT_ERROR) {
             // Залишаємо реконект нативний esp_websocket_client
         } else if (event_id == WEBSOCKET_EVENT_DATA) {
@@ -103,21 +95,11 @@ private:
                             self->ws_rx_head.store(head + 1, std::memory_order_release);
                         }
                     }
-                } else if (is_bin && self->ws_vinyl_stage_buf) {
-                    if (!self->ws_vinyl_stage_ready.load(std::memory_order_acquire)) {
-                        size_t off = (data->payload_offset >= 0) ? (size_t)data->payload_offset : 0;
-                        size_t dlen = (size_t)data->data_len;
-                        // Сервер до v8.2 додавав у кінці 2 КБ розмитого тла: вони вже не потрібні
-                        if (off < Config::VINYL_BYTES_RGB565) {
-                            self->rx_binary_in_progress.store(true);
-                            self->state.spotify_vinyl_loading = true;
-                            memcpy(self->ws_vinyl_stage_buf + off, data->data_ptr, min(dlen, Config::VINYL_BYTES_RGB565 - off));
-                        }
-                        if (off + dlen >= (size_t)data->payload_len) {
-                            self->rx_binary_in_progress.store(false);
-                            if (off + dlen >= Config::VINYL_BYTES_RGB565) self->ws_vinyl_stage_ready.store(true, std::memory_order_release);
-                        }
-                    }
+                } else if (is_bin && self->display_srv) {
+                    const size_t off = (data->payload_offset >= 0) ? (size_t)data->payload_offset : 0;
+                    const size_t dlen = (size_t)data->data_len;
+                    self->rx_binary_in_progress.store(off + dlen < (size_t)data->payload_len);
+                    self->display_srv->songArt().write(off, (const uint8_t*)data->data_ptr, dlen);
                 }
             }
         }
@@ -414,45 +396,38 @@ private:
         return false;
     }
 
-    void commitVinylStage(const uint8_t* stage, size_t len) {
-        // vinylSprite змінює лише Core 1, тому віддаємо платівку через проміжний буфер
-        if (display_srv && stage && len >= Config::VINYL_BYTES_RGB565 && display_srv->stageVinylFromCore0(stage)) state.spotify_vinyl_needed = false;
-        state.spotify_vinyl_loading = false;
-    }
+    // Усе про пісню приходить одним пакетом через уже відкритий WebSocket. Окреме з'єднання (секунди на TLS
+    // і десятки кілобайтів пам'яті) лишається про запас
+    void loadSongArt() {
+        constexpr uint32_t WS_SILENCE_MS = 7000;                    // сервер малює нову обкладинку до 6 с
+        if (!display_srv) return;
+        SongArt& art = display_srv->songArt();
+        art.finish();
+        char want[sizeof(state.song_art_wanted)];
+        portENTER_CRITICAL(&state.mux);
+        memcpy(want, state.song_art_wanted, sizeof(want));
+        portEXIT_CRITICAL(&state.mux);
+        if (!want[0] || state.audio_playing || base_server_url.length() == 0 || art.readyFor(want)) return;
 
-    String trackUrl(const char* path) const { return base_server_url + path + "?t=" + state.spotify.track_id; }
-
-    bool downloadSpotifyVinylArt() {
-        if (!display_srv || !ws_vinyl_stage_buf || !state.wifi_connected || base_server_url.length() == 0) return false;
-        const bool got = download(trackUrl("/api/v5/spotify/vinyl.rgb565"), 5000, [&](HTTPClient& req) {
-            return readExactly(req, ws_vinyl_stage_buf, Config::VINYL_BYTES_RGB565, 5000);
-        });
-        if (got) commitVinylStage(ws_vinyl_stage_buf, Config::VINYL_BYTES_RGB565);
-        return got;
-    }
-
-    // Обкладинку на весь екран беремо, лише коли на неї дивляться: це 115 КБ на кожну пісню
-    void loadSpotifyCover() {
-        if (!state.spotify_cover_wanted || !display_srv || state.audio_playing || base_server_url.length() == 0) return;
-        char track[sizeof(state.spotify.track_id)];
-        memcpy(track, state.spotify.track_id, sizeof(track));
-        if (strcmp(track, cover_track) != 0) {
-            memcpy(cover_track, track, sizeof(track));
-            cover_tries = 0;
+        const bool ws_up = ws_client && ws_connected.load() && esp_websocket_client_is_connected(ws_client);
+        if (ws_up) {
+            if (art.isLoading(want)) {
+                if (millis() - art.touched() < WS_SILENCE_MS) return;
+            } else if (art.begin(want, true)) {
+                char ask[80];
+                const int n = snprintf(ask, sizeof(ask), "{\"type\":\"get_art\",\"t\":\"%s\"}", want);
+                if (esp_websocket_client_send_text(ws_client, ask, n, pdMS_TO_TICKS(500)) > 0) return;
+            }
         }
-        if (track[0] == '\0' || cover_tries >= 3 || (cover_tries && millis() - cover_try_ms < 5000UL)) return;
-        CoverArt& cover = display_srv->getCover();
-        uint8_t* dst = cover.beginLoad();
-        if (!dst) return;
-        ++cover_tries;
-        cover_try_ms = millis();
-        const bool got = download(trackUrl("/api/v5/spotify/cover.rgb565"), 6000, [&](HTTPClient& req) {
-            return req.getSize() == (int)CoverArt::BYTES && readExactly(req, dst, CoverArt::BYTES, 6000);
-        });
-        // Поки вантажили, пісню могли перемкнути: стара обкладинка вже ні до чого
-        if (got && strcmp(track, state.spotify.track_id) == 0) {
-            state.spotify_cover_wanted = false;
-            cover.finishLoad(track);
+        if (!art.begin(want, false)) return;
+        const bool got = download(base_server_url + "/api/v5/spotify/art.bin?t=" + want, 8000, [&](HTTPClient& req) {
+            return req.getSize() == (int)SongArt::WIRE && readExactly(req, art.buffer(), SongArt::WIRE, 8000);
+        }) && art.received();
+        if (got) {
+            art.finish();
+        } else {
+            art.cancel();
+            state.markSongArtMissing(want, millis());
         }
     }
 
@@ -621,6 +596,13 @@ private:
             state.clearCalendarEvent();
         }
 
+        // Обкладинки цієї пісні сервер не має: показуємо її без обкладинки, а не чекаємо
+        if (doc["no_art"].is<const char*>()) {
+            const char* id = doc["no_art"];
+            if (display_srv && display_srv->songArt().isLoading(id)) display_srv->songArt().cancel();
+            state.markSongArtMissing(id, millis());
+        }
+
         // Обробка Spotify стану від сервера (весь парсинг/санітизація ПОЗА критичною секцією, spinlock < 2 мкс!)
         if (doc["spotify"].is<JsonObject>()) {
             JsonObject sp = doc["spotify"];
@@ -629,24 +611,27 @@ private:
             bool new_playing = has_playing ? sp["playing"].as<bool>() : false;
             const char* tr_id = sp["track_id"] | "";
 
-            char clean_title[sizeof(state.spotify.title)] = "";
-            bool has_title = false;
-            const char* title = sp["title"] | "";
-            if (title && title[0] != '\0') {
+            auto clean = [](const char* raw, char* out, size_t size) {
+                if (!raw[0]) return false;
                 char raw_dec[256];
-                TgJsonUtils::decodeJsonString(title, raw_dec, sizeof(raw_dec));
-                TextSanitizer::sanitize(raw_dec, clean_title, sizeof(clean_title));
-                has_title = true;
-            }
-
+                TgJsonUtils::decodeJsonString(raw, raw_dec, sizeof(raw_dec));
+                TextSanitizer::sanitize(raw_dec, out, size);
+                return true;
+            };
+            char clean_title[sizeof(state.spotify.title)] = "";
             char clean_artist[sizeof(state.spotify.artist)] = "";
-            bool has_artist = false;
-            const char* artist = sp["artist"] | "";
-            if (artist && artist[0] != '\0') {
-                char raw_dec[192];
-                TgJsonUtils::decodeJsonString(artist, raw_dec, sizeof(raw_dec));
-                TextSanitizer::sanitize(raw_dec, clean_artist, sizeof(clean_artist));
-                has_artist = true;
+            const bool has_title  = clean(sp["title"] | "", clean_title, sizeof(clean_title));
+            const bool has_artist = clean(sp["artist"] | "", clean_artist, sizeof(clean_artist));
+
+            // Наступна в черзі: її обкладинку завантажимо, поки грає ця
+            static SpotifyTrackInfo next;
+            next = SpotifyTrackInfo();
+            if (sp["next"].is<JsonObject>()) {
+                JsonObject nx = sp["next"];
+                clean(nx["title"] | "", next.title, sizeof(next.title));
+                clean(nx["artist"] | "", next.artist, sizeof(next.artist));
+                next.duration_ms = nx["duration_ms"] | 0UL;
+                strlcpy(next.track_id, nx["track_id"] | "", sizeof(next.track_id));
             }
 
             bool has_mono = sp["is_mono"].is<bool>();
@@ -677,65 +662,49 @@ private:
             uint32_t now_ms = millis();
 
             portENTER_CRITICAL(&state.mux);
-            if (has_playing && !state.spotify.isPlayPauseOptimistic(now_ms)) {
-                if (new_playing != state.spotify.playing) {
-                    state.spotify.playing = new_playing;
-                    state.spotify.last_sync_millis = now_ms;
+            // Новини про нову пісню збираємо осторонь: на екран вона вийде цілою, разом з обкладинкою (SongSwitch)
+            SpotifyTrackInfo* s = SongSwitch::target(state, tr_id, now_ms);
+            if (s) {
+                if (has_playing && !s->isPlayPauseOptimistic(now_ms) && new_playing != s->playing) {
+                    s->playing = new_playing;
+                    s->last_sync_millis = now_ms;
                 }
-            }
-
-            if (tr_id && tr_id[0] != '\0') {
-                if (strcmp(state.spotify.track_id, tr_id) != 0) {
-                    strncpy(state.spotify.track_id, tr_id, sizeof(state.spotify.track_id) - 1);
-                    state.spotify.track_id[sizeof(state.spotify.track_id) - 1] = '\0';
-                    state.spotify.vinyl_ready = false;
-                    state.spotify_vinyl_needed = true;
-                    state.spotify_vinyl_loading = false;
-                    state.ui_force_dirty = true;
+                // «Далі» натиснули, а пісня й за три секунди та сама: перемикання не вийшло
+                if (s->isSwitchingOptimistic(now_ms) && s->optimistic_until_ms - now_ms < 3000) s->optimistic_until_ms = 0;
+                if (has_title)  strlcpy(s->title, clean_title, sizeof(s->title));
+                if (has_artist) strlcpy(s->artist, clean_artist, sizeof(s->artist));
+                if (has_mono) s->is_mono = new_mono;
+                if (has_prog) {
+                    uint32_t elapsed = (s->last_sync_millis > 0) ? (uint32_t)(now_ms - s->last_sync_millis) : 0;
+                    uint32_t local_prog = s->playing ? (s->last_server_progress_ms + elapsed) : s->last_server_progress_ms;
+                    int32_t diff = (int32_t)srv_prog - (int32_t)local_prog;
+                    if (abs(diff) < 350 && s->playing && s->last_sync_millis > 0) {
+                        s->progress_ms = (uint32_t)((int32_t)local_prog + (diff / 4));
+                    } else {
+                        s->progress_ms = srv_prog;
+                    }
+                    s->last_server_progress_ms = s->progress_ms;
+                    s->last_sync_millis = now_ms;
                 }
-                state.spotify.optimistic_until_ms = 0;
-            }
-
-            if (has_title) {
-                strncpy(state.spotify.title, clean_title, sizeof(state.spotify.title) - 1);
-                state.spotify.title[sizeof(state.spotify.title) - 1] = '\0';
-            }
-            if (has_artist) {
-                strncpy(state.spotify.artist, clean_artist, sizeof(state.spotify.artist) - 1);
-                state.spotify.artist[sizeof(state.spotify.artist) - 1] = '\0';
-            }
-            if (has_mono) state.spotify.is_mono = new_mono;
-            if (has_prog) {
-                uint32_t elapsed = (state.spotify.last_sync_millis > 0) ? (uint32_t)(now_ms - state.spotify.last_sync_millis) : 0;
-                uint32_t local_prog = state.spotify.playing ? (state.spotify.last_server_progress_ms + elapsed) : state.spotify.last_server_progress_ms;
-                int32_t diff = (int32_t)srv_prog - (int32_t)local_prog;
-                if (abs(diff) < 350 && state.spotify.playing && state.spotify.last_sync_millis > 0) {
-                    state.spotify.progress_ms = (uint32_t)((int32_t)local_prog + (diff / 4));
-                } else {
-                    state.spotify.progress_ms = srv_prog;
+                if (has_dur) s->duration_ms = srv_dur;
+                if (has_bpm) s->bpm = srv_bpm;
+                if (has_energy) s->energy = srv_energy;
+                const bool on_screen = s == &state.spotify;
+                if (has_rgb1) {
+                    s->ambi_r = rgb1[0]; s->ambi_g = rgb1[1]; s->ambi_b = rgb1[2];
+                    if (on_screen) { state.ambi_r = rgb1[0]; state.ambi_g = rgb1[1]; state.ambi_b = rgb1[2]; }
                 }
-                state.spotify.last_server_progress_ms = state.spotify.progress_ms;
-                state.spotify.last_sync_millis = now_ms;
+                if (has_rgb2) {
+                    s->ambi2_r = rgb2[0]; s->ambi2_g = rgb2[1]; s->ambi2_b = rgb2[2];
+                    if (on_screen) { state.ambi2_r = rgb2[0]; state.ambi2_g = rgb2[1]; state.ambi2_b = rgb2[2]; }
+                }
+                if (has_rgb3) {
+                    s->ambi3_r = rgb3[0]; s->ambi3_g = rgb3[1]; s->ambi3_b = rgb3[2];
+                    if (on_screen) { state.ambi3_r = rgb3[0]; state.ambi3_g = rgb3[1]; state.ambi3_b = rgb3[2]; }
+                }
+                s->last_sync_ms = now_ms;
+                state.song_next = next;
             }
-            if (has_dur) state.spotify.duration_ms = srv_dur;
-            if (has_bpm) state.spotify.bpm = srv_bpm;
-            if (has_energy) state.spotify.energy = srv_energy;
-            if (has_rgb1) {
-                state.spotify.ambi_r = state.ambi_r = rgb1[0];
-                state.spotify.ambi_g = state.ambi_g = rgb1[1];
-                state.spotify.ambi_b = state.ambi_b = rgb1[2];
-            }
-            if (has_rgb2) {
-                state.spotify.ambi2_r = state.ambi2_r = rgb2[0];
-                state.spotify.ambi2_g = state.ambi2_g = rgb2[1];
-                state.spotify.ambi2_b = state.ambi2_b = rgb2[2];
-            }
-            if (has_rgb3) {
-                state.spotify.ambi3_r = state.ambi3_r = rgb3[0];
-                state.spotify.ambi3_g = state.ambi3_g = rgb3[1];
-                state.spotify.ambi3_b = state.ambi3_b = rgb3[2];
-            }
-            state.spotify.last_sync_ms = now_ms;
             portEXIT_CRITICAL(&state.mux);
 
         }
@@ -1025,9 +994,9 @@ public:
     }
 
     uint32_t getIntervalMs() const override {
-        if (ws_rx_head.load() != ws_rx_tail.load() || ws_vinyl_stage_ready.load() ||
+        if (ws_rx_head.load() != ws_rx_tail.load() || state.song_art_wanted[0] != '\0' ||
             state.cmd_spotify_action != 0 || state.cmd_send_tg_ack || state.alarm_dismissed ||
-            state.spotify_vinyl_needed || state.hasPendingMedia() || state.hasPendingOta()) {
+            state.hasPendingMedia() || state.hasPendingOta()) {
             return 25;
         }
         if (state.has_more_cloud_cmds) return 120;
@@ -1037,9 +1006,6 @@ public:
     void init() override {
         if (!ws_rx_slots) {
             ws_rx_slots = (char*)ps_malloc(WS_RX_SLOTS * WS_TEXT_BUF_MAX);
-        }
-        if (!ws_vinyl_stage_buf) {
-            ws_vinyl_stage_buf = (uint8_t*)ps_malloc(Config::VINYL_BYTES_RGB565);
         }
         if (storage_srv) lamp_key = storage_srv->lampKey();
         refreshConfig();
@@ -1054,16 +1020,11 @@ public:
     void update() override {
         if (!state.wifi_connected || state.ap_mode_active || state.ota_in_progress) return;
 
-        // 0. Lock-free SPSC обробка вхідних WS-повідомлень і вінілу виключно на потоці Core0Cloud (zero UAF / zero stack bloat)
+        // 0. Lock-free SPSC обробка вхідних WS-повідомлень виключно на потоці Core0Cloud (zero UAF / zero stack bloat)
         for (uint32_t tail = ws_rx_tail.load(std::memory_order_relaxed); tail != ws_rx_head.load(std::memory_order_acquire); ) {
             const uint32_t slot = tail % WS_RX_SLOTS;
             processServerResponse(ws_rx_slots + slot * WS_TEXT_BUF_MAX, ws_rx_len[slot]);
             ws_rx_tail.store(++tail, std::memory_order_release);
-        }
-        if (ws_vinyl_stage_ready.load(std::memory_order_acquire) && ws_vinyl_stage_buf) {
-            commitVinylStage(ws_vinyl_stage_buf, Config::VINYL_BYTES_RGB565);
-            ws_vinyl_stage_ready.store(false, std::memory_order_release);
-            vinyl_ws_req_sent_ms = 0;
         }
 
         // Хмарне OTA-оновлення (з Idempotent SHA256 + Failed-SHA Anti-Loop + Probation Guard)
@@ -1115,50 +1076,7 @@ public:
             }
         }
 
-        // Авто-відновлення обкладинки Spotify: якщо є активний трек, але вініл ще не завантажено — повторюємо кожні 8 с
-        uint32_t now_v = millis();
-        if (state.spotify.track_id[0] != '\0' && !state.spotify.vinyl_ready && !state.spotify_vinyl_needed) {
-            if (last_vinyl_auto_retry_ms == 0 || (now_v - last_vinyl_auto_retry_ms >= 8000UL)) {
-                last_vinyl_auto_retry_ms = now_v;
-                state.spotify_vinyl_needed = true;
-            }
-        }
-
-        // Завантаження нової обкладинки вінілу для Spotify (WS Push + автоматичний HTTP Fallback!)
-        static uint32_t s_vinyl_loading_start_ms = 0;
-        if (state.spotify_vinyl_loading) {
-            if (s_vinyl_loading_start_ms == 0) s_vinyl_loading_start_ms = now_v;
-            else if (now_v - s_vinyl_loading_start_ms > 3000UL) {
-                state.spotify_vinyl_loading = false;
-                rx_binary_in_progress.store(false);
-                s_vinyl_loading_start_ms = 0;
-            }
-        } else {
-            s_vinyl_loading_start_ms = 0;
-        }
-
-        if (state.spotify_vinyl_needed && !state.spotify_vinyl_loading && !rx_binary_in_progress.load() && !state.audio_playing) {
-            bool ws_up = ws_connected.load() && ws_client && esp_websocket_client_is_connected(ws_client);
-            if (ws_up && vinyl_ws_req_sent_ms == 0) {
-                // Спроба 1: швидкий бінарний WS-запит
-                vinyl_ws_req_sent_ms = now_v;
-                state.spotify_vinyl_loading = true;
-                esp_websocket_client_send_text(ws_client, "{\"type\":\"get_vinyl\"}", 20, pdMS_TO_TICKS(100));
-            } else if (!ws_up || (now_v - vinyl_ws_req_sent_ms >= 2500UL)) {
-                // Спроба 2 (або якщо WS не прислав бінарник за 2.5с): надійний HTTP fallback!
-                vinyl_ws_req_sent_ms = 0;
-                state.spotify_vinyl_loading = true;
-                bool got = downloadSpotifyVinylArt();
-                state.spotify_vinyl_loading = false;
-                if (!got) {
-                    // Не спамимо кожні 25 мс — наступна авто-спроба через 8 с
-                    state.spotify_vinyl_needed = false;
-                    last_vinyl_auto_retry_ms = now_v;
-                }
-            }
-        }
-
-        loadSpotifyCover();
+        loadSongArt();
 
         // Захист від навантаження каналу під час I2S аудіо
         if (state.audio_playing && !state.cmd_send_tg_ack && !state.has_more_cloud_cmds) {

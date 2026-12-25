@@ -314,8 +314,7 @@ void processEvents() {
                         CommandRouter::nextInboxMessage(appState);
                     } else if (appState.spotify.playing || appState.spotify.track_id[0] != '\0') {
                         // Наступний трек Spotify за коротким кліком правої кнопки
-                        appState.cmd_spotify_action = 1;
-                        appState.spotify.triggerOptimisticNext(millis());
+                        appState.skipSong(millis());
                     } else if (appState.inbox_count > 1) {
                         CommandRouter::nextInboxMessage(appState);
                     }
@@ -329,7 +328,7 @@ void processEvents() {
                 if (appState.screen_mode == SCREEN_TIMER) {
                     appState.timerStop();
                 } else if (appState.screen_mode == SCREEN_SMART_HUB && (appState.spotify.playing || appState.spotify.track_id[0] != '\0')) {
-                    appState.cmd_spotify_action = 2;
+                    appState.previousSong();
                 } else if (appState.screen_mode == SCREEN_CLIMATE) {
                     appState.cycleTouchClickProfile();
                     const char* prof_names[] = {"Механічний", "Дерев'яний", "М'який"};
@@ -506,7 +505,7 @@ void loop() {
     bool high_freq_needed = appState.ota_in_progress || 
                             appState.ap_mode_active ||
                             appState.tls_in_flight || 
-                            appState.spotify_vinyl_needed ||
+                            appState.song_art_wanted[0] != '\0' ||
                             (appState.screen_mode == SCREEN_SMART_HUB && appState.current_lcd_brt > 0) ||
                             (appState.screen_mode == SCREEN_LIVING_GIF && appState.current_lcd_brt > 0) ||
                             appState.spotify.playing ||
@@ -566,5 +565,5 @@ void loop() {
     }
 
     bool active = ledService.isAnimating() || displayService.isHighFpsNeeded();
-    vTaskDelay(pdMS_TO_TICKS(active ? 4 : 15));
+    vTaskDelay(pdMS_TO_TICKS(active ? displayService.restMs() : 15));
 }
