@@ -304,7 +304,7 @@ namespace ScreenRenderer {
         const int v = tenth ? (int)lroundf(t * 10.0f) : (int)lroundf(t);
         const char* sign = v < 0 ? "−" : "";
         const int a = abs(v);
-        if (tenth) snprintf(out, len, "%s%d.%d°", sign, a / 10, a % 10);
+        if (tenth) snprintf(out, len, "%s%d,%d°", sign, a / 10, a % 10);
         else       snprintf(out, len, "%s%d°", sign, a);
     }
 
@@ -723,8 +723,7 @@ namespace ScreenRenderer {
         Gfx::disc(canvas, Gfx::CX, Gfx::CY, 2.0f, T::BG_PRIMARY);
     }
 
-    inline void drawLivingGif(LGFX_Sprite& canvas, AppState& state, uint32_t now) {
-        const bool has_frames = (state.saver_loaded && state.saver_num_frames > 0) || (state.anim_frames_count > 0);
+    inline void drawLivingGif(LGFX_Sprite& canvas, AppState& state, uint32_t now, bool has_frames) {
         if (!has_frames) {
             drawAnalogClock(canvas, state, now);
             return;
@@ -1114,6 +1113,7 @@ namespace ScreenRenderer {
     inline void drawVinylDeck(LGFX_Sprite& canvas, LGFX_Sprite& vinylSprite, AppState& state, float& vinyl_angle, uint32_t now, CoverStage& stage) {
         static const Gfx::Ring s_progress(VINYL_X, VINYL_Y, 72.0f, 3.4f);
         static const Gfx::Ring s_edge(VINYL_X, VINYL_Y, 68.0f, 3.0f);
+        static const Gfx::Ring s_label(VINYL_X, VINYL_Y, 54.0f, 2.2f);          // рівний край обкладинки на диску
         static const Gfx::Ring s_bridge(Gfx::CX, Gfx::CY, 116.5f, 4.5f);
         static const Gfx::Ring s_rim(Gfx::CX, Gfx::CY, 117.0f, 3.4f);
         static CoverAura s_aura;
@@ -1151,6 +1151,7 @@ namespace ScreenRenderer {
         if (!disc_hidden) {
             Gfx::spinDisc(canvas, (const uint16_t*)vinylSprite.getBuffer(), Config::VINYL_DIAMETER, VINYL_X, VINYL_Y, 68.0f, vinyl_angle, hole);
             s_edge.fill(canvas, Gfx::pack(14, 12, 11));
+            if (stage.full) s_label.fill(canvas, Gfx::pack(14, 12, 11));
         }
 
         // Прогрес треку

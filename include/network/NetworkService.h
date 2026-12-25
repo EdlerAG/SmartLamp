@@ -262,11 +262,6 @@ private:
 
         if (state.wifi_connected) {
             state.wifi_rssi = WiFi.RSSI();
-
-            if (modem_sleep_now) {
-                WiFi.setSleep(false);
-                modem_sleep_now = false;
-            }
         }
 
         struct tm timeinfo;
@@ -361,7 +356,8 @@ public:
                 if (WiFi.status() == WL_CONNECTED) {
                     scanner.checkAsyncScan();
                     // Адаптивний Modem Sleep: у тихі години або DND економимо струм радіомодуля (зниження нагріву корпусу)
-                    bool quiet = (state.quiet_hours_active || state.dnd_mode) && !state.audio_playing && !state.ota_in_progress && !state.tls_in_flight;
+                    bool quiet = (state.quiet_hours_active || state.dnd_mode) && !state.audio_playing && !state.ota_in_progress && !state.tls_in_flight &&
+                                 !state.isMusicOn(millis());
                     if (quiet != modem_sleep_now) {
                         modem_sleep_now = quiet;
                         WiFi.setSleep(quiet ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);

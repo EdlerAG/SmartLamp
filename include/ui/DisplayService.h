@@ -19,7 +19,6 @@ private:
     bool        slide_snapshot_taken = false;
 
     uint32_t last_frame_ms      = 0;
-    uint32_t last_music_ms      = 0;
     uint32_t frame_interval     = 33;
     uint32_t last_anim_tick_ms  = 0;
     uint32_t last_saver_tick_ms = 0;
@@ -41,9 +40,10 @@ private:
         if (!psram_buf || num_frames == 0 || !shared_canvas) return false;
         bool advanced = false;
         if (num_frames > 1) {
-            uint32_t delay_ms = 1000 / (fps > 0 ? fps : 12);
-            if (now - last_tick_ms >= delay_ms) {
-                last_tick_ms = now;
+            // Рахуємо від розкладу, а не від цього кадру: інакше запізнення на мілісекунду пропускало кадр гіфки
+            const int32_t delay_ms = 1000 / (fps > 0 ? fps : 12), waited = (int32_t)(now - last_tick_ms);
+            if (waited + 4 >= delay_ms) {
+                last_tick_ms = waited < 2 * delay_ms ? last_tick_ms + delay_ms : now;
                 cur_frame = (cur_frame + 1) % num_frames;
                 advanced = true;
             }
@@ -233,8 +233,7 @@ public:
     uint32_t restMs() const { return (uint32_t)constrain((int32_t)(last_frame_ms + frame_interval - millis()), (int32_t)1, (int32_t)4); }
 
     void renderCurrentScreen(uint32_t now) {
-        // Екран музики сам замальовує весь кадр
-        if (state.screen_mode != SCREEN_SMART_HUB || state.tg_unread) canvas.fillScreen(HallmarkTheme::BG_PRIMARY);
+        // Кожен екран сам замальовує весь кадр
         switch (state.screen_mode) {
             case SCREEN_CLIMATE:
                 ScreenRenderer::drawClimate(canvas, state);
@@ -244,18 +243,20 @@ public:
                 ScreenRenderer::drawTimer(canvas, state, now);
                 break;
 
-            case SCREEN_LIVING_GIF:
-                if (!state.canvas_loading) {
-                    if (state.saver_loaded && state.saver_num_frames > 0) {
-                        advanceAndCopyMbxFrame(state.psram_saver_buf, state.saver_num_frames, state.saver_fps,
-                                               state.shared_canvas_buf, now, last_saver_tick_ms, cur_saver_frame);
-                    } else if (state.anim_frames_count > 0) {
-                        advanceAndCopyMbxFrame(state.psram_anim_buf, state.anim_frames_count, state.anim_fps,
-                                               state.shared_canvas_buf, now, last_anim_tick_ms, cur_anim_frame);
-                    }
+            case SCREEN_LIVING_GIF: {
+                // Поки нова гіфка завантажується у psram_anim_buf, далі грає збережена
+                const bool saver = state.saver_loaded && state.saver_num_frames > 0;
+                const bool anim  = !saver && !state.canvas_loading && state.anim_frames_count > 0;
+                if (saver) {
+                    advanceAndCopyMbxFrame(state.psram_saver_buf, state.saver_num_frames, state.saver_fps,
+                                           state.shared_canvas_buf, now, last_saver_tick_ms, cur_saver_frame);
+                } else if (anim) {
+                    advanceAndCopyMbxFrame(state.psram_anim_buf, state.anim_frames_count, state.anim_fps,
+                                           state.shared_canvas_buf, now, last_anim_tick_ms, cur_anim_frame);
                 }
-                ScreenRenderer::drawLivingGif(canvas, state, now);
+                ScreenRenderer::drawLivingGif(canvas, state, now, saver || anim);
                 break;
+            }
 
             case SCREEN_SMART_HUB:
                 ScreenRenderer::drawSmartHub(canvas, vinylSprite, state, vinyl_angle, now, cover_stage);
@@ -370,12 +371,8 @@ public:
         // Нічний комфорт для очей (Night Eye Comfort без фоторезистора):
         // Якщо настала ніч (23:00..07:00), увімкнено тихі години або DND,
         // і користувач не взаємодіє з лампою понад 25 с — делікатно приглушуємо дисплей до 45 одиниць (~18%).
-        // Поки грає музика, на лампу дивляться: яскравість не чіпаємо, і коротка тиша між піснями теж не рахується
-        const bool music = state.spotify.playing && now - state.spotify.last_sync_ms < 60000UL;
-        if (music) last_music_ms = now ? now : 1;
         bool is_night = state.isNightHours() || state.quiet_hours_active || state.dnd_mode;
-        bool user_idle = (now - state.last_user_activity_ms > 25000UL) && !state.isHudActive(now) &&
-                         (last_music_ms == 0 || now - last_music_ms > 25000UL);
+        bool user_idle = (now - state.last_user_activity_ms > 25000UL) && !state.isHudActive(now) && !state.isMusicOn(now);
         if (is_night && user_idle && effective_lcd_brt > 45) {
             effective_lcd_brt = 45;
         }
@@ -532,7 +529,7 @@ public:
         // (ТІЛЬКИ коли діє активний таймер показу media_expire_ms > 0 і ми НЕ на екрані заставки SCREEN_LIVING_GIF)
         if (state.isCustomFrameActive(now) && state.media_expire_ms > 0 && state.screen_mode != SCREEN_LIVING_GIF) {
             uint8_t fps = state.anim_fps > 0 ? state.anim_fps : 1;
-            bool need_draw = state.ui_force_dirty || ((state.anim_frames_count > 1) && (now - last_anim_tick_ms >= (1000UL / fps)));
+            bool need_draw = state.ui_force_dirty || ((state.anim_frames_count > 1) && ((int32_t)(now - last_anim_tick_ms) + 4 >= (int32_t)(1000 / fps)));
             if (need_draw) {
                 state.ui_force_dirty = false;
                 advanceAndCopyMbxFrame(state.psram_anim_buf, state.anim_frames_count, fps,

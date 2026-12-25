@@ -200,6 +200,30 @@ int main() {
         l.art.write(0, old.data(), old.size());
         CHECK(l.art.isLoading("c") && l.art.busy());
     }
+    scene = "яскравість, поки грає музика";
+    {
+        Lamp l;
+        CHECK(!l.st.isMusicOn(g_ms));
+        l.play("one", 10);
+        l.news("one", "one", 5000);
+        l.st.spotify.last_sync_ms = g_ms;
+        CHECK(l.st.isMusicOn(g_ms));
+        l.st.spotify.playing = false;
+        CHECK(l.st.isMusicOn(g_ms + 20000));                                       // тиша між піснями
+        CHECK(!l.st.isMusicOn(g_ms + 26000));
+        l.st.spotify.playing = true;
+        CHECK(!l.st.isMusicOn(g_ms + 90000));                                      // сервер давно мовчить: вічно не світимо
+    }
+    scene = "подія календаря";
+    {
+        Lamp l;
+        CHECK(!l.st.setCalendarEvent("Зустріч", "18:30", false));
+        l.st.ui_force_dirty = false;
+        CHECK(!l.st.setCalendarEvent("Зустріч", "18:30", false) && !l.st.ui_force_dirty);
+        CHECK(l.st.setCalendarEvent("Зустріч", "18:30", true) && l.st.ui_force_dirty);
+        CHECK(!l.st.setCalendarEvent("Зустріч", "18:30", true));                   // сигнал один раз, а не щосекунди
+        CHECK(l.st.setCalendarEvent("Кава", "19:00", true));
+    }
     printf(failed ? "помилок: %d\n" : "ok\n", failed);
     return failed ? 1 : 0;
 }

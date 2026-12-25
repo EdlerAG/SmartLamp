@@ -201,6 +201,12 @@ struct AppState {
         return false;
     }
 
+    // Поки грає музика, на лампу дивляться: екран не тьмяніє, Wi-Fi не дрімає. Коротка тиша між піснями не рахується
+    bool isMusicOn(uint32_t now) {
+        if (spotify.playing && now - spotify.last_sync_ms < 60000UL) last_music_ms = now ? now : 1;
+        return last_music_ms != 0 && now - last_music_ms < 25000UL;
+    }
+
     bool isNightHours() const {
         return isNightModeActive();
     }
@@ -212,6 +218,7 @@ struct AppState {
     // Активність користувача та мережі
     volatile uint32_t last_user_activity_ms = 0;
     volatile uint32_t last_net_activity_ms  = 0;
+    volatile uint32_t last_music_ms         = 0;
     std::atomic<bool> ui_force_dirty{true};
 
     // --- МУЛЬТИКАДРОВИЙ ПРОГРАВАЧ ГІФОК ТА НАЛІПОК У PSRAM (v4.5) ---
@@ -671,10 +678,13 @@ struct AppState {
         }
     }
 
-    void setCalendarEvent(const char* summary, const char* time_val, bool is_soon) {
+    // true: подія щойно стала близькою. Сервер повторює її з кожною відповіддю, тож сигнал і перемальовування лише на зміну
+    bool setCalendarEvent(const char* summary, const char* time_val, bool is_soon) {
         char clean[sizeof(cal_summary)];
         TextSanitizer::sanitize(summary ? summary : "", clean, sizeof(clean));
         portENTER_CRITICAL(&mux);
+        const bool same = cal_active && !strcmp(cal_summary, clean) && (!time_val || !strncmp(cal_time, time_val, sizeof(cal_time) - 1));
+        const bool was_soon = same && cal_is_soon;
         memcpy(cal_summary, clean, sizeof(clean));
         if (time_val) {
             strncpy(cal_time, time_val, sizeof(cal_time) - 1);
@@ -682,8 +692,10 @@ struct AppState {
         }
         cal_is_soon = is_soon;
         cal_active = (cal_summary[0] != '\0');
+        const bool active = cal_active;
         portEXIT_CRITICAL(&mux);
-        ui_force_dirty = true;
+        if (!same || was_soon != is_soon) ui_force_dirty = true;
+        return active && is_soon && !was_soon;
     }
 
     void clearCalendarEvent() {

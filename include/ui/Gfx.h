@@ -124,7 +124,20 @@ namespace Gfx {
             const int32_t v = (int32_t)((dy * zoom + half - 0.5f) * 65536.0f);
             const uint32_t *a = squeezed(v >> 16), *b = squeezed((v >> 16) + 1), fy = (v >> 11) & 31;
             uint16_t* px = buf + y * W;
-            for (int x = xa; x <= xb; ++x) px[x] = store(lerp(a[x], b[x], fy));
+            // Останній піксель по колу змішуємо з тим, що під ним: край рівний, без сходинок
+            const float in = (lim - 1.0f) * (lim - 1.0f) - dy * dy, solid = in > 0.0f ? sqrtf(in) : 0.0f;
+            const int ia = in > 0.0f ? min(xb + 1, max(xa, (int)ceilf(cx - solid))) : xb + 1;
+            const int ib = max(ia, min(xb + 1, (int)floorf(cx + solid) + 1));
+            auto rim = [&](int from, int to) {
+                for (int x = from; x < to; ++x) {
+                    const float dx = (float)x - cx;
+                    const uint32_t k = (uint32_t)(constrain(lim - sqrtf(dx * dx + dy * dy), 0.0f, 1.0f) * 31.0f);
+                    px[x] = store(lerp(load(px[x]), lerp(a[x], b[x], fy), k));
+                }
+            };
+            rim(xa, ia);
+            for (int x = ia; x < ib; ++x) px[x] = store(lerp(a[x], b[x], fy));
+            rim(ib, xb + 1);
         }
     }
 

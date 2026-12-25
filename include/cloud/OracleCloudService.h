@@ -44,6 +44,7 @@ private:
     std::atomic<uint32_t> ws_closed_ms{0};      // коли сервер сам закрив з'єднання (0 = не закривав)
     std::atomic<bool> rx_binary_in_progress{false};
     uint32_t         last_ws_send_ms = 0;
+    uint32_t         last_sent_looks = 0;       // екран, світло, яскравість з останнього звіту
 
     // Lock-free SPSC PSRAM staging-буфери для передачі WS-пакетів з prio-5 задачі в Core0Cloud
     // Черга на 4 пакети: команда, що прийшла під час завантаження гіфки, більше не губиться
@@ -303,6 +304,7 @@ private:
             state.canvas_loading = false;
 
             if (state.psram_saver_buf) {
+                state.saver_loaded = false;                         // поки копіюємо, екран малює з psram_anim_buf
                 size_t cpy_len = sizeof(MbxHeader) + 115200;
                 memcpy(state.psram_saver_buf, state.psram_anim_buf, cpy_len);
                 state.saver_num_frames = 1;
@@ -566,8 +568,11 @@ private:
 
         // Обробка найближчої події Google Календаря (Zero-Knowledge Smart Hub)
         if (doc["out_t"].is<float>()) {
-            state.outdoor_temp = doc["out_t"].as<float>();
-            state.ui_force_dirty = true;
+            const float out_t = doc["out_t"].as<float>();
+            if (out_t != state.outdoor_temp) {
+                state.outdoor_temp = out_t;
+                state.ui_force_dirty = true;
+            }
         }
 
         if (doc["out_w"].is<const char*>()) {
@@ -575,9 +580,10 @@ private:
             if (raw_w && raw_w[0] != '\0') {
                 char dec_w[sizeof(state.outdoor_desc)];
                 TgJsonUtils::decodeJsonString(raw_w, dec_w, sizeof(dec_w));
-                strncpy(state.outdoor_desc, dec_w, sizeof(state.outdoor_desc) - 1);
-                state.outdoor_desc[sizeof(state.outdoor_desc) - 1] = '\0';
-                state.ui_force_dirty = true;
+                if (strcmp(state.outdoor_desc, dec_w) != 0) {
+                    strlcpy(state.outdoor_desc, dec_w, sizeof(state.outdoor_desc));
+                    state.ui_force_dirty = true;
+                }
             }
         }
 
@@ -588,8 +594,8 @@ private:
             bool is_soon = cal["is_soon"] | false;
             char s_dec[192];
             TgJsonUtils::decodeJsonString(summary, s_dec, sizeof(s_dec));
-            state.setCalendarEvent(s_dec, time_str, is_soon);
-            if (is_soon && !state.dnd_mode && state.light_mode != MODE_LIGHT_OFF) {
+            const bool became_soon = state.setCalendarEvent(s_dec, time_str, is_soon);
+            if (became_soon && !state.dnd_mode && state.light_mode != MODE_LIGHT_OFF) {
                 state.triggerLedNotification(NOTIFY_AMBILIGHT);
             }
         } else if (doc["cal_event"].is<nullptr_t>()) {
@@ -1086,11 +1092,15 @@ public:
         bool has_urgent_events = (state.cmd_spotify_action != 0 || state.cmd_send_tg_ack || state.alarm_dismissed || state.has_more_cloud_cmds || state.spotify.isSwitchingOptimistic(millis()) || state.spotify.isPlayPauseOptimistic(millis()));
         uint32_t min_interval_ms = 4500;
         if (state.screen_mode == SCREEN_SMART_HUB) {
-            min_interval_ms = 1500;
+            min_interval_ms = 3000;
         }
         if (state.spotify.isSwitchingOptimistic(millis()) || state.spotify.isPlayPauseOptimistic(millis()) || state.cmd_spotify_action != 0) {
             min_interval_ms = 200;
         }
+        // Екран, світло чи яскравість змінили кнопкою: Студія бачить це одразу, а не з черговим звітом
+        const uint32_t looks = (uint32_t)state.screen_mode | (uint32_t)state.light_mode << 8 | (uint32_t)state.manual_brt_pct << 16 |
+                               (uint32_t)(state.dnd_mode ? 1 : 0) << 24;
+        if (looks != last_sent_looks) min_interval_ms = min<uint32_t>(min_interval_ms, 300);
         if (ws_connected.load() && !has_urgent_events && (millis() - last_ws_send_ms < min_interval_ms)) {
             return;
         }
@@ -1127,6 +1137,7 @@ public:
             if (sent > 0) {
                 clearDeliveredEvents();
                 last_ws_send_ms = millis();
+                last_sent_looks = looks;
                 if (state.offline_buf_count > 0 && !state.audio_playing) {
                     flushOfflineTelemetry();
                 }

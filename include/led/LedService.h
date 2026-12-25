@@ -353,15 +353,16 @@ public:
             uint8_t idx = state.manual_brt_idx % 4;
             target_lcd = lcd_levels[idx];
 
-            if (state.light_mode == MODE_LIGHT_OFF) {
+            if (state.isMusicOn(now)) {
+                // лишаємо обрану яскравість, навіть коли світло вимкнене
+            } else if (state.light_mode == MODE_LIGHT_OFF) {
                 if (state.quiet_hours_active && (now - state.last_user_activity_ms > 120000)) {
                     target_lcd = 0;
                 } else if (now - state.last_user_activity_ms > 20000) {
                     target_lcd = 18;
                 }
             } else {
-                bool is_sp = (state.screen_mode == SCREEN_SMART_HUB && state.spotify.playing);
-                if (!is_sp && (now - state.last_user_activity_ms > 120000)) {
+                if (now - state.last_user_activity_ms > 120000) {
                     target_lcd = min(target_lcd, (uint8_t)60);
                 }
             }

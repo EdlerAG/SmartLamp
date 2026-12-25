@@ -44,7 +44,7 @@ static void scenes(AppState&s){ using namespace ScreenRenderer; base(s); qr.crea
  s.setTelegramData("Максим","Доброго ранку ❤️❤️ «Кава» вже на столі — не забудь парасольку, після обіду обіцяють дощ. Увечері заїду по тебе о сьомій, а потім підемо гуляти на набережну 😊");clr();{float a=0;drawSmartHub(canvas,vinyl,s,a,g_ms-g_ms%12000,stage);}save("telegram_long");s.tg_unread=false;
  s.cal_active=false;s.setCalendarEvent("Зустріч з Оленою в кав'ярні","18:30",true);clr();s.screen_mode=0;drawClimate(canvas,s);save("climate_event");s.clearCalendarEvent();
  s.setQuietHours(true);s.light_mode=12;s.outdoor_temp=999;clr();drawClimate(canvas,s);save("climate_dnd");s.setQuietHours(false);s.outdoor_temp=7;strcpy(s.outdoor_desc,"Сонячно");s.light_mode=0;clr();drawClimate(canvas,s);save("climate_sun");base(s);
- s.screen_mode=1;clr();drawLivingGif(canvas,s,g_ms);drawPageIndicator(canvas,s);save("saver");
+ s.screen_mode=1;clr();drawLivingGif(canvas,s,g_ms,false);drawPageIndicator(canvas,s);save("saver");
  s.screen_mode=0;clr();drawClimate(canvas,s);s.showHudToast("Поворот екрана","180°");drawHudToast(canvas,s,g_ms);save("hud1");
  s.hud_until_ms=0;clr();drawClimate(canvas,s);CommandRouter::setLightMode(s,2);drawHudToast(canvas,s,g_ms);save("hud2");s.hud_until_ms=0;
  strcpy(s.claim_secret,"aB3dE5gH7jK9");
