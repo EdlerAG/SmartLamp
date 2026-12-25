@@ -153,7 +153,7 @@ class ServerUpdater:
             py_bin = venv_python if os.path.exists(venv_python) else "python3"
             verify_res = await asyncio.to_thread(
                 subprocess.run,
-                [py_bin, "-O", "-m", "compileall", "-q", os.path.join(oracle_dir, "app"), os.path.join(oracle_dir, "main.py")],
+                [py_bin, "-m", "compileall", "-q", os.path.join(oracle_dir, "app"), os.path.join(oracle_dir, "main.py")],
                 cwd=oracle_dir,
                 capture_output=True,
                 text=True,
@@ -163,18 +163,6 @@ class ServerUpdater:
                 if prev_hash:
                     await asyncio.to_thread(self._run_git_cmd, ["reset", "--hard", prev_hash], 20.0)
                 return {"ok": False, "error": f"Syntax check failed (rolled back): {verify_res.stderr[:200]}"}
-
-            # Служба працює з -O і сама байткод не пише. Без готового вона щоразу компілює всі бібліотеки й стартує втричі довше
-            try:
-                await asyncio.to_thread(
-                    subprocess.run,
-                    [py_bin, "-O", "-m", "compileall", "-q", os.path.join(oracle_dir, ".venv", "lib")],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=300.0,
-                )
-            except Exception as warm_err:
-                logger.warning("Bytecode warm-up skipped: %s", warm_err)
 
             # 5. Фіксація в журналі подій
             db_service.log_event("admin", "server_ota", "update", {
