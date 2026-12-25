@@ -1065,7 +1065,7 @@ class SpotifyService:
         if self._rate_limited_until > now:
             return self.get_cached_state()
 
-        min_poll_interval = 3.5 if (self._cached_state.get("playing") or self._hub_active) else 7.0
+        min_poll_interval = self._poll_interval()
         if not force and (now - self._last_poll_time < min_poll_interval):
             return self.get_cached_state()
         self._last_poll_time = now
@@ -1217,15 +1217,26 @@ class SpotifyService:
         self._emit()
         self._save_last_state()
 
+    def _poll_interval(self) -> float:
+        """Пісню, яку перемкнули на телефоні, помічаємо лише опитуванням, тому поки на музику дивляться, питаємо частіше."""
+        if self._cached_state.get("playing"):
+            return 2.5 if self._hub_active else 3.5
+        return 3.5 if self._hub_active else 7.0
+
+    def _seconds_left(self) -> float:
+        st = self.get_cached_state()
+        if not st.get("playing") or not st.get("duration_ms"):
+            return 3600.0
+        return (st["duration_ms"] - st.get("progress_ms", 0)) / 1000.0
+
+    def is_near_end(self) -> bool:
+        return self._seconds_left() < 3.5
+
     def next_poll_delay(self) -> float:
         """Через скільки секунд варто опитати Spotify знову: під кінець пісні швидше, щоб зловити зміну треку."""
         if not self._cached_state.get("playing"):
             return 7.0
-        st = self.get_cached_state()
-        left = (st.get("duration_ms", 0) - st.get("progress_ms", 0)) / 1000.0
-        if st.get("duration_ms", 0) > 0 and left < 3.5:
-            return max(1.0, left + 0.4)
-        return 3.5
+        return max(1.0, self._seconds_left() + 0.4) if self.is_near_end() else self._poll_interval()
 
     async def get_sync_state(
         self,

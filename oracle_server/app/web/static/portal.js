@@ -1007,9 +1007,22 @@ function applySpotify(sp) {
   if (url !== cover.url) {
     const next = Boolean(cover.url);      // не перша пісня після відкриття сторінки
     cover.url = url;
-    cover.img = url ? new Image() : null;
-    if (url) { cover.img.onload = () => { if (next) deck.introUntil = performance.now() + 4300; ringStale = true; paintScreen(); lastSecond = 0; }; cover.img.src = url; }
-    $('aura').style.backgroundImage = url ? `url("${url.replace(/["\\\n]/g, '')}")` : 'none';
+    // Попередня обкладинка лишається на платівці, доки не прийде нова: диск ніколи не порожніє
+    const show = (img) => {
+      if (cover.url !== url) return;
+      cover.img = img;
+      $('aura').style.backgroundImage = img ? `url("${url.replace(/["\\\n]/g, '')}")` : 'none';
+      if (img && next) deck.introUntil = performance.now() + 4300;
+      ringStale = true;
+      paintScreen();
+      lastSecond = 0;
+    };
+    if (url) {
+      const img = new Image();
+      img.onload = () => show(img);
+      img.onerror = () => show(null);
+      img.src = url;
+    } else show(null);
   }
   showSpotify();
   if (S.mode === SPOTIFY) { ringStale = true; tint(); }

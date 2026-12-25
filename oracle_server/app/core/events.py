@@ -147,8 +147,7 @@ class RealtimeHub:
             while self._dashboard_clients or self.connected_lamps():
                 if spotify_service.is_linked():
                     try:
-                        near_end = spotify_service.next_poll_delay() < 3.5
-                        cur_st = await spotify_service.fetch_current_playback(force=near_end)
+                        cur_st = await spotify_service.fetch_current_playback(force=spotify_service.is_near_end())
                         now = time.time()
                         cur_track = cur_st.get("track_id", "")
                         cur_playing = cur_st.get("playing", False)

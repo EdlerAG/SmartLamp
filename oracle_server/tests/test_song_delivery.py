@@ -133,3 +133,15 @@ def test_lamp_gets_art_over_websocket_and_http(sp):
     assert len(client.get("/api/v5/spotify/art.bin?t=one", headers=LAMP).content) == WIRE
     assert client.get("/api/v5/spotify/art.bin?t=nobody", headers=LAMP).status_code == 404
     assert client.get("/api/v5/spotify/art.bin?t=one").status_code in (401, 403)
+
+
+def test_poll_is_faster_while_music_is_watched(sp):
+    poll(sp, track("one", progress=60_000, images=["u"]))
+    sp._hub_active = False
+    assert sp.next_poll_delay() == 3.5 and not sp.is_near_end()
+    sp._hub_active = True
+    assert sp.next_poll_delay() == 2.5 and not sp.is_near_end()
+    poll(sp, track("one", progress=198_500, images=["u"]))
+    assert sp.is_near_end() and 1.0 <= sp.next_poll_delay() < 2.1
+    poll(sp, track("one", progress=198_500, playing=False, images=["u"]))
+    assert sp.next_poll_delay() == 7.0 and not sp.is_near_end()

@@ -43,7 +43,7 @@ MemoryHigh=240M
 MemoryMax=360M
 TimeoutStopSec=15
 LimitNOFILE=4096
-ExecStart=$APP_DIR/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000 --loop uvloop --http httptools --proxy-headers --forwarded-allow-ips=127.0.0.1 --no-access-log --limit-concurrency 24
+ExecStart=$APP_DIR/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000 --loop uvloop --http httptools --proxy-headers --forwarded-allow-ips=127.0.0.1 --no-access-log --limit-concurrency 128
 Restart=always
 RestartSec=3
 

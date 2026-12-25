@@ -384,7 +384,7 @@ pre { margin: 0; max-height: 20rem; overflow: auto; padding: 14px; border-radius
 .event-form input { width: 100% !important; min-width: 0; font-variant-numeric: tabular-nums; }
 .event-form input[type="text"], .event-form .btn { grid-column: 1 / -1; }
 
-.timer { display: grid; justify-items: center; gap: 16px; padding: 4px 0 8px; }
+.timer { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 16px; padding: 4px 0 8px; }
 .timer output { font-size: 4rem; font-weight: 600; line-height: 1; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .timer .btn { min-width: 11rem; }
 .timer .chips { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); width: 100%; max-width: 560px; }

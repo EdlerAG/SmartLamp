@@ -306,7 +306,7 @@ async def box_websocket_endpoint(ws: WebSocket):
                 await realtime_hub.push_to_box({"type": "batch_ack", "ok": True})
                 continue
 
-            logger.info(
+            logger.debug(
                 "Box WS telemetry received from %s (time=%s, t=%s)",
                 ws.client.host if ws.client else "unknown",
                 data.get("time"),
