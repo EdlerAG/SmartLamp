@@ -16,6 +16,7 @@ public:
         int16_t  angle = 0;                                         // поворот екрана в корпусі, 0..359
         uint16_t light = 256;                                       // яскравість 0..256: GC9A01 без власного притлумлення
         uint32_t due_ms = 0;                                        // коли показати; 0: одразу
+        bool     rested = false;                                    // перед ним екран навмисно стояв: це не затримка
     };
 
     explicit FramePusher(LGFX_GC9A01& lcd_) : lcd(lcd_) {}
@@ -103,7 +104,7 @@ private:
     void send(const Frame& f) {
         if (!f.px) return;
         const uint32_t started = micros();
-        if (last_us) worst_gap_us = max((uint32_t)worst_gap_us, started - last_us);
+        if (last_us && !f.rested) worst_gap_us = max((uint32_t)worst_gap_us, started - last_us);
         last_us = started;
 
         // Кут у межах 10° від 0, 90, 180 чи 270 фіксуємо апаратно: пікселі 1:1, без жодного розмиття

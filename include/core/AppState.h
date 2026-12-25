@@ -202,10 +202,13 @@ struct AppState {
         return false;
     }
 
+    // Скільки минуло. Інше ядро могло щойно записати мить, пізнішу за наш now: це нуль, а не 49 діб
+    static uint32_t ago(uint32_t now, uint32_t then) { const uint32_t d = now - then; return d > 0xFFFFF000UL ? 0 : d; }
+
     // Поки грає музика, на лампу дивляться: екран не тьмяніє, Wi-Fi не дрімає. Коротка тиша між піснями не рахується
     bool isMusicOn(uint32_t now) {
-        if (spotify.playing && now - spotify.last_sync_ms < 60000UL) last_music_ms = now ? now : 1;
-        return last_music_ms != 0 && now - last_music_ms < 25000UL;
+        if (spotify.playing && ago(now, spotify.last_sync_ms) < 60000UL) last_music_ms = now ? now : 1;
+        return last_music_ms != 0 && ago(now, last_music_ms) < 25000UL;
     }
 
     bool isNightHours() const {
@@ -316,6 +319,7 @@ struct AppState {
     volatile int8_t   cmd_spotify_action    = 0; // 0: none, 1: next, 2: prev, 3: play_pause
     volatile bool     sp_linked             = false; // Офіційний Spotify акаунт прив'язано до сервера
     volatile bool     tonearm_moving        = false;
+    volatile bool     deck_still            = false; // пауза, і на екрані музики вже нічого не рухається
     volatile uint8_t  spotify_view          = 0;    // 0: платівка, 1: обкладинка на весь екран
 
     // Зміна пісні (ui/SongSwitch.h): нова чекає тут, доки не прийде її обкладинка
@@ -576,6 +580,9 @@ struct AppState {
         last_user_activity_ms = millis();
         ui_force_dirty = true;
     }
+
+    // Чи торкалися лампи за останні ms
+    bool isActiveWithin(uint32_t now, uint32_t ms) const { return ago(now, last_user_activity_ms) <= ms; }
 
     void registerNetActivity() {
         last_net_activity_ms = millis();

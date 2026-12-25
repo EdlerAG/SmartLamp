@@ -58,5 +58,18 @@ static void keepTest(AppState&s){ base(s); s.screen_mode=2; s.hud_until_ms=0; vi
  stage.introduce(g_ms); run(420,16); s.showHudToast("Поворот екрана","180°"); run(150,16); s.setTelegramData("Максим","Привіт!"); s.tg_unread=true; run(6,60); s.tg_unread=false; run(80,16);
  song(s,"paper"); track(s,"Плакала","KAZKA",208,66,45,30,65,122,170,64,82,true); strcpy(s.spotify.track_id,"paper"); s.spotify.progress_ms=s.spotify.last_server_progress_ms=100000; run(1500,16); s.spotify_view=1; run(80,16); s.spotify_view=0; run(120,16);
  printf("економний кадр: %d кадрів, зайвих пікселів %d, тонарм відрізняється щонайбільше на %d з 31\n",frames,bad,arm); if(bad)exit(5); }
+// На паузі все плавно завмирає: далі лампа не передає кадрів, тож вони мають бути однакові до пікселя, хоч би скільки минуло
+static void restTest(AppState&s){ base(s); s.screen_mode=2; s.hud_until_ms=0; vinyl.setPivot(68,68); static uint16_t page[2][57600],was[57600]; int n=0,longest=0; float ang=0;
+ auto fail=[](const char*why,int view,int lng){printf("пауза (вигляд %d, довга назва %d): %s\n",view,lng,why);exit(6);};
+ auto frame=[&](int ms){ g_ms+=ms; canvas.setBuffer(page[n],240,240,16); ScreenRenderer::drawSmartHub(canvas,vinyl,s,ang,g_ms,stage); n^=1; return page[n^1]; };
+ auto settle=[&](int view,int lng){ int ms=0; while(frame(16),!s.deck_still) if((ms+=16)>20000)fail("так і не завмерла",view,lng); longest=std::max(longest,ms); };
+ auto stays=[&](int view,int lng){ frame(16); for(int k=0;k<40;k++){ memcpy(was,page[n^1],sizeof(was)); const uint16_t*b=frame(k%3?1000:150); if(!s.deck_still)fail("ожила сама",view,lng);
+   for(int y=0;y<240;y++){int a,e;Gfx::seenChord(y,a,e);if(memcmp(was+y*240+a,b+y*240+a,(e-a)*2))fail("кадри різні",view,lng);} } };
+ for(int view=0;view<2;view++)for(int lng=0;lng<2;lng++)for(int at=0;at<9;at++){ song(s,"sunset"); track(s,lng?"Stefania (Kalush Orchestra) — Eurovision 2022 Winner":"Обійми",lng?"Kalush Orchestra, Олег Псюк, Океан Ельзи":"Океан Ельзи",224,146,99,122,31,88,184,108,102,true); strcpy(s.spotify.track_id,"sunset"); s.spotify_view=view;
+  for(int i=0;i<150+at*60;i++){frame(16);if(s.deck_still)fail("завмерла під час гри",view,lng);}
+  s.spotify.playing=false; settle(view,lng); stays(view,lng);
+  s.spotify_view=view^1; frame(400); if(s.deck_still)fail("обкладинка не поїхала",view,lng); frame(16); if(!stage.moving())fail("обкладинка стрибнула",view,lng); settle(view,lng); stays(view,lng);
+  s.spotify.ambi_g^=64; frame(16); if(s.deck_still)fail("нові кольори не проступають",view,lng); settle(view,lng); stays(view,lng); }
+ printf("пауза: завмирає щонайдовше за %.1f с, далі кадри однакові\n",longest/1000.0); }
 int main(int c,char**v){ outdir=c>1?v[1]:"out"; canvas.setColorDepth(16);canvas.createSprite(240,240);vinyl.setColorDepth(16);vinyl.createSprite(136,136);qr.setColorDepth(16);
- AppState*sp=new AppState(); if(c>2&&!strcmp(v[2],"bench")) benchmarks(*sp); else if(c>2&&!strcmp(v[2],"film")) film(*sp); else scenes(*sp); turnTest(); keepTest(*new AppState()); printf("ok\n"); }
+ AppState*sp=new AppState(); if(c>2&&!strcmp(v[2],"bench")) benchmarks(*sp); else if(c>2&&!strcmp(v[2],"film")) film(*sp); else scenes(*sp); turnTest(); keepTest(*new AppState()); restTest(*new AppState()); printf("ok\n"); }

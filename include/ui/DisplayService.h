@@ -1,5 +1,6 @@
 #pragma once
 #include "ui/DisplayDriver.h"
+#include "ui/FramePace.h"
 #include "ui/FramePusher.h"
 #include "ui/ScreenRenderer.h"
 #include "ui/SongArt.h"
@@ -33,6 +34,12 @@ private:
     uint8_t  cur_anim_frame     = 0;
     uint8_t  cur_saver_frame    = 0;
     uint8_t  applied_lcd_brt    = 220;
+    LightFade    light;                           // те саме, але вже таке, яким його видно на екрані
+    StillPicture still;
+    uint16_t sent_light         = 0;              // з чим пішов останній кадр
+    int16_t  sent_angle         = 0;
+    bool     rested             = false;          // після нього були кадри, яких не передавали
+    bool     was_busy           = false, was_deck = false;
     char     cached_qr_str[160] = "";
     float    vinyl_angle        = 0.0f;
 
@@ -81,6 +88,7 @@ private:
         if (disc_waits && (!here || cover_stage.discFree())) {
             disc_waits = false;
             ScreenRenderer::putDisc(vinylSprite, here ? song_art.disc() : nullptr);
+            state.ui_force_dirty = true;
         }
     }
 
@@ -208,7 +216,8 @@ public:
 
     // Віддає намальований кадр на екран і дає для наступного інший буфер.
     // deck: це екран музики, він сам пам'ятає, що в якому буфері лежить; due_ms: коли показати, 0: одразу
-    void pushCanvas(bool deck = false, uint32_t due_ms = 0) {
+    // calm: на екрані мало що рухається, тож такий самий кадр удруге можна не передавати
+    void pushCanvas(bool deck = false, uint32_t due_ms = 0, bool calm = false) {
         if (!canvas.getBuffer()) return;
         if (!deck) ScreenRenderer::Footer::forget(canvas.getBuffer());
         page_deck[page] = deck;
@@ -216,12 +225,32 @@ public:
         FramePusher::Frame f;
         f.px     = (const uint16_t*)canvas.getBuffer();
         f.angle  = (state.screen_angle % 360 + 360) % 360;
-        f.light  = (applied_lcd_brt == 0 || applied_lcd_brt > 100) ? 256 : (uint16_t)constrain((int)applied_lcd_brt + 25, 36, 130);
+        const uint32_t now = millis();
+        f.light  = light.at(now);
         f.due_ms = due_ms;
-        if (!pusher.push(f) || !pusher.async()) return;
+        const bool same = calm && pusher.async() && f.light == sent_light && f.angle == sent_angle && samePicture();
+        if (same && still.canSkip(now)) { rested = true; return; }
+        f.rested = rested;
+        if (!pusher.push(f)) return;
+        still.sent(same, now);
+        rested = false;
+        sent_light = f.light;
+        sent_angle = f.angle;
+        if (!pusher.async()) return;
         page ^= 1;
         canvas.setBuffer(pages[page], 240, 240, 16);                // цей буфер уже показано: push() дочекався
         state.shared_canvas_buf = (uint8_t*)pages[page];
+    }
+
+    // Чи намальовано те саме, що вже на екрані. Кути поза круглим склом не рахуються: екран музики їх не чистить
+    bool samePicture() const {
+        const uint16_t *now = pages[page], *shown = pages[page ^ 1];
+        for (int y = 0; y < Gfx::W; ++y) {
+            int a, b;
+            Gfx::seenChord(y, a, b);
+            if (memcmp(now + y * Gfx::W + a, shown + y * Gfx::W + a, (size_t)(b - a) * 2) != 0) return false;
+        }
+        return true;
     }
 
     // Готує перехід: що на екрані зараз і який екран приїде. Далі кожен кадр лише складає їх поруч
@@ -262,7 +291,8 @@ public:
                state.isHudActive(now) ||
                (state.screen_mode == SCREEN_TIMER && (state.timer_done || (state.timer_active && !state.timer_paused))) ||
                (state.screen_mode == SCREEN_LIVING_GIF && (state.saver_loaded || state.anim_frames_count > 0)) ||
-               (state.screen_mode == SCREEN_SMART_HUB && (state.spotify.playing || state.tg_unread)) ||
+               (state.screen_mode == SCREEN_SMART_HUB && (state.spotify.playing || state.tg_unread || (applied_lcd_brt && !state.deck_still))) ||
+               light.fading(now) ||
                (now - state.last_screen_switch_ms < 350) ||
                (now - state.last_user_activity_ms < 3000) ||
                state.btn_l_pressed || state.btn_t_pressed || state.btn_r_pressed;
@@ -326,10 +356,18 @@ public:
             target_fps = fps;
         } else if (state.screen_mode == SCREEN_SMART_HUB) {
             if (state.tg_unread) target_fps = 15;
-            else if (state.spotify.playing || state.spotify.isSwitchingOptimistic(now) || state.tonearm_moving || cover_stage.moving() || (now - state.last_user_activity_ms < 1500)) {
-                target_fps = cover_stage.moving() ? 60 : state.music_fps;
-            } else target_fps = 6;
+            else if (cover_stage.moving()) target_fps = 60;
+            else if (state.spotify.playing || state.spotify.isSwitchingOptimistic(now) || !state.deck_still || state.isActiveWithin(now, 1500)) target_fps = state.music_fps;
+            else target_fps = 1;                                    // пауза, усе завмерло: лише стежимо, чи нічого не змінилося
         }
+        if (light.fading(now)) target_fps = max(target_fps, (uint32_t)30);
+
+        // Щойно зникла підказка, крапки перемикання чи повідомлення: екран має змінитися зараз, а не з наступним рідким кадром
+        const bool busy = state.isHudActive(now) || light.fading(now) || AppState::ago(now, state.last_screen_switch_ms) <= 2500UL;
+        const bool deck = deckOnScreen();
+        if ((was_busy && !busy) || (deck && !was_deck)) state.ui_force_dirty = true;
+        was_busy = busy;
+        was_deck = deck;
 
         frame_interval = 1000 / target_fps;
         const uint32_t waited = now - last_frame_ms;
@@ -356,7 +394,6 @@ public:
         }
 
         // Платівка крутиться рівно, якщо рівний крок між кадрами: показуємо за розкладом, а не коли встигли намалювати
-        const bool deck = deckOnScreen();
         const bool spinning = deck && state.spotify.playing && !cover_stage.moving();
         state.frame_ms = spinning ? last_frame_ms : 0;
 
@@ -365,7 +402,7 @@ public:
         ScreenRenderer::drawPageIndicator(canvas, state);
         ScreenRenderer::drawHudToast(canvas, state, now);
         smooth(state.frame_render_us10, micros() - started);
-        pushCanvas(deck, spinning ? last_frame_ms + min<uint32_t>(frame_interval, 24) : 0);
+        pushCanvas(deck, spinning ? last_frame_ms + min<uint32_t>(frame_interval, 24) : 0, target_fps <= 10);
         countFrames(now);
     }
 
@@ -381,7 +418,7 @@ public:
         // Якщо настала ніч (23:00..07:00), увімкнено тихі години або DND,
         // і користувач не взаємодіє з лампою понад 25 с — делікатно приглушуємо дисплей до 45 одиниць (~18%).
         bool is_night = state.isNightHours() || state.quiet_hours_active || state.dnd_mode;
-        bool user_idle = (now - state.last_user_activity_ms > 25000UL) && !state.isHudActive(now) && !state.isMusicOn(now);
+        bool user_idle = !state.isActiveWithin(now, 25000UL) && !state.isHudActive(now) && !state.isMusicOn(now);
         if (is_night && user_idle && effective_lcd_brt > 45) {
             effective_lcd_brt = 45;
         }
@@ -399,6 +436,8 @@ public:
             } else {
                 if (was_off) lcd.wakeup();
                 lcd.setBrightness(applied_lcd_brt);
+                if (was_off) light.jump(LightFade::forLevel(applied_lcd_brt));
+                else light.aim(LightFade::forLevel(applied_lcd_brt), now);
             }
         }
 

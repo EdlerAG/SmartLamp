@@ -751,6 +751,7 @@ private:
                 state.song_next = next;
             }
             portEXIT_CRITICAL(&state.mux);
+            state.ui_force_dirty = true;                             // на паузі екран сам перемальовується лише раз на секунду
 
         }
 

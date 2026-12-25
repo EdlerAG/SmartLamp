@@ -172,9 +172,10 @@ namespace ScreenRenderer {
         }
     };
 
-    // Рядок, що плавно прокручується, якщо не вміщується. Новий напис проступає на місці попереднього
+    // Рядок, що плавно прокручується, якщо не вміщується. Новий напис проступає на місці попереднього.
+    // rest: докрутитися до початку й завмерти. Малювати тоді досить раз на секунду
     inline Line smoothMarquee(LGFX_Sprite& canvas, const char* str, int center_x, int y, int max_w, uint16_t color,
-                              const lgfx::IFont* font, uint32_t now, uint8_t slot, float px_per_sec = 28.0f) {
+                              const lgfx::IFont* font, uint32_t now, uint8_t slot, float px_per_sec = 28.0f, bool rest = false) {
         constexpr uint32_t PAUSE_START = 2200, PAUSE_END = 1500, OUT_MS = 140, IN_MS = 200;
         static Strip s_strips[2][2];
         static uint8_t s_new[2] = {0, 0};
@@ -198,7 +199,11 @@ namespace ScreenRenderer {
             return Line(strip, left * 16 - (int)(offset * 16.0f), y, left, left + max_w, color, alpha,
                         min(1.0f, offset / 14.0f), min(1.0f, ((float)overflow - offset) / 14.0f));
         };
-        const Strip& fresh = pair[s_new[slot]];
+        Strip& fresh = pair[s_new[slot]];
+        if (rest && now - fresh.since >= OUT_MS + IN_MS) {
+            const Line line = place(fresh, 255);
+            if (line.fade_l <= 0.0f) { fresh.since = now - (OUT_MS + IN_MS); return line; }
+        }
         const uint32_t age = now - fresh.since;
         // Спершу гасне старий, потім проступає новий: два написи не накладаються
         if (age < OUT_MS) return place(pair[s_new[slot] ^ 1], (uint8_t)(255 - age * 255 / OUT_MS));
@@ -898,12 +903,12 @@ namespace ScreenRenderer {
     struct CoverColors { float c[3][3]; };
 
     // Кольори обкладинки: goal належать цій пісні, now плавно до них ідуть
-    struct CoverPaint { CoverColors now, goal; };
+    struct CoverPaint { CoverColors now, goal; bool settled; };
 
     inline const CoverPaint& coverPaint(AppState& state, uint32_t now) {
         constexpr float FADE_MS = 700.0f;
         static const CoverColors GRAPHITE = {{{54, 48, 44}, {38, 34, 32}, {78, 66, 54}}};
-        static CoverPaint s_paint = {GRAPHITE, GRAPHITE};
+        static CoverPaint s_paint = {GRAPHITE, GRAPHITE, true};
         static CoverColors s_from = GRAPHITE;
         static uint32_t s_since = 0;
         const SpotifyTrackInfo& sp = state.spotify;
@@ -929,6 +934,7 @@ namespace ScreenRenderer {
         }
         const float t = constrain((float)(now - s_since) / FADE_MS, 0.0f, 1.0f), k = t * t * (3.0f - 2.0f * t);
         for (int c = 0; c < 3; ++c) for (int i = 0; i < 3; ++i) s_paint.now.c[c][i] = s_from.c[c][i] + (goal.c[c][i] - s_from.c[c][i]) * k;
+        s_paint.settled = t >= 1.0f;
         return s_paint;
     }
 
@@ -1022,6 +1028,7 @@ namespace ScreenRenderer {
 
         bool still() const { return !picture.empty() && !picture.fading(); }
         uint32_t version() const { return picture.version(); }
+        bool settled() const { return !work && !picture.fading(); }          // новий фон не росте й не проступає
     };
 
     /**
@@ -1190,6 +1197,10 @@ namespace ScreenRenderer {
             if (color[shown] == accent && fabsf(angle[shown] - a) < STEP * 2.0f) decals[shown].draw((uint16_t*)canvas.getBuffer());
             else drawTonearm(canvas, a, accent);
         }
+
+        bool settled(float a, uint16_t accent) const {
+            return !decals[0].ready() || !decals[1].ready() || (phase == 0 && color[shown] == accent && fabsf(angle[shown] - a) <= STEP);
+        }
     };
 
     /**
@@ -1228,6 +1239,7 @@ namespace ScreenRenderer {
 
         bool moving() const { return open > 0.0f && open < 1.0f; }
         bool opening() const { return target && open < 1.0f; }
+        bool settled() const { return !full || open == (target ? 1.0f : 0.0f); }
         // Чи можна непомітно покласти на диск нову платівку
         bool discFree() const { return open >= 1.0f || (!intro_ms && !opening()); }
         float cy() const { return VINYL_Y + (Gfx::CY - VINYL_Y) * open; }
@@ -1267,8 +1279,8 @@ namespace ScreenRenderer {
         shadeCover((uint16_t*)canvas.getBuffer(), col, stage.open);
     }
 
-    // Відкрита обкладинка разом із тінню складається один раз. Наступна пісня й пауза плавно її змінюють
-    inline void drawOpenCover(LGFX_Sprite& canvas, const CoverStage& stage, const CoverColors& col, bool dimmed, uint32_t now) {
+    // Відкрита обкладинка разом із тінню складається один раз. Наступна пісня й пауза плавно її змінюють. true: вона вже не змінюється
+    inline bool drawOpenCover(LGFX_Sprite& canvas, const CoverStage& stage, const CoverColors& col, bool dimmed, uint32_t now) {
         static Gfx::Backdrop s_picture;
         static CoverColors s_col;
         static uint32_t s_version = 0, s_seen_ms = 0;
@@ -1281,13 +1293,14 @@ namespace ScreenRenderer {
             memcpy(px, stage.full, (size_t)Gfx::W * Gfx::W * 2);
             shadeCover(px, col, 1.0f);
             if (dimmed) Gfx::dim(px, 17);
-            if (px == (uint16_t*)canvas.getBuffer()) return;
+            if (px == (uint16_t*)canvas.getBuffer()) return true;
             s_version = stage.version;
             s_dimmed = dimmed;
             s_col = col;
             s_picture.show(now, arrived ? 0 : 380);
         }
         s_picture.draw(canvas, now);
+        return !s_picture.fading();
     }
 
     inline void drawPauseMark(LGFX_Sprite& canvas, float cy) {
@@ -1351,9 +1364,10 @@ namespace ScreenRenderer {
             line1 = state.sp_linked ? "Зараз тихо" : "Додай музику";
             line2 = state.sp_linked ? "Торкнись кришки: Play" : "Spotify у веб-студії";
         }
+        const bool rest = !sp.playing && !switching;                 // на паузі завмирає все, і назва теж
         Footer::Look low;
-        low.lines[0] = smoothMarquee(canvas, line1, 120, 172, 196, T::TEXT_PRIMARY, LampFonts::title(), now, 0, 30.0f);
-        low.lines[1] = smoothMarquee(canvas, line2, 120, 193, 176, pastel, LampFonts::small(), now, 1, 26.0f);
+        low.lines[0] = smoothMarquee(canvas, line1, 120, 172, 196, T::TEXT_PRIMARY, LampFonts::title(), now, 0, 30.0f, rest);
+        low.lines[1] = smoothMarquee(canvas, line2, 120, 193, 176, pastel, LampFonts::small(), now, 1, 26.0f, rest);
         if (has_track && !switching) {
             static Strip s_time;
             char tm[24];
@@ -1399,8 +1413,9 @@ namespace ScreenRenderer {
 
         if (!covered) s_tonearm.draw(canvas, arm, accent);
 
+        bool cover_still = true;
         if (covered) {
-            drawOpenCover(canvas, stage, paint.goal, !sp.playing || switching, now);
+            cover_still = drawOpenCover(canvas, stage, paint.goal, !sp.playing || switching, now);
             s_rim.fill(canvas, T::BG_PRIMARY, 110);
             s_rim.progress(canvas, frac, accent);
         } else if (stage.open > 0.0f) {
@@ -1409,6 +1424,10 @@ namespace ScreenRenderer {
         if (has_track && !sp.playing) drawPauseMark(canvas, VINYL_Y);
 
         for (const Line& line : low.lines) line.draw(canvas, 0, low_ready ? Footer::TOP : Gfx::W);
+
+        auto resting = [](const Line& line) { return line.alpha == 255 && line.fade_l <= 0.0f; };
+        state.deck_still = rest && resting(low.lines[0]) && resting(low.lines[1]) && paint.settled && stage.settled() && at >= 1.0f && s_aura.settled() &&
+                           (covered ? cover_still : s_tonearm.settled(arm, accent));
 
         // «Світловий міст»: нижня кромка ніби переливається у стрічку під лампою
         if (covered) return;

@@ -349,6 +349,7 @@ public:
 
         if (now - last_brt_ms >= 35) {
             last_brt_ms = now;
+            const uint32_t idle_ms = AppState::ago(now, state.last_user_activity_ms);
             uint8_t target_lcd = state.current_lcd_brt;
             uint8_t idx = state.manual_brt_idx % 4;
             target_lcd = lcd_levels[idx];
@@ -356,13 +357,13 @@ public:
             if (state.isMusicOn(now)) {
                 // лишаємо обрану яскравість, навіть коли світло вимкнене
             } else if (state.light_mode == MODE_LIGHT_OFF) {
-                if (state.quiet_hours_active && (now - state.last_user_activity_ms > 120000)) {
+                if (state.quiet_hours_active && idle_ms > 120000) {
                     target_lcd = 0;
-                } else if (now - state.last_user_activity_ms > 20000) {
+                } else if (idle_ms > 20000) {
                     target_lcd = 18;
                 }
             } else {
-                if (now - state.last_user_activity_ms > 120000) {
+                if (idle_ms > 120000) {
                     target_lcd = min(target_lcd, (uint8_t)60);
                 }
             }
