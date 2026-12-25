@@ -185,6 +185,7 @@ SmartLamp/
 │   │   ├── AppState.h              # Потокобезпечний стан системи (portMUX_TYPE)
 │   │   ├── BootSafetyGuard.h       # Anti-brick захист і авто-відкат прошивки
 │   │   ├── BootJournal.h           # Останні запуски: чому почалися й чи довго тривали
+│   │   ├── SteadyPower.h           # Поки світиться екран, ядра не засинають: струм рівний
 │   │   ├── CommandRouter.h         # Маршрутизатор команд і JSON-телеметрія
 │   │   ├── DeviceId.h              # Чим одна лампа відрізняється від іншої
 │   │   ├── StorageService.h        # NVS Preferences + LittleFS (/default_saver.mbx)

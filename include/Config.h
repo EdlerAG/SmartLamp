@@ -11,7 +11,7 @@ constexpr auto constrain(A a, L low, H high) -> typename std::decay<decltype(a <
 }
 
 #ifndef SMARTLAMP_FW_VERSION
-#define SMARTLAMP_FW_VERSION "v8.4.7-Sovereign"
+#define SMARTLAMP_FW_VERSION "v8.4.8-Sovereign"
 #endif
 
 namespace Config {

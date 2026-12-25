@@ -15,6 +15,7 @@
 #include "cloud/StandaloneOta.h"
 #include "core/BootSafetyGuard.h"
 #include "core/TlsMemory.h"
+#include "core/SteadyPower.h"
 #include "ui/DisplayService.h"
 
 // 🛡️ Zero-Brick 2027: забороняємо Arduino-ESP32 initArduino() авто-підтверджувати OTA до перевірки BootSafetyGuard!
@@ -556,6 +557,8 @@ void loop() {
             thermal_throttled = false;
         }
     }
+
+    SteadyPower::hold(appState.current_lcd_brt > 0 && !thermal_throttled);
 
     uint32_t current_hw_mhz = getCpuFrequencyMhz();
 
