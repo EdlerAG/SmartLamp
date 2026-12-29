@@ -26,7 +26,7 @@ class TestOnboardingStage1(unittest.TestCase):
         self.assertEqual(res_priv.status_code, 200)
         self.assertIn("text/html", res_priv.headers.get("content-type", ""))
         self.assertIn("Політика конфіденційності", res_priv.text)
-        self.assertIn("MagicBox", res_priv.text)
+        self.assertIn("SmartLamp", res_priv.text)
 
         self.assertIn("адміністратор сервера", res_priv.text)
         self.assertIn("administrator of the server", res_priv.text)
@@ -40,7 +40,7 @@ class TestOnboardingStage1(unittest.TestCase):
         self.assertEqual(res_terms.status_code, 200)
         self.assertIn("text/html", res_terms.headers.get("content-type", ""))
         self.assertIn("Умови використання", res_terms.text)
-        self.assertIn("MagicBox", res_terms.text)
+        self.assertIn("SmartLamp", res_terms.text)
 
     def test_02_device_claim_flow(self):
         """Перевірка криптографічної реєстрації та прив'язки секрету ESP32."""

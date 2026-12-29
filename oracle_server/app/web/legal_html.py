@@ -5,7 +5,7 @@ _PAGE = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>%(title)s | MagicBox</title>
+<title>%(title)s | SmartLamp</title>
 <style>
 @font-face { font-family: Onest; src: url(/static/fonts/onest.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
 * { box-sizing: border-box; margin: 0; }
@@ -28,7 +28,7 @@ a { color: #eec48f; }
 <body>
 <main>
 <h1>%(title)s</h1>
-<p class="date">MagicBox, оновлено 29 грудня 2026 року</p>
+<p class="date">SmartLamp, оновлено 29 грудня 2026 року</p>
 %(body)s
 <a class="back" href="/">Відкрити студію</a>
 <p class="date"><a href="/about">Про лампу</a>, <a href="/privacy">приватність</a>, <a href="/terms">умови</a></p>
@@ -36,8 +36,8 @@ a { color: #eec48f; }
 </body>
 </html>"""
 
-ABOUT_HTML = _PAGE % {"title": "MagicBox, домашня лампа з екраном", "body": """
-<p>MagicBox показує на круглому екрані годинник, погоду в кімнаті, музику, що грає, і найближчу справу з календаря.
+ABOUT_HTML = _PAGE % {"title": "SmartLamp, домашня лампа з екраном", "body": """
+<p>SmartLamp показує на круглому екрані годинник, погоду в кімнаті, музику, що грає, і найближчу справу з календаря.
 Керувати лампою можна зі студії в браузері та через Telegram-бота.</p>
 
 <h2>Що вона вміє</h2>
@@ -49,15 +49,15 @@ ABOUT_HTML = _PAGE % {"title": "MagicBox, домашня лампа з екра�
 </ul>
 
 <h2>Навіщо доступ до Google Календаря</h2>
-<p>Підключати календар не обов'язково. Якщо ти його підключиш, MagicBox читає назву й час майбутніх подій твого
-основного календаря, щоб показати їх на лампі, у студії та в боті. Додає або видаляє подію MagicBox лише на твою
+<p>Підключати календар не обов'язково. Якщо ти його підключиш, SmartLamp читає назву й час майбутніх подій твого
+основного календаря, щоб показати їх на лампі, у студії та в боті. Додає або видаляє подію SmartLamp лише на твою
 команду. Докладніше в <a href="/privacy">політиці конфіденційності</a>.</p>
 
 <section lang="en">
 <h2>In English</h2>
-<p>MagicBox is a home lamp with a round screen. It shows the time, the room climate, the song playing on Spotify and the
+<p>SmartLamp is a home lamp with a round screen. It shows the time, the room climate, the song playing on Spotify and the
 next event from your calendar. You control it from a web studio and a Telegram bot.</p>
-<p>Connecting Google Calendar is optional. MagicBox reads the titles and times of upcoming events in your primary
+<p>Connecting Google Calendar is optional. SmartLamp reads the titles and times of upcoming events in your primary
 calendar to show them on the lamp, in the studio and in the bot. It adds or deletes an event only when you do so in the
 studio or the bot. See the <a href="/privacy">privacy policy</a>.</p>
 </section>
@@ -65,7 +65,7 @@ studio or the bot. See the <a href="/privacy">privacy policy</a>.</p>
 
 PRIVACY_POLICY_HTML = _PAGE % {"title": "Політика конфіденційності", "body": """
 <h2>Коротко</h2>
-<p>MagicBox це домашня лампа з екраном, приватний некомерційний проєкт. Дані потрібні лише для її роботи, лежать на
+<p>SmartLamp це домашня лампа з екраном, приватний некомерційний проєкт. Дані потрібні лише для її роботи, лежать на
 приватному сервері власника, не продаються й не йдуть у рекламу чи аналітику.</p>
 
 <h2>Що зберігається</h2>
@@ -74,7 +74,7 @@ PRIVACY_POLICY_HTML = _PAGE % {"title": "Політика конфіденцій
 <li><b>Музика зі Spotify:</b> назва, виконавець і обкладинка пісні, що грає, щоб показати її на екрані, та керування
 відтворенням на твою команду.</li>
 <li><b>Google Календар:</b> назва й час найближчих подій, щоб нагадати про них на екрані. Додає або видаляє
-подію MagicBox лише на твою команду.</li>
+подію SmartLamp лише на твою команду.</li>
 <li><b>Те, що ти надсилаєш лампі:</b> повідомлення, гіфки, фото й голосові.</li>
 </ul>
 
@@ -92,18 +92,18 @@ PRIVACY_POLICY_HTML = _PAGE % {"title": "Політика конфіденцій
 
 <h2>Дані Google Календаря</h2>
 <ul>
-<li><b>Доступ:</b> події твоїх власних календарів. MagicBox користується лише основним і бере з нього назву, дату й час
+<li><b>Доступ:</b> події твоїх власних календарів. SmartLamp користується лише основним і бере з нього назву, дату й час
 майбутніх подій.</li>
 <li><b>Для чого:</b> показати їх на лампі, у студії та в боті, а також додати чи видалити подію на твою команду.</li>
 <li><b>Зберігання:</b> події, прочитані з Google, тримаються в пам'яті сервера й оновлюються кожні кілька хвилин. Події, які ти
-створюєш у MagicBox, записуються і в його базу. Ключ доступу зберігається зашифрованим, доки ти не відключиш календар.</li>
+створюєш у SmartLamp, записуються і в його базу. Ключ доступу зберігається зашифрованим, доки ти не відключиш календар.</li>
 <li><b>Хто бачить:</b> події бачить власник календаря та адміністратор сервера, який обслуговує лампу.</li>
 <li><b>Інші сервіси:</b> події отримує лише Telegram, коли календар відкривають у боті. Для реклами, продажу чи навчання
 штучного інтелекту ці дані не використовуються.</li>
 </ul>
 
 <h2>Доступ до Google та Spotify</h2>
-<p>Підключати їх не обов'язково. Вхід відбувається на їхніх сторінках, пароля MagicBox не бачить, а ключі доступу
+<p>Підключати їх не обов'язково. Вхід відбувається на їхніх сторінках, пароля SmartLamp не бачить, а ключі доступу
 зберігає зашифрованими. Використання даних, отриманих через Google API, відповідає
 <a href="https://developers.google.com/terms/api-services-user-data-policy">правилам Google щодо даних користувачів</a>,
 зокрема вимогам обмеженого використання.</p>
@@ -119,18 +119,18 @@ PRIVACY_POLICY_HTML = _PAGE % {"title": "Політика конфіденцій
 <section lang="en">
 <h2>Google Calendar data, in English</h2>
 <ul>
-<li><b>Access:</b> events on calendars you own. MagicBox uses only your primary calendar and takes the title, date and
+<li><b>Access:</b> events on calendars you own. SmartLamp uses only your primary calendar and takes the title, date and
 time of upcoming events.</li>
 <li><b>Use:</b> to show them on the lamp, in the studio and in the bot, and to add or delete an event when you ask.</li>
 <li><b>Storage:</b> events read from Google stay in server memory and refresh every few minutes. Events you create in
-MagicBox are also saved in its database. The access token is stored encrypted until you disconnect the calendar.</li>
+SmartLamp are also saved in its database. The access token is stored encrypted until you disconnect the calendar.</li>
 <li><b>Who can see it:</b> the calendar's owner and the administrator of the server that runs the lamp.</li>
 <li><b>Sharing:</b> the only other service that receives events is Telegram, when the calendar is opened in the bot. The
 data is not sold or used for advertising or to train AI.</li>
 <li><b>Deletion:</b> disconnect the calendar in the studio, or revoke access in your
 <a href="https://myaccount.google.com/permissions">Google account</a>.</li>
 </ul>
-<p>MagicBox's use of information received from Google APIs adheres to the
+<p>SmartLamp's use of information received from Google APIs adheres to the
 <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
 including the Limited Use requirements.</p>
 </section>
@@ -138,7 +138,7 @@ including the Limited Use requirements.</p>
 
 TERMS_OF_SERVICE_HTML = _PAGE % {"title": "Умови використання", "body": """
 <h2>Що це</h2>
-<p>MagicBox це домашня лампа: світло, годинник, погода в кімнаті, музика, таймер, розклад і повідомлення. Керувати нею
+<p>SmartLamp це домашня лампа: світло, годинник, погода в кімнаті, музика, таймер, розклад і повідомлення. Керувати нею
 можна зі студії в браузері та через Telegram-бота. Користуючись ними, ти погоджуєшся з цими умовами.</p>
 
 <h2>Твоя частина</h2>
@@ -149,12 +149,12 @@ TERMS_OF_SERVICE_HTML = _PAGE % {"title": "Умови використання",
 </ul>
 
 <h2>Інші сервіси</h2>
-<p>Для Spotify, Google і Telegram діють їхні власні правила. MagicBox використовує лише офіційний доступ у межах твого
+<p>Для Spotify, Google і Telegram діють їхні власні правила. SmartLamp використовує лише офіційний доступ у межах твого
 дозволу й не відповідає за збої на їхньому боці.</p>
 
 <h2>Без гарантій</h2>
 <p>Сервіс надається «як є». Лампа та сервер час від часу оновлюються, тоді зв'язок може ненадовго зникати. Не покладайся
-на MagicBox там, де пропущений сигнал може комусь зашкодити.</p>
+на SmartLamp там, де пропущений сигнал може комусь зашкодити.</p>
 
 <h2>Зміни</h2>
 <p>Чинна редакція завжди на цій сторінці.</p>
