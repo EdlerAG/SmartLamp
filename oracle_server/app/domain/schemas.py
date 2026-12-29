@@ -74,6 +74,8 @@ class BoxTelemetryPayload(BaseModel):
     f_gap: Optional[int] = None   # найдовша пауза між кадрами від попереднього звіту, мс
     f_stl: Optional[int] = None   # скільки кадрів пропущено, бо передача застрягла
     mus_fps: Optional[int] = None  # частота, вибрана для екрана музики
+    g_ms: Optional[float] = None  # розпаковка кадру гіфки, мс
+    g_late: Optional[int] = None  # скільки разів вона не встигла
     boots: Optional[str] = Field(None, max_length=32)  # останні запуски лампи, див. include/core/BootJournal.h
 
 

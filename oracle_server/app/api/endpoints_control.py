@@ -48,6 +48,7 @@ from app.domain.schemas import (
 from app.core.tasks import spawn
 from app.services.database_service import db_service
 from app.services.state_service import state_service
+from app.services import mbx
 from app.services.blackout_service import blackout_service
 from app.services.ota_service import ota_service
 from app.services.lamp_service import ADMIN, lamp_service
@@ -645,19 +646,9 @@ async def delete_custom_media(name: str, _: str = Depends(verify_access)):
 
 def _make_thumbnail(file_path: str, thumb_path: str) -> None:
     from PIL import Image
-    import numpy as np
     with open(file_path, "rb") as f:
-        f.seek(16)
-        raw_rgb565 = f.read(115200)
-    if len(raw_rgb565) < 115200:
-        return
-    u16 = np.frombuffer(raw_rgb565, dtype=">u2").reshape((240, 240))
-    r = (((u16 >> 11) & 0x1F) * 255 // 31).astype(np.uint8)
-    g = (((u16 >> 5) & 0x3F) * 255 // 63).astype(np.uint8)
-    b = ((u16 & 0x1F) * 255 // 31).astype(np.uint8)
-    rgb = np.stack([r, g, b], axis=-1)
-    img = Image.fromarray(rgb, "RGB").resize((80, 80), Image.Resampling.LANCZOS)
-    img.save(thumb_path, "PNG")
+        frame = next(mbx.arrays(f.read(), [0]))
+    Image.fromarray(frame, "RGB").resize((80, 80), Image.Resampling.LANCZOS).save(thumb_path, "PNG")
 
 
 @router.get("/api/v5/media/thumb/{name}")
@@ -680,30 +671,17 @@ async def get_media_thumbnail(name: str, _: str = Depends(verify_access)):
     return FileResponse(thumb_path, media_type="image/png", headers=headers)
 
 
-def _make_preview(file_path: str, out_path: str, fps: int) -> None:
+def _make_preview(file_path: str, out_path: str) -> None:
     """Збирає анімований WebP рівно з тих кадрів, які показує лампа."""
-    import numpy as np
     from PIL import Image
 
-    frame_bytes = 240 * 240 * 2
-    count = min((os.path.getsize(file_path) - 16) // frame_bytes, 60)
-    if count < 1:
-        return
-    frames = []
     with open(file_path, "rb") as f:
-        f.seek(16)
-        for _ in range(count):
-            u16 = np.frombuffer(f.read(frame_bytes), dtype=">u2").reshape((240, 240))
-            rgb = np.stack([
-                ((u16 >> 11) & 0x1F) * 255 // 31,
-                ((u16 >> 5) & 0x3F) * 255 // 63,
-                (u16 & 0x1F) * 255 // 31,
-            ], axis=-1).astype(np.uint8)
-            frames.append(Image.fromarray(rgb, "RGB"))
+        raw = f.read()
+    frames = (Image.fromarray(a, "RGB") for a in mbx.arrays(raw))
     tmp_path = out_path + ".tmp"
-    frames[0].save(
-        tmp_path, "WEBP", save_all=True, append_images=frames[1:],
-        duration=max(40, 1000 // max(1, fps)), loop=0, quality=72, method=2,
+    next(frames).save(
+        tmp_path, "WEBP", save_all=True, append_images=frames,
+        duration=mbx.info(raw)[1], loop=0, quality=72, method=2,
     )
     os.replace(tmp_path, out_path)
 
@@ -719,7 +697,7 @@ async def get_media_preview(name: str, _: str = Depends(verify_access)):
         raise HTTPException(status_code=404, detail="Гіфку не знайдено")
     out_path = os.path.join(settings.STICKERS_DIR, f"{safe_name}_preview.webp")
     if not os.path.exists(out_path) or os.path.getmtime(out_path) < os.path.getmtime(file_path):
-        await asyncio.to_thread(_make_preview, file_path, out_path, int(info["fps"] or 10))
+        await asyncio.to_thread(_make_preview, file_path, out_path)
     if not os.path.exists(out_path):
         raise HTTPException(status_code=400, detail="Файл гіфки пошкоджено")
     return FileResponse(out_path, media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"})

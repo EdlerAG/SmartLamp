@@ -3,8 +3,6 @@ import io
 import os
 import re
 import time
-import zlib
-import struct
 import asyncio
 from typing import Dict, Any, Tuple, List, Optional
 from fastapi import UploadFile, HTTPException
@@ -13,6 +11,7 @@ from app.core.config import settings
 from app.core.lamp import lamp_file
 from app.core.memory_guard import memory_guard
 from app.core.security import sign_box_url
+from app.services import mbx
 from app.services.database_service import db_service
 from app.services.state_service import state_service
 
@@ -31,6 +30,12 @@ def _get_np_resources():
             [ 3, 11,  1,  9],
             [15,  7, 13,  5]
         ], dtype=np.float32)
+        # Блоки 16×16 цілком поза круглим склом: у стиснених кадрах їх зафарбовано. Рівно по блоках, щоб край кола не рябив
+        far = np.maximum(np.abs(np.arange(0, 240, 16) - 119.5), np.abs(np.arange(15, 240, 16) - 119.5))
+        near = np.minimum(np.abs(np.arange(0, 240, 16) - 119.5), np.abs(np.arange(15, 240, 16) - 119.5))
+        near[far < 16] = 0
+        unseen = near[:, None] ** 2 + near[None, :] ** 2 > 120 ** 2
+        _NP_CACHE["unseen"] = np.repeat(np.repeat(unseen, 16, 0), 16, 1)
         _NP_CACHE["np"] = np
         _NP_CACHE["mask"] = mask
         _NP_CACHE["bayer"] = bayer
@@ -52,8 +57,8 @@ class MediaService:
     BG_COLOR = (6, 9, 16)
 
     @classmethod
-    def _fit_and_composite_frame(cls, frame_img) -> Any:
-        """Масштабує кадр до 240x240 зі збереженням пропорцій та накладає на темний фон."""
+    def _fit_and_composite_frame(cls, frame_img, moving: bool = False) -> Any:
+        """Масштабує кадр до 240x240 зі збереженням пропорцій та накладає на темний фон. moving: кадр гіфки, його ще стиснуть."""
         from PIL import Image, ImageOps
 
         if frame_img.mode in ("RGBA", "LA") or (frame_img.mode == "P" and "transparency" in frame_img.info):
@@ -68,7 +73,7 @@ class MediaService:
 
         np, mask, _ = _get_np_resources()
         arr = np.asarray(rgb_img, dtype=np.uint8).copy()
-        arr[~mask] = cls.BG_COLOR
+        arr[_NP_CACHE["unseen"] if moving else ~mask] = cls.BG_COLOR
         return arr
 
     @staticmethod
@@ -166,8 +171,8 @@ class MediaService:
     @classmethod
     def _finalize_and_store_mbx(
         cls,
-        frames_bytes: List[bytes],
-        fps: int,
+        frames: List[Any],
+        step_ms: int,
         ambi_rgb: Tuple[int, int, int],
         ambi2_rgb: Tuple[int, int, int],
         ambi3_rgb: Tuple[int, int, int],
@@ -175,19 +180,14 @@ class MediaService:
         save_name: str,
         persist_without_name: bool = False,
     ) -> Dict[str, Any]:
-        num_frames = len(frames_bytes)
+        num_frames = len(frames)
+        still = cls._rgb_array_to_rgb565_bytes(frames[num_frames // 2])
         with open(lamp_file(cls.RAM_FRAME_PATH), "wb") as f:
-            f.write(frames_bytes[num_frames // 2])
+            f.write(still)
 
-        body_blob = b"".join(frames_bytes)
-        crc_val = zlib.crc32(body_blob) & 0xFFFFFFFF
-        crc_hex = f"{crc_val:08x}"
-        header = struct.pack(
-            "<4sBBBBBBBBI",
-            b"MBX5", 5, num_frames, fps, 0,
-            ambi_rgb[0], ambi_rgb[1], ambi_rgb[2], 0, crc_val,
-        )
-        full_mbx = header + body_blob
+        full_mbx = mbx.pack_jpeg(frames, step_ms, ambi_rgb) if num_frames > 1 else mbx.pack_raw([still], step_ms, ambi_rgb)
+        crc_hex = f"{mbx.HEAD.unpack_from(full_mbx)[-1]:08x}"
+        fps = max(1, round(1000 / step_ms))
         with open(lamp_file(cls.RAM_ANIM_PATH), "wb") as f:
             f.write(full_mbx)
 
@@ -229,6 +229,14 @@ class MediaService:
             "ambi3_rgb": list(ambi3_rgb),
         }
 
+    @staticmethod
+    def _gif_step_ms(natural_ms: float, total_ms: float, slowest_ms: float = 250.0) -> int:
+        """Крок між кадрами на лампі. Швидшу гіфку проріджуємо рівно вдвічі чи втричі: інакше рух смикався б."""
+        step = natural_ms
+        while step < settings.GIF_STEP_MS or (total_ms / step > mbx.MAX_FRAMES and step < slowest_ms):
+            step += natural_ms
+        return int(max(settings.GIF_STEP_MS, min(slowest_ms, round(step))))
+
     @classmethod
     def _process_media_sync(
         cls,
@@ -243,11 +251,11 @@ class MediaService:
         if is_video and allow_video_fallback:
             return cls._process_video_note_sync(raw_bytes, save_name)
 
-        frames_bytes: List[bytes] = []
+        frames: List[Any] = []
         ambi_rgb: Tuple[int, int, int] = (56, 189, 248)
         ambi2_rgb: Tuple[int, int, int] = (248, 113, 113)
         ambi3_rgb: Tuple[int, int, int] = (250, 204, 21)
-        fps = settings.GIF_DEFAULT_FPS
+        step_ms = 1000
 
         try:
             img = Image.open(io.BytesIO(raw_bytes))
@@ -261,32 +269,35 @@ class MediaService:
             total_src_frames = getattr(img, "n_frames", 1) if is_anim else 1
 
             if is_anim:
-                # Кадрів на лампу влазить обмежено, тому беремо їх рівномірно з усієї анімації,
-                # а швидкість рахуємо від її справжньої тривалості: гіфка не обривається й не прискорюється
-                total_ms = 0.0
+                # У гіфки кожен кадр може тривати по-своєму, а лампа показує їх рівним кроком: беремо той, що стоїть на екрані саме в цю мить
+                ends, total_ms, shortest = [], 0.0, 1000.0
                 for f_idx in range(total_src_frames):
                     img.seek(f_idx)
                     dur = float(img.info.get("duration", 0) or 0)
-                    total_ms += dur if dur >= 20.0 else 100.0  # так само роблять браузери
-                count = min(total_src_frames, settings.GIF_MAX_FRAMES, 18)
-                frame_indices = [int(i * total_src_frames / count) for i in range(count)]
-                fps = max(4, min(25, int(round(count * 1000.0 / total_ms))))
-                mid_idx = len(frame_indices) // 2
-
-                for idx_pos, f_idx in enumerate(frame_indices):
-                    img.seek(f_idx)
-                    arr = cls._fit_and_composite_frame(img)
-                    if idx_pos == mid_idx:
-                        ambi_rgb, ambi2_rgb, ambi3_rgb = cls._extract_ambilight_triad(arr)
-                    frames_bytes.append(cls._rgb_array_to_rgb565_bytes(arr))
+                    dur = dur if dur >= 20.0 else 100.0  # так само роблять браузери
+                    total_ms += dur
+                    shortest = min(shortest, dur)
+                    ends.append(total_ms)
+                step_ms = cls._gif_step_ms(shortest, total_ms)
+                count = max(2, min(mbx.MAX_FRAMES, round(total_ms / step_ms)))
+                shown = -1
+                for i in range(count):
+                    at = (i + 0.5) * total_ms / count
+                    f_idx = next(n for n, end in enumerate(ends) if at < end)
+                    if f_idx != shown:
+                        img.seek(f_idx)
+                        arr = cls._fit_and_composite_frame(img, moving=True)
+                        shown = f_idx
+                    frames.append(arr)
+                ambi_rgb, ambi2_rgb, ambi3_rgb = cls._extract_ambilight_triad(frames[count // 2])
             else:
                 arr = cls._fit_and_composite_frame(img)
                 ambi_rgb, ambi2_rgb, ambi3_rgb = cls._extract_ambilight_triad(arr)
-                frames_bytes.append(cls._rgb_array_to_rgb565_bytes(arr))
+                frames.append(arr)
 
-        media_type = "gif" if len(frames_bytes) > 1 else "sticker"
+        media_type = "gif" if len(frames) > 1 else "sticker"
         return cls._finalize_and_store_mbx(
-            frames_bytes, fps, ambi_rgb, ambi2_rgb, ambi3_rgb, media_type, save_name,
+            frames, step_ms, ambi_rgb, ambi2_rgb, ambi3_rgb, media_type, save_name,
             persist_without_name=persist,  # постійна заставка має пережити перезапуск, навіть без назви
         )
 
@@ -296,71 +307,52 @@ class MediaService:
         raw_bytes: bytes,
         save_name: str = "",
     ) -> Dict[str, Any]:
-        import subprocess, tempfile, glob
-        from PIL import Image
+        import subprocess, tempfile
+        np = _get_np_resources()[0]
 
+        # Файл, а не потік: у mp4 зміст буває в кінці
         with tempfile.TemporaryDirectory() as tmpdir:
             in_mp4 = os.path.join(tmpdir, "input.mp4")
             with open(in_mp4, "wb") as f:
                 f.write(raw_bytes)
-            out_pattern = os.path.join(tmpdir, "frame_%03d.png")
 
-            # Telegram надсилає гіфки як mp4: коротку показуємо цілком, довгу з меншою частотою кадрів
-            video_fps = 10
+            # Telegram надсилає гіфки як mp4: коротку показуємо цілком, у довгої беремо початок
+            step_ms = 100
             try:
                 probe = subprocess.run(
-                    ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", in_mp4],
+                    ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate:format=duration",
+                     "-of", "default=nw=1:nk=1", in_mp4],
                     capture_output=True, text=True, timeout=10.0,
                 )
-                video_fps = max(4, min(15, int(18 / max(0.5, float(probe.stdout.strip())))))
+                rate, duration = probe.stdout.split()[:2]
+                num, den = (float(x) for x in rate.split("/"))
+                step_ms = cls._gif_step_ms(1000.0 * den / num, 1000.0 * float(duration), 100.0)
             except Exception:
                 pass
 
-            cmd = [
-                "ffmpeg", "-y", "-i", in_mp4,
-                "-vf", f"fps={video_fps},scale=240:240:force_original_aspect_ratio=increase,crop=240:240",
-                "-frames:v", "18",
-                out_pattern,
-            ]
+            frame_len = mbx.SIZE * mbx.SIZE * 3
             try:
-                subprocess.run(
-                    cmd,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=True,
-                    timeout=25.0,
-                )
+                out = subprocess.run(
+                    ["ffmpeg", "-v", "error", "-i", in_mp4, "-an",
+                     "-vf", f"fps=1000/{step_ms},scale=240:240:force_original_aspect_ratio=increase:flags=area,crop=240:240",
+                     "-frames:v", str(mbx.MAX_FRAMES), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+                    capture_output=True, check=True, timeout=40.0,
+                ).stdout
+                if len(out) < frame_len:
+                    raise ValueError("no frames")
             except Exception as ff_err:
                 try:
-                    return cls._process_media_sync(
-                        raw_bytes, save_name, allow_video_fallback=False
-                    )
+                    return cls._process_media_sync(raw_bytes, save_name, allow_video_fallback=False)
                 except Exception:
                     raise ValueError(f"Failed to decode video or image media: {ff_err}") from ff_err
 
-            frame_files = sorted(glob.glob(os.path.join(tmpdir, "frame_*.png")))
-            if not frame_files:
-                return cls._process_media_sync(
-                    raw_bytes, save_name, allow_video_fallback=False
-                )
-
-            frames_bytes: List[bytes] = []
-            ambi_rgb = (56, 189, 248)
-            ambi2_rgb = (248, 113, 113)
-            ambi3_rgb = (250, 204, 21)
-
-            mid_idx = len(frame_files) // 2
-            for idx_pos, fpath in enumerate(frame_files):
-                with Image.open(fpath) as img:
-                    arr = cls._fit_and_composite_frame(img)
-                    if idx_pos == mid_idx:
-                        ambi_rgb, ambi2_rgb, ambi3_rgb = cls._extract_ambilight_triad(arr)
-                    frames_bytes.append(cls._rgb_array_to_rgb565_bytes(arr))
-
-            return cls._finalize_and_store_mbx(
-                frames_bytes, video_fps, ambi_rgb, ambi2_rgb, ambi3_rgb,
-                "video_note", save_name, persist_without_name=True,
-            )
+        clip = np.frombuffer(out, dtype=np.uint8)[:len(out) // frame_len * frame_len].reshape(-1, mbx.SIZE, mbx.SIZE, 3).copy()
+        clip[:, _NP_CACHE["unseen"]] = cls.BG_COLOR
+        ambi_rgb, ambi2_rgb, ambi3_rgb = cls._extract_ambilight_triad(clip[len(clip) // 2])
+        return cls._finalize_and_store_mbx(
+            list(clip), step_ms, ambi_rgb, ambi2_rgb, ambi3_rgb,
+            "video_note", save_name, persist_without_name=True,
+        )
 
     @staticmethod
     def _build_media_cmd(meta: Dict[str, Any], media_url: str, frame_url: str, set_as_saver: bool, media_timer_min: Optional[int]) -> Dict[str, Any]:
@@ -448,9 +440,8 @@ class MediaService:
             raw_mbx = src.read()
         with open(lamp_file(self.RAM_ANIM_PATH), "wb") as dst:
             dst.write(raw_mbx)
-        if len(raw_mbx) >= 16 + 115200:
-            with open(lamp_file(self.RAM_FRAME_PATH), "wb") as f_dst:
-                f_dst.write(raw_mbx[16:16 + 115200])
+        with open(lamp_file(self.RAM_FRAME_PATH), "wb") as f_dst:
+            f_dst.write(self._rgb_array_to_rgb565_bytes(next(mbx.arrays(raw_mbx, [0]))))
 
         host = self._resolve_media_host(base_url)
         media_url = sign_box_url(f"{host}/api/v5/media/{safe_name}.mbx?c={info['crc32_hex']}", ttl_sec=86400)

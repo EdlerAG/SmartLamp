@@ -16,6 +16,7 @@ from app.core.logger import logger
 from app.core.security import is_https_request, lamp_link, verify_access, verify_box_download
 from app.core.tasks import spawn
 from app.domain.schemas import BoxTelemetryPayload
+from app.services import mbx
 from app.services.blackout_service import blackout_service
 from app.services.bot_service import bot_service
 from app.services.chimes import chime_url
@@ -375,13 +376,21 @@ async def download_spotify_art(t: str = Query("", max_length=36, description="Т
     return Response(art, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
 
 
+async def _mbx_response(request: Request, path: str) -> Response:
+    """Нова прошивка сама каже, що вміє JPEG. Решті віддаємо ту саму гіфку так, як вони звикли."""
+    def load() -> bytes:
+        with open(path, "rb") as f:
+            return mbx.for_lamp(f.read(), request.headers.get("X-Gif-Format") == "jpeg")
+    return Response(await asyncio.to_thread(load), media_type="application/octet-stream")
+
+
 @router.get("/api/v5/media/live.mbx")
-async def download_live_mbx(_: str = Depends(verify_box_download)):
+async def download_live_mbx(request: Request, _: str = Depends(verify_box_download)):
     """Віддає активну мультикадрову анімацію .mbx із RAM-диска (/dev/shm)."""
     path = lamp_file(media_service.RAM_ANIM_PATH)
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="Active animation not found")
-    return FileResponse(path, media_type="application/octet-stream", filename="live.mbx")
+    return await _mbx_response(request, path)
 
 
 @router.post("/api/v5/box/batch-telemetry")
@@ -427,13 +436,13 @@ def _may_download(access: str, name: str) -> bool:
 
 
 @router.get("/api/v5/media/{name}.mbx")
-async def download_named_mbx(name: str, access: str = Depends(verify_box_download)):
+async def download_named_mbx(request: Request, name: str, access: str = Depends(verify_box_download)):
     """Віддає збережену кастомну гіфку/наліпку з каталогу."""
     safe_name = re.sub(r"[^a-zA-Z0-9_-]", "", name)[:28].lower()
     logger.info("Box requested MBX download: %s", safe_name)
     info = db_service.get_media_by_name(safe_name, any_lamp=True) if _may_download(access, safe_name) else None
     if info and os.path.isfile(info["file_path"]):
-        return FileResponse(info["file_path"], media_type="application/octet-stream", filename=f"{safe_name}.mbx")
+        return await _mbx_response(request, info["file_path"])
     raise HTTPException(status_code=404, detail="MBX media not found")
 
 

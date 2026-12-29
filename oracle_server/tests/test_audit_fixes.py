@@ -6,6 +6,7 @@ import io
 import os
 import time
 import unittest
+import zlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -15,8 +16,10 @@ from PIL import Image
 
 from app.core.config import settings
 from app.core.ical import parse_events
+from app.core.lamp import lamp_file
 from app.core.memory_guard import memory_guard
 from app.domain.schemas import BoxTelemetryPayload, CommandPayload
+from app.services import mbx
 from app.services.database_service import db_service
 from app.services.google_calendar_service import GoogleCalendarService
 from app.services.media_service import MediaService
@@ -370,10 +373,56 @@ class MediaTests(unittest.TestCase):
 
     def test_long_gif_keeps_its_length_and_speed(self):
         meta = MediaService._process_media_sync(gif(50, 80))  # 4 секунди
-        self.assertEqual(meta["frames"], 18)
-        self.assertAlmostEqual(meta["frames"] / meta["fps"], 4.0, delta=0.6)
+        self.assertEqual((meta["frames"], meta["fps"]), (50, 12))
         short = MediaService._process_media_sync(gif(10, 100))
         self.assertEqual((short["frames"], short["fps"]), (10, 10))
+        # Швидше, ніж устигає лампа: лишаємо кожен другий кадр, а не викидаємо їх через нерівні проміжки
+        quick = int(settings.GIF_STEP_MS * 0.6 // 10 * 10)
+        with open(lamp_file(MediaService.RAM_ANIM_PATH), "rb") as f:
+            self.assertEqual(mbx.info(f.read())[:2], (10, 100))
+        self.assertEqual(MediaService._gif_step_ms(quick, 3000), 2 * quick)
+        # Довга вміщується цілком, лише з меншою частотою
+        self.assertGreaterEqual(MediaService._gif_step_ms(50, 20000), 20000 / mbx.MAX_FRAMES)
+
+    def test_frames_of_different_length_stay_in_place(self):
+        imgs = [Image.new("RGB", (24, 24), c) for c in ((250, 0, 0), (0, 250, 0), (0, 0, 250))]
+        buf = io.BytesIO()
+        imgs[0].save(buf, "GIF", save_all=True, append_images=imgs[1:], duration=[100, 700, 200], loop=0)
+        MediaService._process_media_sync(buf.getvalue())
+        with open(lamp_file(MediaService.RAM_ANIM_PATH), "rb") as f:
+            raw = f.read()
+        seen = ["RGB"[int(a[120, 120].argmax())] for a in mbx.arrays(raw)]
+        self.assertEqual("".join(seen), "R" + "G" * 7 + "B" * 2)
+        spans = [mbx.SPAN.unpack_from(raw, 16 + i * 8) for i in range(10)]
+        self.assertEqual(len(set(spans)), 3)                       # однакові кадри не дублюються у файлі
+        self.assertEqual(spans[-1][0] + spans[-1][1], len(raw))
+
+    def test_heavy_gif_fits_the_lamp(self):
+        import numpy as np
+        rng = np.random.default_rng(1)
+        noise = [rng.integers(0, 255, (240, 240, 3), dtype=np.uint8) for _ in range(6)]
+        self.assertLessEqual(len(mbx.pack_jpeg([noise[i % 6] for i in range(mbx.MAX_FRAMES)], 66, (1, 2, 3))), mbx.MAX_BYTES)
+
+    def test_every_firmware_gets_a_format_it_reads(self):
+        r = self.client.post("/api/v5/media/upload?save_name=formats", headers=self.admin,
+                             files={"file": ("a.gif", gif(40, 100), "image/gif")})
+        name = r.json()["name"]
+        url = f"/api/v5/media/{name}.mbx"
+        try:
+            new = self.client.get(url, headers={**self.admin, "X-Gif-Format": "jpeg"}).content
+            old = self.client.get(url, headers=self.admin).content
+            self.assertEqual((new[:4], mbx.info(new)[:2]), (b"MBX6", (40, 100)))
+            self.assertEqual((old[:4], old[5], len(old)), (b"MBX5", 18, 16 + 18 * 115200))
+            self.assertAlmostEqual(old[5] / old[6], 4.0, delta=0.6)
+            for raw in (new, old):
+                self.assertEqual(int.from_bytes(raw[12:16], "little"), zlib.crc32(raw[16:]))
+            # Гіфка, збережена ще старим сервером, для нової прошивки стискається
+            again = mbx.for_lamp(old, True)
+            self.assertEqual((again[:4], again[5]), (b"MBX6", 18))
+            for path in ("thumb", "preview"):
+                self.assertEqual(self.client.get(f"/api/v5/media/{path}/{name}", headers=self.admin).status_code, 200)
+        finally:
+            self.client.delete(f"/api/v5/media/{name}", headers=self.admin)
 
     def test_nameless_screensaver_survives_restart(self):
         r = self.client.post("/api/v5/media/upload?set_as_saver=true", headers=self.admin,

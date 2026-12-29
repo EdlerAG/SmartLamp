@@ -104,8 +104,7 @@ class Settings:
     # Ліміти для 1GB RAM VPS (default_16MB.csv OTA слот = рівно 3 МБ)
     MAX_FW_SIZE: int = 3 * 1024 * 1024
     MAX_STORAGE_BYTES: int = int(os.getenv("MAX_STORAGE_MB", "150")) * 1024 * 1024
-    GIF_MAX_FRAMES: int = int(os.getenv("GIF_MAX_FRAMES", "36"))
-    GIF_DEFAULT_FPS: int = int(os.getenv("GIF_DEFAULT_FPS", "15"))
+    GIF_STEP_MS: int = int(os.getenv("GIF_STEP_MS", "50"))   # найменший крок між кадрами гіфки, який устигає лампа
 
 
 settings = Settings()
