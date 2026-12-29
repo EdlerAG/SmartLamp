@@ -1,4 +1,4 @@
-"""Сторінки «Приватність» та «Умови»: їх вимагають Google і Spotify для входу через свої акаунти."""
+"""Відкриті сторінки «Про лампу», «Приватність» та «Умови»: їх вимагають Google і Spotify для входу через свої акаунти."""
 
 _PAGE = """<!DOCTYPE html>
 <html lang="uk">
@@ -28,12 +28,40 @@ a { color: #eec48f; }
 <body>
 <main>
 <h1>%(title)s</h1>
-<p class="date">MagicBox, оновлено 25 грудня 2026 року</p>
+<p class="date">MagicBox, оновлено 29 грудня 2026 року</p>
 %(body)s
 <a class="back" href="/">Відкрити студію</a>
+<p class="date"><a href="/about">Про лампу</a>, <a href="/privacy">приватність</a>, <a href="/terms">умови</a></p>
 </main>
 </body>
 </html>"""
+
+ABOUT_HTML = _PAGE % {"title": "MagicBox, домашня лампа з екраном", "body": """
+<p>MagicBox показує на круглому екрані годинник, погоду в кімнаті, музику, що грає, і найближчу справу з календаря.
+Керувати лампою можна зі студії в браузері та через Telegram-бота.</p>
+
+<h2>Що вона вміє</h2>
+<ul>
+<li><b>Годинник і кімната:</b> час, температура, вологість і тиск.</li>
+<li><b>Музика:</b> обкладинка й назва пісні зі Spotify, пауза та перемикання.</li>
+<li><b>Календар:</b> найближча подія на екрані та список справ у студії.</li>
+<li><b>Повідомлення:</b> тексти, гіфки й голосові від близьких.</li>
+</ul>
+
+<h2>Навіщо доступ до Google Календаря</h2>
+<p>Підключати календар не обов'язково. Якщо ти його підключиш, MagicBox читає назву й час майбутніх подій твого
+основного календаря, щоб показати їх на лампі, у студії та в боті. Додає або видаляє подію MagicBox лише на твою
+команду. Докладніше в <a href="/privacy">політиці конфіденційності</a>.</p>
+
+<section lang="en">
+<h2>In English</h2>
+<p>MagicBox is a home lamp with a round screen. It shows the time, the room climate, the song playing on Spotify and the
+next event from your calendar. You control it from a web studio and a Telegram bot.</p>
+<p>Connecting Google Calendar is optional. MagicBox reads the titles and times of upcoming events in your primary
+calendar to show them on the lamp, in the studio and in the bot. It adds or deletes an event only when you do so in the
+studio or the bot. See the <a href="/privacy">privacy policy</a>.</p>
+</section>
+"""}
 
 PRIVACY_POLICY_HTML = _PAGE % {"title": "Політика конфіденційності", "body": """
 <h2>Коротко</h2>
@@ -60,7 +88,18 @@ PRIVACY_POLICY_HTML = _PAGE % {"title": "Політика конфіденцій
 <li><b>Deezer:</b> назва пісні, щоб дізнатися її темп.</li>
 <li><b>Сповіщення в браузері,</b> якщо їх увімкнено: через службу твого браузера, у зашифрованому вигляді.</li>
 </ul>
-<p>Події з Google Календаря нікому з них не передаються, крім нагадувань, які бот надсилає тобі в Telegram.</p>
+<p>Події з Google Календаря отримує лише Telegram, решта сервісів їх не бачить.</p>
+
+<h2>Дані Google Календаря</h2>
+<ul>
+<li><b>Доступ:</b> події твоїх власних календарів. MagicBox користується лише основним і бере з нього назву, дату й час
+майбутніх подій.</li>
+<li><b>Для чого:</b> показати їх на лампі, у студії та в боті, а також додати чи видалити подію на твою команду.</li>
+<li><b>Зберігання:</b> події, прочитані з Google, тримаються в пам'яті сервера й оновлюються кожні кілька хвилин. Події, які ти
+створюєш у MagicBox, записуються і в його базу. Ключ доступу зберігається зашифрованим, доки ти не відключиш календар.</li>
+<li><b>Інші сервіси:</b> події отримує лише Telegram, коли календар відкривають у боті. Для реклами, продажу чи навчання
+штучного інтелекту ці дані не використовуються.</li>
+</ul>
 
 <h2>Доступ до Google та Spotify</h2>
 <p>Підключати їх не обов'язково. Вхід відбувається на їхніх сторінках, пароля MagicBox не бачить, а ключі доступу
@@ -75,6 +114,24 @@ PRIVACY_POLICY_HTML = _PAGE % {"title": "Політика конфіденцій
 <a href="https://www.spotify.com/account/apps/">Spotify</a>.</li>
 <li>Команда /reset у боті відключає ці акаунти або стирає всі дані разом із прив'язкою лампи.</li>
 </ul>
+
+<section lang="en">
+<h2>Google Calendar data, in English</h2>
+<ul>
+<li><b>Access:</b> events on calendars you own. MagicBox uses only your primary calendar and takes the title, date and
+time of upcoming events.</li>
+<li><b>Use:</b> to show them on the lamp, in the studio and in the bot, and to add or delete an event when you ask.</li>
+<li><b>Storage:</b> events read from Google stay in server memory and refresh every few minutes. Events you create in
+MagicBox are also saved in its database. The access token is stored encrypted until you disconnect the calendar.</li>
+<li><b>Sharing:</b> the only other service that receives events is Telegram, when the calendar is opened in the bot. The
+data is not sold or used for advertising or to train AI.</li>
+<li><b>Deletion:</b> disconnect the calendar in the studio, or revoke access in your
+<a href="https://myaccount.google.com/permissions">Google account</a>.</li>
+</ul>
+<p>MagicBox's use of information received from Google APIs adheres to the
+<a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
+including the Limited Use requirements.</p>
+</section>
 """}
 
 TERMS_OF_SERVICE_HTML = _PAGE % {"title": "Умови використання", "body": """

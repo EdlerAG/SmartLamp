@@ -64,7 +64,7 @@ from app.services.server_updater import server_updater
 from app.services.setup_service import setup_service
 from app.web.notice_html import notice_page
 from app.web.portal_html import PORTAL_HTML
-from app.web.legal_html import PRIVACY_POLICY_HTML, TERMS_OF_SERVICE_HTML
+from app.web.legal_html import ABOUT_HTML, PRIVACY_POLICY_HTML, TERMS_OF_SERVICE_HTML
 
 router = APIRouter(tags=["Web Studio & Remote Control v5.0"])
 
@@ -86,6 +86,15 @@ async def serve_web_studio(request: Request):
             "Pragma": "no-cache",
             "Expires": "0",
         },
+    )
+
+
+@router.api_route("/about", methods=["GET", "HEAD"], response_class=HTMLResponse, include_in_schema=False)
+async def serve_about():
+    """Відкрита сторінка про лампу: Google вимагає опис додатка, доступний без входу."""
+    return HTMLResponse(
+        content=ABOUT_HTML,
+        headers={"Cache-Control": "public, max-age=3600"},
     )
 
 

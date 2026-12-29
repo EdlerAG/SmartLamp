@@ -28,6 +28,11 @@ class TestOnboardingStage1(unittest.TestCase):
         self.assertIn("Політика конфіденційності", res_priv.text)
         self.assertIn("MagicBox", res_priv.text)
 
+        res_about = self.client.get("/about")
+        self.assertEqual(res_about.status_code, 200)
+        self.assertIn('href="/privacy"', res_about.text)
+        self.assertIn("Google Calendar", res_about.text)
+
         res_terms = self.client.get("/terms")
         self.assertEqual(res_terms.status_code, 200)
         self.assertIn("text/html", res_terms.headers.get("content-type", ""))

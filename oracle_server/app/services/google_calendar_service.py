@@ -75,7 +75,7 @@ class GoogleCalendarService:
     AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
     TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
     CALENDAR_API = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
-    SCOPES = "https://www.googleapis.com/auth/calendar.events"
+    SCOPES = "https://www.googleapis.com/auth/calendar.events.owned"  # лише власні календарі: вужчого для запису подій немає
 
     @property
     def client_id(self) -> str:
