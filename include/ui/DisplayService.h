@@ -2,13 +2,13 @@
 #include "ui/DisplayDriver.h"
 #include "ui/FramePace.h"
 #include "ui/FramePusher.h"
+#include "ui/GifReel.h"
 #include "ui/ScreenRenderer.h"
 #include "ui/SongArt.h"
 #include "ui/SongSwitch.h"
 #include "core/IService.h"
 #include "core/AppState.h"
 #include "core/StorageService.h"
-#include "utils/Crc32.h"
 
 class DisplayService : public IService {
 private:
@@ -48,46 +48,66 @@ private:
 
     // Наступний кадр гіфки чи світіння готується між кадрами, по кілька рядків: без ривка навантаження щоразу, як настає його час
     struct Ahead {
-        const uint16_t* src = nullptr;                              // кадр гіфки
+        GifReel::Picture pic;                                       // кадр гіфки
         bool glow = false;                                          // або світіння годинника
         int  rows = 0;                                              // стільки рядків уже на полотні
     } ahead;
     uint32_t glow_text = 0;                                         // який текст стоїть поверх світіння
 
-    bool preparing() const { return (ahead.src || ahead.glow) && ahead.rows < Gfx::W; }
+    bool preparing() const { return (ahead.pic || ahead.glow) && ahead.rows < Gfx::W; }
 
     void prepareAhead(int rows) {
         uint16_t* px = (uint16_t*)canvas.getBuffer();
         if (!px || !preparing()) return;
         const int to = min(Gfx::W, ahead.rows + rows);
         if (ahead.glow) Gfx::auraUnder(px, lastPage(), glow_map, ahead.rows, to);
-        else memcpy(px + ahead.rows * Gfx::W, ahead.src + ahead.rows * Gfx::W, (size_t)(to - ahead.rows) * Gfx::W * 2);
+        else memcpy(px + ahead.rows * Gfx::W, ahead.pic.px + ahead.rows * Gfx::W, (size_t)(to - ahead.rows) * Gfx::W * 2);
         ahead.rows = to;
     }
 
-    static const uint16_t* gifFrame(const uint8_t* buf, uint8_t i) { return (const uint16_t*)(buf + sizeof(MbxHeader) + (size_t)i * Config::FRAME_BYTES_RGB565); }
+    GifReel          reel;
+    GifReel::Picture gif_next;                                      // кадр гіфки, який піде наступним
+    uint32_t         gif_seen_ms = 0;                               // коли гіфку востаннє малювали
+    uint8_t          gif_step_ms = 66;
 
     // Кладе на полотно кадр гіфки, який має йти зараз. Повертає наступний, щоб готувати його заздалегідь
-    const uint16_t* playGif(const uint8_t* buf, uint8_t frames, uint8_t fps, uint32_t now, uint32_t& tick, uint8_t& cur) {
-        if (!buf || frames == 0 || !canvas.getBuffer()) return nullptr;
+    GifReel::Picture playGif(const uint8_t* buf, uint32_t now, uint32_t& tick, uint8_t& cur) {
+        if (!buf || !canvas.getBuffer()) return {};
+        const MbxFile film(buf);
+        const uint8_t frames = film.frames();
+        if (frames == 0) return {};                                 // файл саме почали переписувати
+        gif_step_ms = film.stepMs();
+        gif_seen_ms = now;
+        if (cur >= frames) cur = 0;
+        const uint8_t next = (cur + 1) % frames;
         if (frames > 1) {
             // Рахуємо від розкладу, а не від цього кадру: інакше запізнення на мілісекунду пропускало кадр гіфки
-            const int32_t delay_ms = 1000 / (fps > 0 ? fps : 12), waited = (int32_t)(now - tick);
-            if (waited + 4 >= delay_ms) {
-                tick = waited < 2 * delay_ms ? tick + delay_ms : now;
-                cur = (cur + 1) % frames;
+            const int32_t step = gif_step_ms, waited = (int32_t)(now - tick);
+            if (waited + 4 >= step) {
+                if (reel.await(buf, next, 12)) {
+                    tick = waited < 2 * step ? tick + step : now;
+                    cur = next;
+                } else if (reel.late < 65535) {
+                    reel.late = reel.late + 1;                      // не встигли розпакувати: ще один крок стоїть попередній
+                }
             }
         }
-        if (cur >= frames) cur = 0;
-        const uint16_t* src = gifFrame(buf, cur);
-        if (ahead.src != src || pace.wasForced()) {                 // готували не той кадр або гіфку щойно замінили
+        GifReel::Picture pic = reel.want(buf, cur);
+        if (!pic) pic = reel.await(buf, cur, 150);                  // найперший кадр
+        if (!pic) {
+            memcpy(canvas.getBuffer(), lastPage(), Config::FRAME_BYTES_RGB565);
+            return {};
+        }
+        if (!(ahead.pic == pic) || pace.wasForced()) {              // готували не той кадр або гіфку щойно замінили
             ahead = Ahead();
-            ahead.src = src;
+            ahead.pic = pic;
         }
         prepareAhead(Gfx::W);
-        return frames > 1 ? gifFrame(buf, (cur + 1) % frames) : nullptr;
+        return frames > 1 ? reel.look(buf, (cur + 1) % frames) : GifReel::Picture();
     }
-    const uint16_t* gif_next = nullptr;
+
+    // Чи замала для гіфки спокійна частота процесора
+    bool gifNeedsSpeed() const { return AppState::ago(millis(), gif_seen_ms) < 1000 && reel.mhzFor(gif_step_ms) > 160; }
 
     SongArt                    song_art;
     ScreenRenderer::CoverStage cover_stage;
@@ -124,6 +144,8 @@ private:
         state.frame_push_us10 = (uint16_t)min<uint32_t>(pusher.push_us / 10U, 60000U);
         state.frame_gap_ms = max((uint32_t)state.frame_gap_ms, pusher.takeWorstGapMs());
         state.frame_stalls = pusher.stalls;
+        state.gif_decode_us10 = (uint16_t)min<uint32_t>(reel.decodeUs() / 10U, 60000U);
+        state.gif_late = reel.late;
     }
 
     static uint16_t* newPage() {
@@ -149,9 +171,13 @@ public:
     DisplayService(AppState& st) : state(st) {}
 
     SongArt& songArt() { return song_art; }
-    uint32_t pusherStackFree() const { return pusher.stackFree(); }
+    uint32_t drawStackFree() const { return reel.stackFree() ? min(pusher.stackFree(), reel.stackFree()) : pusher.stackFree(); }
 
     const char* getName() const override { return "Display"; }
+
+    // Поки файл гіфки переписують, розпаковка його не чіпає
+    void closeGif(const uint8_t* file) { reel.close(file); }
+    void admitGif() { reel.admit(); }
 
     void resetAnimationFrames() {
         cur_anim_frame = 0;
@@ -162,30 +188,16 @@ public:
 
     void loadScreensaverFromFs(StorageService& storage) {
         if (!state.psram_saver_buf) return;
-        size_t bytes_read = storage.loadSaverFile(state.psram_saver_buf, sizeof(MbxHeader) + 18 * Config::FRAME_BYTES_RGB565);
-        if (bytes_read >= sizeof(MbxHeader)) {
-            MbxHeader* hdr = (MbxHeader*)state.psram_saver_buf;
-            size_t required_bytes = sizeof(MbxHeader) + ((size_t)hdr->num_frames * Config::FRAME_BYTES_RGB565);
-            if (memcmp(hdr->magic, "MBX5", 4) == 0 && hdr->num_frames > 0 && hdr->num_frames <= 18 && bytes_read >= required_bytes) {
-                // Перевірка цілісності CRC32 збереженої заставки у LittleFS
-                if (hdr->crc32 != 0 && bytes_read > sizeof(MbxHeader)) {
-                    uint32_t calc_crc = Crc32::calculate(state.psram_saver_buf + sizeof(MbxHeader), bytes_read - sizeof(MbxHeader));
-                    if (calc_crc != hdr->crc32) {
-                        state.saver_loaded = false;
-                        state.saver_num_frames = 0;
-                        return;
-                    }
-                }
-                state.saver_num_frames = hdr->num_frames;
-                state.saver_fps        = hdr->fps > 0 ? hdr->fps : 12;
-                state.saver_crc        = hdr->crc32;
-                state.saver_buf_size   = bytes_read;
-                state.saver_loaded     = true;
-                return;
-            }
+        const size_t len = storage.loadSaverFile(state.psram_saver_buf, Config::MBX_MAX_BYTES);
+        const MbxFile film(state.psram_saver_buf);
+        const bool ok = film.valid(len);
+        state.saver_num_frames = ok ? film.frames() : 0;
+        if (ok) {
+            state.saver_step_ms  = film.stepMs();
+            state.saver_crc      = film.head().crc32;
+            state.saver_buf_size = len;
         }
-        state.saver_loaded = false;
-        state.saver_num_frames = 0;
+        state.saver_loaded = ok;
     }
 
     // Режим порятунку: лише те, без чого не показати кілька рядків. Решту сервісів у ньому не запущено
@@ -313,7 +325,7 @@ public:
     // Повна частота потрібна, коли екран справді рухається або лампи щойно торкнулися. Поки він спить, грати може що завгодно
     bool isHighFpsNeeded() const {
         if (state.btn_l_pressed || state.btn_t_pressed || state.btn_r_pressed || state.ota_in_progress) return true;
-        return applied_lcd_brt != 0 && (pace.moving() || state.slide_active || state.isActiveWithin(millis(), 3000));
+        return applied_lcd_brt != 0 && (pace.moving() || state.slide_active || gifNeedsSpeed() || state.isActiveWithin(millis(), 3000));
     }
 
     // Скільки можна відпочити до наступного кадру. Кнопки не чекають довше за 15 мс
@@ -351,8 +363,8 @@ public:
                 // Поки нова гіфка завантажується у psram_anim_buf, далі грає збережена
                 const bool saver = state.saver_loaded && state.saver_num_frames > 0;
                 const bool anim  = !saver && !state.canvas_loading && state.anim_frames_count > 0;
-                if (saver)     gif_next = playGif(state.psram_saver_buf, state.saver_num_frames, state.saver_fps, now, last_saver_tick_ms, cur_saver_frame);
-                else if (anim) gif_next = playGif(state.psram_anim_buf, state.anim_frames_count, state.anim_fps, now, last_anim_tick_ms, cur_anim_frame);
+                if (saver)     gif_next = playGif(state.psram_saver_buf, now, last_saver_tick_ms, cur_saver_frame);
+                else if (anim) gif_next = playGif(state.psram_anim_buf, now, last_anim_tick_ms, cur_anim_frame);
                 ScreenRenderer::drawLivingGif(canvas, state, now, saver || anim);
                 break;
             }
@@ -373,7 +385,7 @@ public:
             prepareAhead(max<int>(10, 240 * 4 / every + 1));        // цикл заходить сюди кожні 3 мс: до свого часу кадр готовий
             return;
         }
-        gif_next = nullptr;
+        gif_next = {};
 
         // Плавний перехід між екранами
         if (state.slide_active) {
@@ -415,7 +427,7 @@ public:
             Gfx::auraMix(glow.center, glow.edge);
             ahead.glow = true;
         } else if (gif_next && shown) {
-            ahead.src = gif_next;
+            ahead.pic = gif_next;
         }
         countFrames(now);
     }
@@ -593,7 +605,7 @@ public:
             if (!due(now, every)) {
                 prepareAhead(max<int>(10, 240 * 4 / every + 1));
             } else {
-                gif_next = playGif(state.psram_anim_buf, state.anim_frames_count, state.anim_fps, now, last_anim_tick_ms, cur_anim_frame);
+                gif_next = playGif(state.psram_anim_buf, now, last_anim_tick_ms, cur_anim_frame);
 
                 static const Gfx::Ring s_media_ring(Gfx::CX, Gfx::CY, 118.0f, 3.0f);
                 s_media_ring.fill(canvas, Gfx::pack(state.ambi_r, state.ambi_g, state.ambi_b));
@@ -603,7 +615,7 @@ public:
                 if (state.isHudActive(now)) Gfx::dim(canvas, 12);
                 ScreenRenderer::drawHudToast(canvas, state, now);
 
-                if (pushCanvas()) ahead.src = gif_next;
+                if (pushCanvas()) ahead.pic = gif_next;
             }
             return;
         } else if (state.anim_frames_count > 0 && !state.canvas_loading && state.media_expire_ms > 0 && (int32_t)(now - state.media_expire_ms) >= 0) {

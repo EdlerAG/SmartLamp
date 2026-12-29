@@ -1,0 +1,10 @@
+{
+  "name": "esp_new_jpeg",
+  "version": "1.0.2",
+  "description": "Розпаковує JPEG прискореними командами ESP32-S3. Готова бібліотека Espressif, лише розпакувальник: https://components.espressif.com/components/espressif/esp_new_jpeg",
+  "repository": { "type": "git", "url": "https://github.com/espressif/esp-adf-libs.git" },
+  "license": "LicenseRef-Espressif-MIT",
+  "frameworks": "*",
+  "platforms": "espressif32",
+  "build": { "flags": ["-Lsrc/esp32s3", "-lesp_new_jpeg"] }
+}

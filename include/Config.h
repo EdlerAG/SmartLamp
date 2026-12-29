@@ -11,7 +11,7 @@ constexpr auto constrain(A a, L low, H high) -> typename std::decay<decltype(a <
 }
 
 #ifndef SMARTLAMP_FW_VERSION
-#define SMARTLAMP_FW_VERSION "v8.4.8-Sovereign"
+#define SMARTLAMP_FW_VERSION "v8.4.9-Sovereign"
 #endif
 
 namespace Config {
@@ -31,8 +31,10 @@ namespace Config {
     constexpr uint32_t ORACLE_SYNC_MS      = 250;
 
     // Параметри анімаційного рушія PSRAM (8 MB OPI PSRAM)
-    constexpr uint8_t  MBX_MAX_FRAMES      = 36;    // До 36 кадрів 240x240 RGB565
     constexpr size_t   FRAME_BYTES_RGB565  = 240 * 240 * 2; // 115200 байт
+    constexpr size_t   MBX_MAX_RAW         = 18;           // кадрів без стиснення
+    constexpr size_t   MBX_MAX_BYTES       = 16 + MBX_MAX_RAW * FRAME_BYTES_RGB565; // у JPEG сюди влазить довга гіфка
+    constexpr size_t   SAVER_FILE_MAX      = 1572864;       // стільки з неї переживає перезапуск
 
     // Параметри Spotify Vinyl Deck
     constexpr uint8_t  VINYL_DIAMETER      = 136;   // Діаметр круглої вінілової платівки

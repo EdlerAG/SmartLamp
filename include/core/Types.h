@@ -94,11 +94,11 @@ enum NotifyLedType : uint8_t {
 
 // Заголовок бінарного пакета анімації .mbx (рівно 16 байт)
 struct __attribute__((packed)) MbxHeader {
-    char     magic[4];    // "MBX5"
-    uint8_t  version;     // 5
-    uint8_t  num_frames;  // 1..36
-    uint8_t  fps;         // 6..25
-    uint8_t  reserved0;
+    char     magic[4];    // "MBX5" або "MBX6", див. MbxFile.h
+    uint8_t  version;     // 5 або 6
+    uint8_t  num_frames;
+    uint8_t  fps;
+    uint8_t  step_ms;     // лише MBX6: точний крок між кадрами
     uint8_t  ambi_r;
     uint8_t  ambi_g;
     uint8_t  ambi_b;

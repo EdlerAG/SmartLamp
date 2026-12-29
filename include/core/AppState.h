@@ -224,11 +224,11 @@ struct AppState {
     std::atomic<bool> ui_force_dirty{true};
 
     // --- МУЛЬТИКАДРОВИЙ ПРОГРАВАЧ ГІФОК ТА НАЛІПОК У PSRAM (v4.5) ---
-    uint8_t*          psram_anim_buf        = nullptr; // Буфер під активні стріми (до 36 кадрів)
-    uint8_t*          psram_saver_buf       = nullptr; // Окремий буфер під постійну заставку LittleFS
+    uint8_t*          psram_anim_buf        = nullptr; // Файл .mbx, який прийшов останнім
+    uint8_t*          psram_saver_buf       = nullptr; // Файл .mbx постійної заставки, він же лежить у LittleFS
     uint8_t*          shared_canvas_buf     = nullptr;
     volatile uint8_t  anim_frames_count     = 0;
-    volatile uint8_t  anim_fps              = 15;
+    volatile uint8_t  anim_step_ms          = 66;      // крок між кадрами
     volatile uint32_t media_expire_ms       = 0;       // 0: постійно; >0: час завершення за таймером
     volatile bool     stop_media_requested  = false;
     volatile bool     canvas_loading        = false;
@@ -236,7 +236,7 @@ struct AppState {
     // Постійна GIF-Заставка (Вікно 2)
     volatile uint32_t saver_crc             = 0;
     volatile uint8_t  saver_num_frames      = 0;
-    volatile uint8_t  saver_fps             = 12;
+    volatile uint8_t  saver_step_ms         = 66;
     volatile size_t   saver_buf_size        = 0;
     volatile bool     saver_loaded          = false;
     volatile bool     saver_show_clock      = true;
@@ -363,6 +363,8 @@ struct AppState {
     volatile uint8_t  frame_fps             = 0;
     volatile uint16_t frame_gap_ms          = 0;    // найдовша пауза між кадрами від попереднього звіту
     volatile uint16_t frame_stalls          = 0;    // скільки разів передача кадру не встигла й кадр пропущено
+    volatile uint16_t gif_decode_us10       = 0;       // розпаковка кадру гіфки, десятки мкс
+    volatile uint16_t gif_late              = 0;       // скільки разів вона не встигла
     volatile uint32_t frame_ms              = 0;    // розклад кадру, за яким крутиться платівка; 0: розкладу немає
     char              boot_log[17]          = "";   // останні запуски, див. BootJournal
     volatile uint8_t  music_fps             = 30;   // кадрів за секунду, поки крутиться платівка: 30, 45 або 60
@@ -558,10 +560,10 @@ struct AppState {
         last_net_activity_ms  = now;
         boot_splash_start_ms  = now;
 
-        // Виділяємо буфери у 8 MB PSRAM з урахуванням заголовка MbxHeader
+        // Обидва файли .mbx лежать у PSRAM цілком
         if (psramFound()) {
-            psram_anim_buf  = (uint8_t*)ps_malloc(sizeof(MbxHeader) + Config::MBX_MAX_FRAMES * Config::FRAME_BYTES_RGB565);
-            psram_saver_buf = (uint8_t*)ps_malloc(sizeof(MbxHeader) + 18 * Config::FRAME_BYTES_RGB565); // До 18 кадрів постійної заставки (~2.0 MB)
+            psram_anim_buf  = (uint8_t*)ps_malloc(Config::MBX_MAX_BYTES);
+            psram_saver_buf = (uint8_t*)ps_malloc(Config::MBX_MAX_BYTES);
         }
 
         strncpy(oracle_url, Config::ORACLE_SERVER_URL, sizeof(oracle_url) - 1);
@@ -605,10 +607,10 @@ struct AppState {
         return true;
     }
 
-    void activateCustomAnimation(uint8_t frames, uint8_t fps, uint8_t r, uint8_t g, uint8_t b, uint32_t duration_ms = 0) {
+    void activateCustomAnimation(uint8_t frames, uint8_t step_ms, uint8_t r, uint8_t g, uint8_t b, uint32_t duration_ms = 0) {
         portENTER_CRITICAL(&mux);
-        anim_frames_count     = constrain(frames, (uint8_t)1, Config::MBX_MAX_FRAMES);
-        anim_fps              = constrain(fps, (uint8_t)4, (uint8_t)30);
+        anim_frames_count     = frames;
+        anim_step_ms          = step_ms;
         ambi_r                = r;
         ambi_g                = g;
         ambi_b                = b;

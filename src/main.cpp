@@ -496,7 +496,7 @@ void loop() {
         if (s_netTaskHandle)   appState.stk_net   = (uint32_t)uxTaskGetStackHighWaterMark(s_netTaskHandle);
         if (s_cloudTaskHandle) appState.stk_cloud = (uint32_t)uxTaskGetStackHighWaterMark(s_cloudTaskHandle);
         if (s_ledTaskHandle)   appState.stk_led   = (uint32_t)uxTaskGetStackHighWaterMark(s_ledTaskHandle);
-        appState.stk_push = displayService.pusherStackFree();
+        appState.stk_push = displayService.drawStackFree();
     }
     core1FastServices.tickAll();
     processEvents();

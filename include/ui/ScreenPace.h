@@ -69,9 +69,9 @@ public:
             }
             case SCREEN_LIVING_GIF: {
                 const bool saver = s.saver_loaded && s.saver_num_frames > 0;
-                const uint8_t frames = saver ? s.saver_num_frames : s.anim_frames_count, fps = saver ? s.saver_fps : s.anim_fps;
+                const uint8_t frames = saver ? s.saver_num_frames : s.anim_frames_count;
                 if (frames == 0) return 50;                         // годинник зі стрілками: секундна пливе
-                return frames == 1 ? 1000 : 1000 / (fps ? fps : 12);
+                return frames == 1 ? 1000 : saver ? s.saver_step_ms : s.anim_step_ms;
             }
             case SCREEN_SMART_HUB:
                 if (s.tg_unread) return pulsing(s, now) ? 50 : 500;
@@ -100,6 +100,6 @@ public:
     // Фото чи гіфка з Telegram
     static uint32_t media(const AppState& s, uint32_t now) {
         if (s.isHudActive(now)) return 33;
-        return s.anim_frames_count > 1 ? 1000 / (s.anim_fps ? s.anim_fps : 12) : 1000;
+        return s.anim_frames_count > 1 ? s.anim_step_ms : 1000;
     }
 };

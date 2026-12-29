@@ -194,6 +194,7 @@ private:
     void introduce(HTTPClient& req) {
         req.addHeader("X-Device-Key", api_key);
         req.addHeader("X-Lamp-Id", DeviceId::chip());
+        req.addHeader("X-Gif-Format", "jpeg");                      // старішим прошивкам сервер шле кадри без стиснення
     }
 
     void adoptLampKey(const String& key) {
@@ -276,18 +277,59 @@ private:
         return raw_url;
     }
 
+    // Поки файл переписується, його ніхто не малює: ні екран, ні розпаковка
+    void openAnim() {
+        state.canvas_loading = true;
+        state.anim_frames_count = 0;
+        if (display_srv) display_srv->closeGif(state.psram_anim_buf);
+    }
+
+    void closeAnim() {
+        if (display_srv) display_srv->admitGif();
+        state.canvas_loading = false;
+    }
+
+    // Показує завантажений файл і лишає його заставкою вікна з гіфкою, зокрема й після перезапуску
+    void showAnim(size_t len) {
+        const MbxFile film(state.psram_anim_buf);
+        const MbxHeader& head = film.head();
+        const int32_t left = state.media_expire_ms > 0 ? (int32_t)(state.media_expire_ms - millis()) : 0;
+        if (display_srv) {
+            display_srv->admitGif();
+            display_srv->resetAnimationFrames();
+        }
+        state.activateCustomAnimation(film.frames(), film.stepMs(), head.ambi_r, head.ambi_g, head.ambi_b, left > 0 ? (uint32_t)left : 0);
+        state.screen_mode = SCREEN_LIVING_GIF;
+        state.ui_force_dirty = true;
+
+        if (!state.psram_saver_buf) return;
+        state.saver_loaded = false;                                 // поки копіюємо, екран малює з psram_anim_buf
+        if (display_srv) display_srv->closeGif(state.psram_saver_buf);
+        memcpy(state.psram_saver_buf, state.psram_anim_buf, len);
+        if (display_srv) display_srv->admitGif();
+        state.saver_num_frames = film.frames();
+        state.saver_step_ms    = film.stepMs();
+        state.saver_crc        = head.crc32;
+        state.saver_buf_size   = len;
+        state.saver_loaded     = true;
+        if (storage_srv && len <= Config::SAVER_FILE_MAX) {
+            storage_srv->saveSaverFile(state.psram_saver_buf, len);
+            storage_srv->setSaverCrc(head.crc32);
+        }
+    }
+
     bool downloadRgb565ToCanvas(const String& raw_url) {
         if (!state.psram_anim_buf || !state.wifi_connected) return false;
         constexpr size_t FRAME = Config::FRAME_BYTES_RGB565;
         uint8_t* target_ptr = state.psram_anim_buf + sizeof(MbxHeader);
-        state.canvas_loading = true;
+        openAnim();
         const bool got = download(normalizeMediaUrl(raw_url), 6000, [&](HTTPClient& req) {
             const int len = req.getSize();
             return (len <= 0 || len == (int)FRAME) && readExactly(req, target_ptr, FRAME, 6000);
         });
-
         if (got) {
             MbxHeader* hdr = (MbxHeader*)state.psram_anim_buf;
+            *hdr = MbxHeader();
             memcpy(hdr->magic, "MBX5", 4);
             hdr->version = 5;
             hdr->num_frames = 1;
@@ -295,109 +337,28 @@ private:
             hdr->ambi_r = state.ambi_r;
             hdr->ambi_g = state.ambi_g;
             hdr->ambi_b = state.ambi_b;
-            hdr->crc32 = Crc32::calculate(target_ptr, 115200);
-            uint32_t now_ms = millis();
-            int32_t rem_ms = (state.media_expire_ms > 0) ? (int32_t)(state.media_expire_ms - now_ms) : 0;
-            uint32_t dur = (rem_ms > 0) ? (uint32_t)rem_ms : 0;
-            if (display_srv) display_srv->resetAnimationFrames();
-            state.activateCustomAnimation(1, 1, state.ambi_r, state.ambi_g, state.ambi_b, dur);
-            state.screen_mode = SCREEN_LIVING_GIF;
-            state.ui_force_dirty = true;
-            state.canvas_loading = false;
-
-            if (state.psram_saver_buf) {
-                state.saver_loaded = false;                         // поки копіюємо, екран малює з psram_anim_buf
-                size_t cpy_len = sizeof(MbxHeader) + 115200;
-                memcpy(state.psram_saver_buf, state.psram_anim_buf, cpy_len);
-                state.saver_num_frames = 1;
-                state.saver_fps        = 1;
-                state.saver_crc        = 0;
-                state.saver_buf_size   = cpy_len;
-                state.saver_loaded     = true;
-                if (storage_srv && cpy_len <= 1572864) {
-                    storage_srv->saveSaverFile(state.psram_anim_buf, cpy_len);
-                    storage_srv->setSaverCrc(0);
-                }
-            }
-            return true;
+            hdr->crc32 = Crc32::calculate(target_ptr, FRAME);
+            showAnim(sizeof(MbxHeader) + FRAME);
         }
-        state.canvas_loading = false;
-        return false;
+        closeAnim();
+        return got;
     }
 
     bool downloadMbxAnimation(const String& raw_url) {
         if (!state.psram_anim_buf || !state.wifi_connected) return false;
-        // Поки файл завантажується, Core 1 не малює з psram_anim_buf: інакше кадри накладалися б
-        state.canvas_loading = true;
+        openAnim();
         size_t total_read = 0;
         download(normalizeMediaUrl(raw_url), 10000, [&](HTTPClient& req) {
             const int len = req.getSize();
-            constexpr size_t MAX_LEN = sizeof(MbxHeader) + Config::MBX_MAX_FRAMES * Config::FRAME_BYTES_RGB565;
-            if (len < (int)sizeof(MbxHeader) || len > (int)MAX_LEN) return false;
+            if (len < (int)sizeof(MbxHeader) || len > (int)Config::MBX_MAX_BYTES) return false;
             if (readExactly(req, state.psram_anim_buf, (size_t)len, 45000)) total_read = (size_t)len;
             return total_read > 0;
         });
 
-        if (total_read >= sizeof(MbxHeader)) {
-            MbxHeader* hdr = (MbxHeader*)state.psram_anim_buf;
-            if (memcmp(hdr->magic, "MBX5", 4) == 0 && hdr->num_frames > 0) {
-                // Захист від битих кадрів: перевірка контрольної суми CRC32
-                if (hdr->crc32 != 0 && total_read > sizeof(MbxHeader)) {
-                    esp_task_wdt_reset();
-                    uint32_t calc_crc = Crc32::calculate(state.psram_anim_buf + sizeof(MbxHeader), total_read - sizeof(MbxHeader));
-                    esp_task_wdt_reset();
-                    if (calc_crc != hdr->crc32) {
-                        state.canvas_loading = false;
-                        return false;
-                    }
-                }
-                uint32_t now_m = millis();
-                uint32_t dur = (state.media_expire_ms > 0 && (int32_t)(state.media_expire_ms - now_m) > 0) ? (state.media_expire_ms - now_m) : 0;
-                if (display_srv) display_srv->resetAnimationFrames();
-                state.activateCustomAnimation(hdr->num_frames, hdr->fps, hdr->ambi_r, hdr->ambi_g, hdr->ambi_b, dur);
-                state.screen_mode = SCREEN_LIVING_GIF;
-                state.ui_force_dirty = true;
-
-                // Завжди зберігаємо активну анімацію як заставку для Вікна 2 (SCREEN_LIVING_GIF) у PSRAM
-                if (state.psram_saver_buf) {
-                    state.saver_loaded = false;
-                    uint8_t save_frames = min((uint8_t)hdr->num_frames, (uint8_t)18);
-                    size_t cpy_len = sizeof(MbxHeader) + (size_t)save_frames * Config::FRAME_BYTES_RGB565;
-                    if (total_read < cpy_len) cpy_len = total_read;
-                    memcpy(state.psram_saver_buf, state.psram_anim_buf, cpy_len);
-
-                    MbxHeader* s_hdr = (MbxHeader*)state.psram_saver_buf;
-                    s_hdr->num_frames = save_frames;
-                    s_hdr->crc32 = Crc32::calculate(state.psram_saver_buf + sizeof(MbxHeader), cpy_len - sizeof(MbxHeader));
-
-                    state.saver_num_frames = save_frames;
-                    state.saver_fps        = hdr->fps;
-                    state.saver_crc        = s_hdr->crc32;
-                    state.saver_buf_size   = cpy_len;
-
-                    // Зберігаємо до 10 кадрів у LittleFS (поки saver_loaded == false, Core 1 буфер не читає!)
-                    if (storage_srv) {
-                        uint8_t fs_frames = min((uint8_t)save_frames, (uint8_t)10);
-                        size_t fs_len = sizeof(MbxHeader) + (size_t)fs_frames * Config::FRAME_BYTES_RGB565;
-                        if (cpy_len < fs_len) fs_len = cpy_len;
-
-                        MbxHeader orig_hdr = *s_hdr;
-                        s_hdr->num_frames = fs_frames;
-                        s_hdr->crc32 = Crc32::calculate(state.psram_saver_buf + sizeof(MbxHeader), fs_len - sizeof(MbxHeader));
-
-                        storage_srv->saveSaverFile(state.psram_saver_buf, fs_len);
-                        storage_srv->setSaverCrc(s_hdr->crc32);
-
-                        *s_hdr = orig_hdr;
-                    }
-                    state.saver_loaded = true;
-                }
-                state.canvas_loading = false;
-                return true;
-            }
-        }
-        state.canvas_loading = false;
-        return false;
+        const bool ok = MbxFile(state.psram_anim_buf).valid(total_read);
+        if (ok) showAnim(total_read);
+        closeAnim();
+        return ok;
     }
 
     // Усе про пісню приходить одним пакетом через уже відкритий WebSocket. Окреме з'єднання (секунди на TLS
@@ -1156,7 +1117,7 @@ public:
         }
 
         // Формуємо JSON без передчасного очищення one-shot подій (очищуємо ЛИШЕ після успішної відправки!)
-        static char status_json[1792];
+        static char status_json[1920];
         bool snap_ack = state.cmd_send_tg_ack;
         uint8_t snap_sp_act = state.cmd_spotify_action;
         bool snap_alarm_off = state.alarm_dismissed;

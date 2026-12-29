@@ -95,7 +95,7 @@ private:
 
     void addControlRoutes() {
         guarded("/api/status", HTTP_GET, [this]() {
-            static char buf[1792];
+            static char buf[1920];
             CommandRouter::buildStatusJson(state, buf, sizeof(buf), false);
             sendJson(200, buf);
         });
