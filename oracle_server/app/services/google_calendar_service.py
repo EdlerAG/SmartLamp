@@ -502,11 +502,16 @@ class GoogleCalendarService:
     async def delete_event(self, event_id: str) -> bool:
         """Видаляє подію з бази та Google Calendar."""
         db_service.delete_calendar_event(event_id)
-        if self.is_linked() and self._access_token and not event_id.startswith("ev_"):
+        if self.get_link_type() == "oauth" and not event_id.startswith("ev_"):
+            # Ключ живе годину: з простроченим подія зникла б у нас, але лишилася б у Google
+            if not self._access_token or time.time() >= self._token_expires_at:
+                await self._refresh_access_token()
             try:
                 headers = {"Authorization": f"Bearer {self._access_token}"}
                 url = f"{self.CALENDAR_API}/{urllib.parse.quote(event_id, safe='')}"
-                await http_pool.get().delete(url, headers=headers, timeout=8.0)
+                res = await http_pool.get().delete(url, headers=headers, timeout=8.0)
+                if res.status_code not in (200, 204, 404, 410):
+                    logger.warning("Google Calendar refused to delete an event: HTTP %s", res.status_code)
             except Exception as e:
                 logger.warning("Failed to delete event from Google Calendar: %s", e)
 

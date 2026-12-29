@@ -458,6 +458,31 @@ class MediaTests(unittest.TestCase):
         memory_guard.recalculate_disk_usage()
 
 
+class CalendarDeleteTests(unittest.TestCase):
+    def test_expired_key_is_renewed_before_deleting(self):
+        """Ключ Google живе годину. З простроченим подія мала б зникнути і в Google, а не лише в нас."""
+        from app.services import google_calendar_service as module
+        svc = module.GoogleCalendarService()
+        svc._access_token, svc._token_expires_at = "old", time.time() - 5
+        sent = []
+
+        async def renew(_self):
+            svc._access_token, svc._token_expires_at = "fresh", time.time() + 3000
+            return True
+
+        class Http:
+            async def delete(self, url, headers=None, timeout=None):
+                sent.append((url.rsplit("/", 1)[-1], headers["Authorization"]))
+                return SimpleNamespace(status_code=204)
+
+        with patch.object(module.GoogleCalendarService, "get_link_type", return_value="oauth"), \
+                patch.object(module.GoogleCalendarService, "_refresh_access_token", renew), \
+                patch.object(module, "http_pool", SimpleNamespace(get=Http)):
+            asyncio.run(svc.delete_event("abc123"))
+            asyncio.run(svc.delete_event("ev_local_only"))
+        self.assertEqual(sent, [("abc123", "Bearer fresh")])
+
+
 class AccessAndProtocolTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
