@@ -1,4 +1,5 @@
 import subprocess
+import urllib.parse
 import re
 import os
 import sys
@@ -81,6 +82,16 @@ def update_telegram_menu_button(url: str, env_vars: dict) -> None:
             print(f"[Tunnel] Failed to update Telegram Menu Button for {chat_id}: {e}")
 
 
+TUNNEL_HOSTS = (".ngrok-free.dev", ".ngrok-free.app", ".ngrok.io", ".ngrok.app", ".lhr.life", ".localhost.run")
+
+
+def is_own_domain(url: str) -> bool:
+    """Чи вказано власну адресу: тоді тунель лишається запасним входом і її не замінює."""
+    parts = urllib.parse.urlparse(url)
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "https" and "." in host and not host.endswith(TUNNEL_HOSTS)
+
+
 def update_env_url(url: str) -> None:
     if not os.path.exists(ENV_PATH):
         print(f"[Tunnel] Warning: {ENV_PATH} not found.")
@@ -97,6 +108,10 @@ def update_env_url(url: str) -> None:
         print(f"[Tunnel] PUBLIC_SERVER_URL is already {url}. Skipping systemd restart.")
         env_vars = get_env_vars()
         update_telegram_menu_button(url, env_vars)
+        return
+
+    if is_own_domain(current_url):
+        print(f"[Tunnel] {current_url} is a permanent domain, leaving it as is.")
         return
 
     if "PUBLIC_SERVER_URL=" in content:
