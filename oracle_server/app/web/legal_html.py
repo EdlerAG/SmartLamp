@@ -97,6 +97,7 @@ PRIVACY_POLICY_HTML = _PAGE % {"title": "Політика конфіденцій
 <li><b>Для чого:</b> показати їх на лампі, у студії та в боті, а також додати чи видалити подію на твою команду.</li>
 <li><b>Зберігання:</b> події, прочитані з Google, тримаються в пам'яті сервера й оновлюються кожні кілька хвилин. Події, які ти
 створюєш у MagicBox, записуються і в його базу. Ключ доступу зберігається зашифрованим, доки ти не відключиш календар.</li>
+<li><b>Хто бачить:</b> події бачить власник календаря та адміністратор сервера, який обслуговує лампу.</li>
 <li><b>Інші сервіси:</b> події отримує лише Telegram, коли календар відкривають у боті. Для реклами, продажу чи навчання
 штучного інтелекту ці дані не використовуються.</li>
 </ul>
@@ -123,6 +124,7 @@ time of upcoming events.</li>
 <li><b>Use:</b> to show them on the lamp, in the studio and in the bot, and to add or delete an event when you ask.</li>
 <li><b>Storage:</b> events read from Google stay in server memory and refresh every few minutes. Events you create in
 MagicBox are also saved in its database. The access token is stored encrypted until you disconnect the calendar.</li>
+<li><b>Who can see it:</b> the calendar's owner and the administrator of the server that runs the lamp.</li>
 <li><b>Sharing:</b> the only other service that receives events is Telegram, when the calendar is opened in the bot. The
 data is not sold or used for advertising or to train AI.</li>
 <li><b>Deletion:</b> disconnect the calendar in the studio, or revoke access in your

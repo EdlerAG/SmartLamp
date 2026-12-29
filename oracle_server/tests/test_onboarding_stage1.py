@@ -28,6 +28,9 @@ class TestOnboardingStage1(unittest.TestCase):
         self.assertIn("Політика конфіденційності", res_priv.text)
         self.assertIn("MagicBox", res_priv.text)
 
+        self.assertIn("адміністратор сервера", res_priv.text)
+        self.assertIn("administrator of the server", res_priv.text)
+
         res_about = self.client.get("/about")
         self.assertEqual(res_about.status_code, 200)
         self.assertIn('href="/privacy"', res_about.text)
