@@ -164,10 +164,6 @@ class MediaService:
         rgb3 = [int(np.clip(c * 255.0, 0, 255)) for c in colorsys.hsv_to_rgb(h3, 0.95, 1.0)]
         return (tuple(rgb1), tuple(rgb2), tuple(rgb3))
 
-    @staticmethod
-    def _extract_ambilight_color(arr) -> Tuple[int, int, int]:
-        p, _, _ = MediaService._extract_ambilight_triad(arr)
-        return p
     @classmethod
     def _finalize_and_store_mbx(
         cls,

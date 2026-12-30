@@ -1,5 +1,4 @@
 # Файл: oracle_server/app/core/security.py
-import base64
 import hashlib
 import hmac
 import secrets
@@ -22,64 +21,10 @@ _login_failures: Dict[str, List[float]] = {}
 
 NO_LAMP_YET = "Твою лампу ще не вибрано. Наведи камеру на код на її екрані або попроси адміністратора"
 
-try:
-    from cryptography.fernet import Fernet, InvalidToken
-except ImportError:  # pragma: no cover
-    Fernet = None  # type: ignore[assignment]
-    InvalidToken = Exception  # type: ignore[assignment,misc]
-
-_ENC_PREFIX = "enc:v1:"
-
 
 def same_secret(given: str, expected: str) -> bool:
     """Порівнює за сталий час. Кодує в байти, бо compare_digest падає на кирилиці, а пароль може бути й українською."""
     return secrets.compare_digest(given.encode("utf-8", "surrogatepass"), expected.encode("utf-8", "surrogatepass"))
-
-
-def _make_fernet(secret_seed: str) -> Optional["Fernet"]:
-    if Fernet is None or not secret_seed:
-        return None
-    digest = hashlib.sha256(f"mb-kv-enc:{secret_seed}".encode("utf-8")).digest()
-    return Fernet(base64.urlsafe_b64encode(digest))
-
-
-def _get_fernet() -> Optional["Fernet"]:
-    seed = settings.DB_ENCRYPTION_KEY or settings.API_KEY
-    return _make_fernet(seed)
-
-
-def encrypt_secret(plaintext: str) -> str:
-    """Шифрує чутливе значення для зберігання в SQLite (Fernet AES-128-CBC + HMAC-SHA256)."""
-    if not plaintext or plaintext.startswith(_ENC_PREFIX):
-        return plaintext
-    fernet = _get_fernet()
-    if fernet is None:
-        return plaintext
-    token = fernet.encrypt(plaintext.encode("utf-8")).decode("ascii")
-    return f"{_ENC_PREFIX}{token}"
-
-
-def decrypt_secret(stored: str) -> str:
-    """Прозоро розшифровує значення з префіксом enc:v1: або повертає legacy plaintext."""
-    if not isinstance(stored, str) or not stored.startswith(_ENC_PREFIX):
-        return stored
-    fernet = _get_fernet()
-    if fernet is None:
-        return ""
-    raw = stored[len(_ENC_PREFIX):].encode("ascii")
-    try:
-        return fernet.decrypt(raw).decode("utf-8")
-    except (InvalidToken, ValueError, TypeError) as err:
-        # Якщо DB_ENCRYPTION_KEY додали пізніше — fallback на legacy API_KEY
-        if settings.DB_ENCRYPTION_KEY and settings.DB_ENCRYPTION_KEY != settings.API_KEY:
-            legacy = _make_fernet(settings.API_KEY)
-            if legacy is not None:
-                try:
-                    return legacy.decrypt(raw).decode("utf-8")
-                except (InvalidToken, ValueError, TypeError):
-                    pass
-        logger.warning("Failed to decrypt stored KV secret (key changed?): %s", err)
-        return ""
 
 
 def _hmac_hex(purpose: str, payload: str, length: int = 32) -> str:

@@ -215,31 +215,6 @@ class AudioService:
         })
         return voice_url
 
-    async def save_voice_preset(self, name: str, raw_bytes: bytes, base_url: str = "", ext: str = "ogg") -> str:
-        """Зберігає голосове повідомлення у постійний банк storage/sounds/voice_{name}.mp3 (з транскодингом OGG->MP3)."""
-        out_bytes = raw_bytes
-        out_ext = ext
-        if ext.lower() == "ogg" or raw_bytes[:4] == b"OggS":
-            out_bytes, out_ext = await asyncio.to_thread(self._transcode_ogg_to_mp3_sync, raw_bytes, ext)
-
-        safe_name = re.sub(r"[^a-zA-Z0-9_-]", "", name)[:24].lower() or f"v_{int(time.time())}"
-        safe_name = db_service.free_media_name(f"voice_{safe_name}", max_len=30)
-        out_path = os.path.join(settings.SOUNDS_DIR, f"{safe_name}.{out_ext}")
-        await asyncio.to_thread(self._write_bytes_sync, out_path, out_bytes)
-
-        crc_hex = f"{(zlib.crc32(out_bytes) & 0xFFFFFFFF):08x}"
-        db_service.upsert_custom_media(
-            name=safe_name,
-            media_type="voice",
-            file_path=out_path,
-            crc32_hex=crc_hex,
-            frames=1,
-            fps=0,
-            byte_size=len(out_bytes),
-        )
-        host = state_service.resolve_public_url(base_url)
-        return sign_box_url(f"{host}/api/v1/media/sound/{safe_name}.{out_ext}?c={crc_hex}", ttl_sec=86400)
-
     def list_voice_presets(self) -> List[Dict[str, Any]]:
         all_media = db_service.list_custom_media()
         return [m for m in all_media if m.get("media_type") == "voice" or m.get("name", "").startswith("voice_")]
