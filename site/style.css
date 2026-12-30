@@ -78,15 +78,17 @@ main { padding-top: clamp(56px, 8vw, 112px); }
 .project { scroll-margin-top: 32px; }
 .project + .project { margin-top: clamp(80px, 11vw, 152px); }
 
-/* Паяльник: колір і пікселі з його власної заставки */
+/* Паяльник: колір і пікселі з його власного екрана */
 .iron { --accent: #14110a; padding-block: clamp(56px, 8vw, 112px) clamp(48px, 6vw, 80px); background: #ffc400; color: #14110a; }
 .iron .name b { background: none; }
-.iron .made { margin-block: clamp(40px, 5vw, 64px) 0; }
-.iron .made dd { color: #453600; }
+.iron img { width: 100%; height: auto; border-radius: 10px; }
+.screens { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px clamp(24px, 3vw, 44px); margin-top: clamp(40px, 5vw, 64px); }
+.screens figure { margin: 0; }
+.screens figcaption { margin-top: 16px; }
+.screens b { display: block; margin-bottom: 4px; font-weight: 650; }
+.iron .note { margin-top: 32px; }
 .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: clamp(32px, 6vw, 96px); align-items: center; }
-.boot { width: min(100%, 480px); height: auto; border-radius: 10px; image-rendering: pixelated; }
 .nb { white-space: nowrap; }
-.letters { display: block; width: 100%; height: auto; }
 
 .cycle { display: grid; grid-template-columns: repeat(4, 1fr); padding: 0; list-style: none; counter-reset: c; }
 .cycle li { position: relative; margin-top: 20px; padding: 28px 24px 0 0; border-top: 2px solid var(--accent); color: var(--soft); }
@@ -124,7 +126,7 @@ footer a { text-underline-offset: 0.25em; }
 
 @media (max-width: 860px) {
   .made, .made.three, .facts { grid-template-columns: 1fr 1fr; }
-  .opening, .studio, .split, .field > div { grid-template-columns: minmax(0, 1fr); }
+  .opening, .studio, .split, .screens, .field > div { grid-template-columns: minmax(0, 1fr); }
   .hero::before { left: 50%; top: 72%; }
   .cycle { grid-template-columns: 1fr 1fr; }
   .nodes { grid-template-columns: minmax(0, 1fr); gap: 20px; }
