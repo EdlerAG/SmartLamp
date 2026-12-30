@@ -36,8 +36,9 @@
 using std::min; using std::max;
 typedef bool boolean; typedef uint8_t byte;
 extern uint32_t g_ms;
-static inline unsigned long millis(){return g_ms;}
-static inline unsigned long micros(){return g_ms*1000UL;}
+// На лампі unsigned long має 32 біти, а в Linux 64
+static inline uint32_t millis(){return g_ms;}
+static inline uint32_t micros(){return g_ms*1000UL;}
 static inline void delay(unsigned long){}
 static inline void delayMicroseconds(unsigned int){}
 static inline void yield(){}

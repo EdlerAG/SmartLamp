@@ -52,7 +52,12 @@ def clean(monkeypatch):
         told.append((access_id, host))
 
     monkeypatch.setattr(type(bot_service), "tell_claude_connected", staticmethod(tell))
-    return told
+    quiet = routine_service.get_quiet_hours()
+    yield told
+    # Інші тести чекають на чисту лампу
+    routine_service.set_quiet_hours(quiet["enabled"], quiet["start"], quiet["end"])
+    db_service._get_conn().execute("DELETE FROM calendar_events")
+    db_service._get_conn().commit()
 
 
 @pytest.fixture()
