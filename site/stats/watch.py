@@ -110,7 +110,8 @@ def step(state, troubles, now):
 
 
 def main():
-    path, send = Path(os.environ["WATCH_STATE"]), telegram(os.environ["STATS_ENV"])
+    if "--test" in sys.argv:
+        sys.exit(not telegram(os.environ["STATS_ENV"])("✅ Сторожа сайту й сервера лампи ввімкнено. Писатиме, лише коли щось зламається.", quiet=True))
     with ThreadPoolExecutor(len(CHECKS)) as pool:
         troubles = dict(zip(CHECKS, pool.map(attempt, CHECKS.values())))
     for name, trouble in troubles.items():
@@ -118,6 +119,7 @@ def main():
             print(f"{name}: {trouble or 'гаразд'}", flush=True)
     if "--show" in sys.argv:
         return
+    path, send = Path(os.environ["WATCH_STATE"]), telegram(os.environ["STATS_ENV"])
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
