@@ -161,9 +161,15 @@ class TestWave1SecurityAndWave2Queue(unittest.TestCase):
         self.assertTrue(state_service.confirm_pop_front(qid))
         self.assertEqual(len(state_service.command_queue), 0)
 
-    def test_08_ota_validation_and_3mb_limit(self):
-        """OTA перевіряє 0xE9 заголовок і точний 3 МБ ліміт default_16MB.csv."""
+    def test_08_ota_validation_and_size_limit(self):
+        """OTA перевіряє заголовок 0xE9 і не приймає прошивку, більшу за розділ лампи."""
+        from pathlib import Path
+
         from fastapi import HTTPException
+        table = Path(__file__).resolve().parents[2] / "partitions.csv"
+        slots = [int(row.split(",")[4], 16) for row in table.read_text(encoding="utf-8").splitlines() if row.startswith("app")]
+        self.assertEqual([settings.MAX_FW_SIZE] * 2, slots)
+
         with self.assertRaises(HTTPException) as ctx1:
             ota_service.save_binary_bytes(b"\x00" * 200_000, "http://127.0.0.1:8000")
         self.assertEqual(ctx1.exception.status_code, 400)

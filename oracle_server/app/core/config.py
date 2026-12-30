@@ -101,10 +101,9 @@ class Settings:
     SPOTIFY_VINYL_PATH: str = os.path.join(RAM_MEDIA_DIR, "spotify_vinyl.rgb565")
     INFOGRAPHIC_PATH: str = os.path.join(RAM_MEDIA_DIR, "infographic.png")
 
-    # Ліміти для 1GB RAM VPS (default_16MB.csv OTA слот = рівно 3 МБ)
-    MAX_FW_SIZE: int = 3 * 1024 * 1024
+    MAX_FW_SIZE: int = 0x640000   # місце під прошивку на лампі: розділ app0 у partitions.csv
     MAX_STORAGE_BYTES: int = int(os.getenv("MAX_STORAGE_MB", "150")) * 1024 * 1024
-    GIF_STEP_MS: int = int(os.getenv("GIF_STEP_MS", "50"))   # найменший крок між кадрами гіфки, який устигає лампа
+    GIF_STEP_MS: int = int(os.getenv("GIF_STEP_MS", "40"))   # найменший крок між кадрами гіфки, який устигає лампа
 
 
 settings = Settings()

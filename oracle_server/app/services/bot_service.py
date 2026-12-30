@@ -1148,13 +1148,13 @@ class TelegramBotService:
         elif data == "hub:climate_calib":
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id})
             d = state_service.latest_telemetry
-            cur_to = d.get("t_off", -0.8)
+            cur_to = d.get("t_off", 0.0)
             cur_ho = d.get("h_off", 0.0)
             cur_po = d.get("p_off", 0.0)
             cal_msg = (
                 "⚙️ <b>КАЛІБРУВАННЯ КЛІМАТУ SMARTLAMP</b>\n"
                 "━━━━━━━━━━━━━━━━━━\n"
-                f"• Зміщення температури: <b>{cur_to:+.1f}°C</b> (ESP32+LCD компенсація)\n"
+                f"• Зміщення температури: <b>{cur_to:+.1f}°C</b> (нагрівання корпусу лампа враховує сама)\n"
                 f"• Зміщення вологості: <b>{cur_ho:+.0f}%</b>\n"
                 f"• Зміщення барометра: <b>{cur_po:+.0f} мм</b>\n\n"
                 "Швидкі пресети або введіть команду <code>/calib [t] [h] [p]</code>:"
@@ -1162,9 +1162,9 @@ class TelegramBotService:
             cal_k = {
                 "inline_keyboard": [
                     [
+                        {"text": "🌡 -0.5°C", "callback_data": "cmd:calib:-0.5:0:0"},
                         {"text": "🌡 0.0°C (Завод)", "callback_data": "cmd:calib:0.0:0:0"},
-                        {"text": "🌡 -0.8°C (База)", "callback_data": "cmd:calib:-0.8:0:0"},
-                        {"text": "🌡 -1.5°C", "callback_data": "cmd:calib:-1.5:0:0"},
+                        {"text": "🌡 +0.5°C", "callback_data": "cmd:calib:0.5:0:0"},
                     ],
                     [
                         {"text": "💧 0% (Завод)", "callback_data": f"cmd:calib:{cur_to}:0:0"},
@@ -2255,7 +2255,7 @@ class TelegramBotService:
                     })
             else:
                 d = state_service.latest_telemetry
-                cur_to = d.get("t_off", -0.8)
+                cur_to = d.get("t_off", 0.0)
                 cur_ho = d.get("h_off", 0.0)
                 cur_po = d.get("p_off", 0.0)
                 info_msg = (

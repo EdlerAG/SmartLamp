@@ -46,6 +46,7 @@ class BoxTelemetryPayload(BaseModel):
     scr_ang: Optional[int] = 0 # Поточний кут орієнтації екрана (0..359°)
     cpu_mhz: Optional[int] = 240
     chip_t: Optional[float] = 0.0
+    heat: Optional[float] = None  # на скільки градусів корпус гріє датчик; поправку лампа робить сама
     stk_net: Optional[int] = 0
     stk_cld: Optional[int] = 0
     stk_led: Optional[int] = 0
@@ -61,7 +62,7 @@ class BoxTelemetryPayload(BaseModel):
     led_ma: Optional[int] = 2000
     spd: Optional[int] = None         # Швидкість ефектів 1..100
     rgbw: Optional[List[int]] = None  # Свій колір [R, G, B, W]
-    t_off: Optional[float] = -0.8
+    t_off: Optional[float] = 0.0
     h_off: Optional[float] = 0.0
     p_off: Optional[float] = 0.0
     up: Optional[int] = 0       # Аптайм ESP32 у секундах
