@@ -259,7 +259,7 @@ main { padding-top: clamp(56px, 8vw, 112px); }
 .match .note { margin: 0; }
 .match .keys .note { margin-left: 4px; }
 .match .say { font-size: 1.375rem; font-weight: 650; }
-.skills { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 0 clamp(24px, 4vw, 56px); margin: 16px 0 24px; }
+.skills { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: 0 clamp(24px, 4vw, 56px); margin: 16px 0 24px; }
 .skills div { padding: 12px 0; border-top: 1px solid var(--line); }
 .skills dt { font-weight: 650; }
 .skills dd { color: var(--soft); }
