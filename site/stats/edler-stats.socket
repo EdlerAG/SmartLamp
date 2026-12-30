@@ -1,0 +1,8 @@
+[Unit]
+Description=Чекає на відвідувачів edler.pp.ua
+
+[Socket]
+ListenStream=127.0.0.1:8095
+
+[Install]
+WantedBy=sockets.target

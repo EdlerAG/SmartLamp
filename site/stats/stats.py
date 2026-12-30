@@ -2,14 +2,17 @@
 
 Без cookies. IP-адреса живе лише в пам'яті, змішана з випадковим ключем, який
 щодня змінюється: так видно, що це той самий відвідувач. На диск вона не потрапляє.
+Працює, лише коли треба: systemd запускає її, щойно хтось зайшов на сайт, і раз на
+добу заради звіту. Після пів години тиші вона завершується сама.
 Лише стандартна бібліотека Python. Налаштування через змінні середовища:
-STATS_DB, STATS_PORT, STATS_ENV (файл із TG_BOT_TOKEN і TG_ADMIN_ID).
+STATS_DB, STATS_ENV (файл із TG_BOT_TOKEN і TG_ADMIN_ID).
 """
 import hashlib
 import json
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import sys
 import threading
@@ -60,6 +63,7 @@ class Stats:
             CREATE TABLE IF NOT EXISTS notes(name TEXT PRIMARY KEY, value TEXT);""")
         self.send, self.clock, self.lock = send, clock, threading.Lock()
         self.people, self.day, self.salt, self.count = {}, None, b"", 0
+        self.born, self.latest = clock(), 0
 
     # ------------------------------------------------------------ відвідування
     def event(self, ip, agent, data):
@@ -87,12 +91,16 @@ class Stats:
                 cur = self.db.execute("INSERT INTO visits(started,last,tag,source,phone,seen) VALUES(?,?,?,?,?,'')",
                                       (now, now, tag, source(data.get("r")), phone))
                 visit = self.people[who] = {"id": cur.lastrowid, "last": now, "tag": tag, "seen": []}
-            visit["last"] = now
+            visit["last"] = self.latest = now
             if e not in ("open", "bye") and e not in visit["seen"]:
                 visit["seen"].append(e)
             self.db.execute("UPDATE visits SET last=?, seen=? WHERE id=?", (now, " ".join(visit["seen"]), visit["id"]))
             self.db.commit()
         return True
+
+    def idle(self):
+        """Пора завершуватися: пів години ніхто не заходив або запуск був лише заради звіту."""
+        return self.clock() - (self.latest + SAME if self.latest else self.born + 50) > 0
 
     # ------------------------------------------------------------ повідомлення
     def tick(self):
@@ -184,7 +192,7 @@ def telegram(env_file):
     return send
 
 
-def server(stats, port):
+def server(stats, listener):
     class Handler(BaseHTTPRequestHandler):
         timeout = 10
 
@@ -207,20 +215,25 @@ def server(stats, port):
         def log_message(self, *args):
             pass
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    srv = ThreadingHTTPServer(listener.getsockname(), Handler, bind_and_activate=False)
+    srv.socket.close()
+    srv.socket = listener
+    return srv
 
 
 def main():
     stats = Stats(os.environ["STATS_DB"], telegram(os.environ["STATS_ENV"]))
     if sys.argv[1:] == ["--test"]:
         sys.exit(not stats.send("✅ Статистику сайту ввімкнено. Звіт приходитиме щопонеділка о 10:00."))
-    threading.Thread(target=server(stats, int(os.environ.get("STATS_PORT", 8095))).serve_forever, daemon=True).start()
-    while True:
+    srv = server(stats, socket.socket(fileno=3))          # порт відкриває systemd, edler-stats.socket
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    while not stats.idle():
         try:
             stats.tick()
         except Exception as err:
             print("Помилка:", type(err).__name__, err, file=sys.stderr, flush=True)
-        time.sleep(60)
+        time.sleep(30)
+    srv.shutdown()
 
 
 if __name__ == "__main__":

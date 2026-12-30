@@ -1,16 +1,17 @@
 [Unit]
-Description=Статистика edler.pp.ua
+Description=Статистика edler.pp.ua, запускається на відвідувача
+Requires=edler-stats.socket
 After=network-online.target
 
 [Service]
 User=ubuntu
 ExecStart=/usr/bin/python3 -B /home/ubuntu/SmartLamp/site/stats/stats.py
-Environment=STATS_DB=/var/lib/edler-stats/stats.db STATS_PORT=8095
+Environment=STATS_DB=/var/lib/edler-stats/stats.db
 Environment=STATS_ENV=/home/ubuntu/SmartLamp/oracle_server/.env
 StateDirectory=edler-stats
 StateDirectoryMode=0700
 MemoryMax=60M
-Restart=always
+Restart=on-failure
 RestartSec=10
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -18,6 +19,3 @@ ProtectHome=read-only
 PrivateTmp=yes
 PrivateDevices=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-
-[Install]
-WantedBy=multi-user.target

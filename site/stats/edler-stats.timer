@@ -1,0 +1,9 @@
+[Unit]
+Description=Звіт про edler.pp.ua і повідомлення, що не дійшли
+
+[Timer]
+OnCalendar=*-*-* 10:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

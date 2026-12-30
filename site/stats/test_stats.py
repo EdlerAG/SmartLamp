@@ -1,6 +1,7 @@
 """python -m unittest discover -s site/stats"""
 import json
 import os
+import socket
 import tempfile
 import threading
 import unittest
@@ -111,6 +112,16 @@ class StatsTest(unittest.TestCase):
         columns = [r[1] for r in self.s.db.execute("PRAGMA table_info(visits)")]
         self.assertEqual(columns, ["id", "started", "last", "tag", "source", "phone", "seen", "told"])
 
+    def test_sleeps_when_nobody_comes(self):
+        self.assertFalse(self.s.idle())
+        self.now += 60
+        self.assertTrue(self.s.idle())                   # запуск лише заради звіту
+        self.go("open")
+        self.now += st.SAME - 1
+        self.assertFalse(self.s.idle())
+        self.now += 2
+        self.assertTrue(self.s.idle())
+
     def test_day_limit(self):
         limit, st.MAX_VISITS = st.MAX_VISITS, 5
         try:
@@ -124,9 +135,10 @@ class StatsTest(unittest.TestCase):
         self.assertEqual([st.plural(n, "a", "b", "c")[-1] for n in (1, 2, 5, 11, 12, 21, 112, 24)], list("abcccacb"))
 
     def test_http(self):
-        srv = st.server(self.s, 0)
+        listener = socket.create_server(("127.0.0.1", 0))
+        srv = st.server(self.s, listener)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
-        url = f"http://127.0.0.1:{srv.server_port}"
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}"
 
         def post(body, path="/seen", **headers):
             req = urllib.request.Request(url + path, body, {"User-Agent": PC, "X-Forwarded-For": "10.9.9.9", **headers})

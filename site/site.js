@@ -3,6 +3,14 @@
  * ?me        цей пристрій більше не рахувати, ?me=0 знову рахувати */
 'use strict';
 (() => {
+  /* Екран паяльника вантажимо, лише коли до нього майже догортали */
+  const iron = document.getElementById('iron-live');
+  if (iron) new IntersectionObserver((list, eye) => {
+    if (!list.some(x => x.isIntersecting)) return;
+    eye.disconnect();
+    document.head.append(Object.assign(document.createElement('script'), { src: '/iron.js' }));
+  }, { rootMargin: '600px' }).observe(iron);
+
   const q = new URLSearchParams(location.search), uk = document.documentElement.lang === 'uk';
   try {
     if (q.get('me') === '0') localStorage.removeItem('me');

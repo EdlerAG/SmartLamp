@@ -35,7 +35,7 @@ msedge --headless --no-pdf-header-footer --print-to-pdf=<файл.pdf> http://12
 - `/?v=nazva` або `/cv/?v=nazva`: посилання для вакансії. Коли відвідування закінчиться, прийде повідомлення, що саме дивилися. Назва довільна: літери, цифри, дефіс, до 40 знаків.
 - `/?me`: більше не рахувати цей пристрій. `/?me=0`: знову рахувати.
 
-Служба: [edler-stats.service](stats/edler-stats.service). Перевірка: `python -m unittest discover -s site/stats`.
+Служба не працює постійно: systemd запускає її, коли хтось зайшов ([edler-stats.socket](stats/edler-stats.socket)), і щодня о 10:00 ([edler-stats.timer](stats/edler-stats.timer)). Після пів години тиші вона завершується. Вмикати треба саме `.socket` і `.timer`. Перевірка: `python -m unittest discover -s site/stats`.
 
 ## Викласти
 
