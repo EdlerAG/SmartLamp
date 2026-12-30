@@ -13,11 +13,31 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 GLITCH = ("2026-12-03 11:30", "2026-12-03 12:30")
 LIMIT = 400
+
+
+def read(path: Path, tries: int = 5) -> tuple:
+    """Читає базу, нічого не створюючи поруч. База в режимі WAL: доки бот її тримає, поруч лежить -wal.
+    Коли він її закрив, файлу немає, і звичайне відкриття захотіло б створити свій, а тека для нас лише на читання."""
+    for left in range(tries, 0, -1):
+        still = "" if Path(f"{path}-wal").exists() else "&immutable=1"
+        db = None
+        try:
+            db = sqlite3.connect(f"file:{path.as_posix()}?mode=ro{still}", uri=True, timeout=10)
+            return (db.execute("SELECT timestamp, total_equity FROM equity_snapshots WHERE is_artifact = 0 ORDER BY id").fetchall(),
+                    db.execute("SELECT count(*) FROM v2_executions WHERE order_status = 'FILLED'").fetchone()[0])
+        except sqlite3.Error:                      # бот саме відкривав або закривав базу
+            if left == 1:
+                raise
+            time.sleep(2)
+        finally:
+            if db:
+                db.close()
 
 
 def collect(bot: Path) -> dict:
@@ -26,10 +46,7 @@ def collect(bot: Path) -> dict:
         raise SystemExit("рахунок уже не демонстраційний, нічого не публікую")
     found = re.search(r"^DEMO_GLITCH_EQUITY_OFFSET_USD\s*=\s*[\"']?([\d.]+)", env, re.M)
     extra = float(found.group(1)) if found else 0.0
-    db = sqlite3.connect(f"file:{bot / 'storage' / 'trading_history.db'}?mode=ro", uri=True, timeout=10)
-    rows = db.execute("SELECT timestamp, total_equity FROM equity_snapshots WHERE is_artifact = 0 ORDER BY id").fetchall()
-    orders = db.execute("SELECT count(*) FROM v2_executions WHERE order_status = 'FILLED'").fetchone()[0]
-    db.close()
+    rows, orders = read(bot / "storage" / "trading_history.db")
     start = rows[0][1]
     points = []
     for at, equity in rows:

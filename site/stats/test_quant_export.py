@@ -2,6 +2,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import quant_export as q
@@ -34,6 +35,23 @@ class Export(unittest.TestCase):
         self.assertEqual(out["orders"], 2)
         self.assertEqual(set(out), {"points", "orders"})
         self.assertNotIn("500", json.dumps(out["orders"]))
+
+    def test_database_closed_by_the_bot_is_read_without_new_files(self):
+        root = self.bot("", [("2026-12-05 10:00:00", 500, 0), ("2026-12-05 11:00:00", 510, 0)])
+        path = root / "storage" / "trading_history.db"
+        db = sqlite3.connect(path)
+        db.execute("PRAGMA journal_mode=WAL")
+        db.close()
+        with unittest.mock.patch.object(q.sqlite3, "connect", wraps=sqlite3.connect) as opened:
+            self.assertEqual(q.collect(root)["points"][-1][1], 2.0)
+        self.assertIn("immutable=1", opened.call_args.args[0])
+        self.assertEqual([f.name for f in path.parent.iterdir()], [path.name])
+
+        db = sqlite3.connect(path)                    # бот тримає базу: свіжий запис ще лише в -wal
+        self.addCleanup(db.close)
+        db.execute("INSERT INTO equity_snapshots (timestamp, total_equity, is_artifact) VALUES ('2026-12-05 12:00:00', 520, 0)")
+        db.commit()
+        self.assertEqual(q.collect(root)["points"][-1][1], 4.0)
 
     def test_real_money_account_is_never_published(self):
         root = self.bot("USE_DEMO_TRADING=false\n", [("2026-12-03 10:00:00", 500, 0)])

@@ -1,8 +1,12 @@
 [Unit]
 Description=Результат демо-рахунку QuantCore для графіка на edler.pp.ua
+StartLimitIntervalSec=50min
+StartLimitBurst=4
 
 [Service]
 Type=oneshot
+Restart=on-failure
+RestartSec=2min
 User=ubuntu
 ExecStart=/usr/bin/python3 /opt/quant-export/quant_export.py /home/ubuntu/trading_agent /srv/quant/quant.json
 NoNewPrivileges=yes
