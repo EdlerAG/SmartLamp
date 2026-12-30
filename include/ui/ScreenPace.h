@@ -54,6 +54,10 @@ public:
     }
     static bool pulsing(const AppState& s, uint32_t now) { return s.isActiveWithin(now, PULSE_MS + 100); }
 
+    // Кадр музики передають 11-15 мс на тому ж ядрі, що й зв'язок. На 60 кадрах перевірка сертифіката не встигала
+    // за 20 с, і лампа перезапускалася, тож поки з'єднання встановлюється, досить 30
+    static uint32_t musicEvery(const AppState& s) { return s.tls_in_flight && s.music_fps > 30 ? 33 : 1000 / s.music_fps; }
+
     // Основні вікна
     static uint32_t normal(const AppState& s, uint32_t now, bool cover_moves) {
         if (s.slide_active) return 16;
@@ -76,7 +80,7 @@ public:
             case SCREEN_SMART_HUB:
                 if (s.tg_unread) return pulsing(s, now) ? 50 : 500;
                 if (cover_moves) return 16;
-                if (s.spotify.playing || s.spotify.isSwitchingOptimistic(now) || !s.deck_still || s.isActiveWithin(now, 1500)) return 1000 / s.music_fps;
+                if (s.spotify.playing || s.spotify.isSwitchingOptimistic(now) || !s.deck_still || s.isActiveWithin(now, 1500)) return musicEvery(s);
                 return 1000;                                        // пауза, усе завмерло
             default:
                 return s.climate_bg_style == 1 ? 100 : STILL_MS;

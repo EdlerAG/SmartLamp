@@ -204,19 +204,28 @@ private:
         state.cmd_reload_cloud_ws = true;
     }
 
+    // Нове захищене з'єднання: екран на цей час віддає ядру зв'язку половину часу, а сторож відлічує свої 20 с від нього,
+    // а не від попереднього
+    struct SecureTalk {
+        AppState& s;
+        explicit SecureTalk(AppState& state_) : s(state_) { s.tls_in_flight = true; esp_task_wdt_reset(); }
+        ~SecureTalk() { s.tls_in_flight = false; esp_task_wdt_reset(); }
+        SecureTalk(const SecureTalk&) = delete;
+        SecureTalk& operator=(const SecureTalk&) = delete;
+    };
+
     // Завантажує url і віддає відповідь у read(HTTPClient&), який повертає true, якщо все дійшло
     template <typename Read>
     bool download(const String& url, uint32_t timeout_ms, Read read) {
         HTTPClient req;
         WiFiClient plain;
         WiFiClientSecure tls;
-        state.tls_in_flight = true;
+        const SecureTalk talk(state);
         bool ok = openDownload(req, plain, tls, url, timeout_ms);
         if (ok) {
             ok = read(req);
             req.end();
         }
-        state.tls_in_flight = false;
         return ok;
     }
 
@@ -434,6 +443,7 @@ private:
         if (base_server_url.length() == 0) return;
         String b_url = base_server_url + "/api/v5/box/batch-telemetry";
 
+        const SecureTalk talk(state);
         HTTPClient b_http;
         WiFiClient b_client;
         WiFiClientSecure b_sec;
@@ -470,6 +480,7 @@ private:
         if (!dump) return;
         esp_task_wdt_reset();
         if (esp_flash_read(esp_flash_default_chip, dump, addr, size) == ESP_OK) {
+            const SecureTalk talk(state);
             const String url = base_server_url + "/api/v5/box/crash?fw=" + Config::FW_VERSION;
             WiFiClient plain;
             WiFiClientSecure tls;
@@ -1170,6 +1181,7 @@ public:
         }
 
         state.tls_in_flight = true;
+        esp_task_wdt_reset();
         bool begun = req_url.startsWith("https://")
                      ? http.begin(sec_client, req_url)
                      : http.begin(net_client, req_url);

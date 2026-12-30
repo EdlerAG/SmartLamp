@@ -4,6 +4,7 @@ uint32_t g_ms = 100000;
 #include "core/AppState.h"
 #include "ui/SongArt.h"
 #include "ui/SongSwitch.h"
+#include "ui/ScreenPace.h"
 #include <vector>
 
 static int failed = 0;
@@ -223,6 +224,18 @@ int main() {
         CHECK(l.st.setCalendarEvent("Зустріч", "18:30", true) && l.st.ui_force_dirty);
         CHECK(!l.st.setCalendarEvent("Зустріч", "18:30", true));                   // сигнал один раз, а не щосекунди
         CHECK(l.st.setCalendarEvent("Кава", "19:00", true));
+    }
+    scene = "музика віддає ядро, поки встановлюється з'єднання";
+    {
+        Lamp l;
+        l.st.screen_mode = SCREEN_SMART_HUB;
+        l.st.spotify.playing = true;
+        l.st.music_fps = 60;
+        CHECK(ScreenPace::normal(l.st, g_ms, false) == 16);
+        l.st.tls_in_flight = true;
+        CHECK(ScreenPace::normal(l.st, g_ms, false) == 33);                        // інакше рукостискання довше за 20 с сторожа
+        l.st.tls_in_flight = false;
+        CHECK(ScreenPace::normal(l.st, g_ms, false) == 16);
     }
     printf(failed ? "помилок: %d\n" : "ok\n", failed);
     return failed ? 1 : 0;
