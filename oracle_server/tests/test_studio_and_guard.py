@@ -196,6 +196,11 @@ def test_studio_script_is_packed_once_and_kept_by_the_browser(client):
     assert client.get("/static/no.js").status_code == 404
 
 
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
+def test_list_of_addresses_is_not_public(client, path):
+    assert client.get(path).status_code == 404
+
+
 def test_server_starts_without_the_push_library():
     """pywebpush тягне aiohttp і requests: зайві мегабайти й секунди запуску, поки сповіщень немає."""
     import subprocess

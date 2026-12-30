@@ -107,6 +107,10 @@ app = FastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
     lifespan=lifespan,
+    # Перелік усіх адрес сервера стороннім не показуємо
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 
 app.add_middleware(GZipMiddleware, minimum_size=1000)
