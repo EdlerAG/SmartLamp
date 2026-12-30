@@ -58,7 +58,8 @@ struct AppState {
     volatile bool  bmp_connected   = false;
     volatile bool  sensors_valid   = false;
     volatile bool  pressure_valid  = false;
-    volatile float temp_offset     = -0.8f; // Базове зміщення для компенсації тепла ESP32+LCD всередині корпусу (-2.2°C)
+    volatile float temp_offset     = 0.0f;  // Ручна поправка температури; нагрівання корпусу рахує RoomClimate
+    volatile float sensor_warmth   = 0.0f;  // На скільки градусів корпус зараз гріє датчик
     volatile float humidity_offset = 0.0f;  // Калібрувальне зміщення вологості (%)
     volatile float pressure_offset = 0.0f;  // Калібрувальне зміщення тиску (мм рт. ст.)
     volatile float outdoor_temp    = 999.0f; // Температура на вулиці (з метеосервісу сервера)
@@ -238,6 +239,7 @@ struct AppState {
     volatile uint8_t  saver_num_frames      = 0;
     volatile uint8_t  saver_step_ms         = 66;
     volatile size_t   saver_buf_size        = 0;
+    volatile uint32_t saver_saving_ms       = 0;     // від якої миті заставку записують у флеш; 0: не записують
     volatile bool     saver_loaded          = false;
     volatile bool     saver_show_clock      = true;
     volatile uint8_t  saver_clock_mode      = 0;       // 0: Вгорі, 1: Знизу (напівпрозоре скло), 2: Full Art (лише арт)
@@ -492,7 +494,6 @@ struct AppState {
     std::atomic<bool>     cmd_factory_reset{false};
     std::atomic<bool>     cmd_reload_cloud_ws{false};
     std::atomic<bool>     cmd_clear_cache{false};
-    std::atomic<bool>     has_saved_wifi{false};
     std::atomic<bool>     time_synced{false};
     volatile float        chip_temp           = 0.0f;
     volatile bool         had_blackout_drop   = false;

@@ -3,6 +3,14 @@
 #include "Config.h"
 #include "core/AppState.h"
 #include <Wire.h>
+#include <Preferences.h>
+#include <esp_system.h>
+#include <time.h>
+#include "hardware/RoomClimate.h"
+
+// Накопичене тепло переживає перезапуск без вимкнення: плата за цей час не холоне
+struct WarmthNote { uint32_t mark; float heat; uint32_t check; };
+static RTC_NOINIT_ATTR WarmthNote s_warmth;
 
 // ⚡️ Легкий Zero-Dependency драйвер BMP280 по I2C (без сторонніх бібліотек Adafruit)
 struct Bmp280Wire {
@@ -118,6 +126,69 @@ private:
     uint8_t  sht_fail_count   = 0;
     uint8_t  bmp_fail_count   = 0;
 
+    RoomClimate room;
+    uint32_t    room_ms = 0, saved_ms = 0;
+    float       trim_t = 0.0f, trim_h = 0.0f;
+    float       saved_heat = 0.0f;                                  // записане у флеш перед вимкненням
+    uint32_t    saved_at = 0;
+
+    static constexpr uint32_t WARMTH_MARK = 0x57A4B1E5;
+    static constexpr uint32_t SAVE_EVERY_MS = 900000;
+    static uint32_t bitsOf(float v) { uint32_t u; memcpy(&u, &v, 4); return u; }
+
+    // Звідки взяти тепло корпусу на старті: перезапуск, коротке вимкнення чи холодна лампа
+    void beginRoom(float sensor) {
+        const esp_reset_reason_t why = esp_reset_reason();
+        const bool powered_off = why == ESP_RST_POWERON || why == ESP_RST_BROWNOUT;
+        const bool noted = s_warmth.mark == WARMTH_MARK && s_warmth.check == (bitsOf(s_warmth.heat) ^ WARMTH_MARK);
+        if (!powered_off && noted) room.begin(s_warmth.heat);
+        else if (!powered_off) room.beginWarm(sensor, temperatureRead());   // перший запуск цієї версії після оновлення
+        else {
+            room.begin(0.0f);
+            Preferences p;
+            if (p.begin("room", true)) {
+                saved_heat = p.getFloat("heat", 0.0f);
+                saved_at = p.getUInt("at", 0);
+                p.end();
+            }
+        }
+        trim_t = state.temp_offset;
+        trim_h = state.humidity_offset;
+        room_ms = saved_ms = millis();
+    }
+
+    void feedRoom(float sensor, float rh) {
+        const uint32_t now_ms = millis();
+        const time_t now = time(nullptr);
+        const bool clock_ok = now > 1700000000;
+        if (saved_at && clock_ok) {                                 // годинник звірено: тепер знаємо, скільки лампа була вимкнена
+            const float up_s = (float)now_ms / 1000.0f;
+            room.recall(saved_heat, (float)(now - (time_t)saved_at) - up_s, up_s);
+            saved_at = 0;
+        }
+        if (trim_t != state.temp_offset || trim_h != state.humidity_offset) {
+            trim_t = state.temp_offset;
+            trim_h = state.humidity_offset;
+            room.hurry();
+        }
+        const bool changed = room.feed(sensor, rh, state.chip_temp, (float)(now_ms - room_ms) / 1000.0f, trim_t, trim_h);
+        room_ms = now_ms;
+        s_warmth = {WARMTH_MARK, room.warmth(), bitsOf(room.warmth()) ^ WARMTH_MARK};
+        state.temperature = room.temperature();
+        state.humidity = room.humidity();
+        state.sensor_warmth = room.warmth();
+        if (changed) state.ui_force_dirty = true;
+        if (clock_ok && now_ms - saved_ms >= SAVE_EVERY_MS) {
+            saved_ms = now_ms;
+            Preferences p;
+            if (p.begin("room", false)) {
+                p.putFloat("heat", room.warmth());
+                p.putUInt("at", (uint32_t)now);
+                p.end();
+            }
+        }
+    }
+
     void recoverI2cBus() {
         Wire.end();
         pinMode(Config::PIN_I2C_SDA, INPUT_PULLUP);
@@ -197,32 +268,16 @@ private:
         for (int i = 0; i < 6; i++) buf[i] = Wire.read();
         if (crc8(&buf[0], 2) != buf[2] || crc8(&buf[3], 2) != buf[5]) return false;
 
-        bool was_valid = state.sensors_valid;
         sht_fail_count = 0;
         state.sht_connected = true;
-        state.sensors_valid = true;
 
         uint16_t rawT = ((uint16_t)buf[0] << 8) | buf[1];
         uint16_t rawH = ((uint16_t)buf[3] << 8) | buf[4];
-        float t = -45.0f + (175.0f * (float)rawT / 65535.0f) + state.temp_offset;
-        float h = constrain((100.0f * (float)rawH / 65535.0f) + state.humidity_offset, 0.0f, 100.0f);
-
-        if (t > -40.0f && t < 85.0f) {
-            if (initial || !was_valid || fabs(t - state.temperature) > 5.0f) {
-                state.temperature = t;
-            } else if (fabs(t - state.temperature) >= 0.05f) {
-                state.temperature = (state.temperature * 0.7f) + (t * 0.3f);
-            }
-            if (!initial) state.ui_force_dirty = true;
-        }
-        if (h >= 0.0f && h <= 100.0f) {
-            if (initial || !was_valid || fabs(h - state.humidity) > 10.0f) {
-                state.humidity = h;
-            } else if (fabs(h - state.humidity) >= 0.5f) {
-                state.humidity = (state.humidity * 0.7f) + (h * 0.3f);
-            }
-            if (!initial) state.ui_force_dirty = true;
-        }
+        const float t = -45.0f + 175.0f * (float)rawT / 65535.0f, h = 100.0f * (float)rawH / 65535.0f;
+        if (t <= -40.0f || t >= 85.0f) return true;
+        if (initial) beginRoom(t);
+        feedRoom(t, h);
+        state.sensors_valid = true;
         return true;
     }
 
@@ -317,12 +372,8 @@ public:
 
                     // Резервна температура з BMP280, якщо SHT31 відключений або збійний
                     if (!state.sht_connected && !isnan(bmp_t) && bmp_t > -40.0f && bmp_t < 85.0f) {
-                        float t_bmp = bmp_t + state.temp_offset;
-                        if (fabs(t_bmp - state.temperature) >= 0.05f) {
-                            state.temperature = t_bmp;
-                            state.sensors_valid = true;
-                            state.ui_force_dirty = true;
-                        }
+                        feedRoom(bmp_t, state.humidity);
+                        state.sensors_valid = true;
                     }
                 } else {
                     if (++bmp_fail_count >= 3) recoverI2cBus();

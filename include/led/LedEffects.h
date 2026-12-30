@@ -1,11 +1,8 @@
 #pragma once
 #include <Arduino.h>
-#include <NeoPixelBus.h>
 #include "Config.h"
 #include "core/Types.h"
-
-// Hardware SK6812 RGBW (GRBW) on isolated ESP32-S3 RMT0
-typedef NeoPixelBus<NeoGrbwFeature, NeoEsp32Rmt0Sk6812Method> SmartLampStrip;
+#include "led/LedStrip.h"
 
 inline float fastPow4(float x) {
     float x2 = x * x;
@@ -172,7 +169,7 @@ namespace LedEffects {
 
     // Smart Power Budget Limiter (I <= max_allowed_ma) — Post-Gamma real PWM current calculation for active LEDs only
     inline void commitFrameWithBudgetAndGamma(
-        SmartLampStrip& strip,
+        LedStrip& strip,
         const PixelBuffer& buf,
         float brightness_factor,
         float max_allowed_ma = 2200.0f,
@@ -224,7 +221,7 @@ namespace LedEffects {
     }
 
     inline void renderNotification(
-        SmartLampStrip& strip,
+        LedStrip& strip,
         uint8_t notify_type,
         uint16_t frame,
         float brightness_factor,
@@ -263,7 +260,7 @@ namespace LedEffects {
     }
 
     inline void renderDynamicMode(
-        SmartLampStrip& strip,
+        LedStrip& strip,
         uint8_t mode,
         uint32_t step,
         float brightness_factor,

@@ -11,6 +11,7 @@ firmware.bin. Лампа оновлюється по Wi-Fi лише підпис
 Приватний ключ лежить поза проєктом: ~/.smartlamp/ota_signing_key.pem (або шлях у SMARTLAMP_OTA_KEY).
 Без нього нову прошивку можна залити лише кабелем або через точку доступу самої лампи, тож збережи копію.
 """
+import glob
 import hashlib
 import os
 import sys
@@ -21,12 +22,14 @@ KEY_PATH = os.environ.get("SMARTLAMP_OTA_KEY") or os.path.join(os.path.expanduse
 
 
 def _ecdsa():
-    """Бібліотека ecdsa йде разом з esptool, окремо ставити нічого не треба."""
+    """Бібліотека ecdsa йде разом із PlatformIO, окремо ставити нічого не треба."""
     try:
         import ecdsa
     except ImportError:
         core = os.environ.get("PLATFORMIO_CORE_DIR") or os.path.join(os.path.expanduser("~"), ".platformio")
-        sys.path.append(os.path.join(core, "packages", "tool-esptoolpy", "_contrib"))
+        sys.path += [os.path.join(core, "packages", "tool-esptoolpy", "_contrib"),
+                     *glob.glob(os.path.join(core, "penv", "Lib", "site-packages")),
+                     *glob.glob(os.path.join(core, "penv", "lib", "python*", "site-packages"))]
         import ecdsa
     return ecdsa
 

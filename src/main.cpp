@@ -363,7 +363,8 @@ void setup() {
     TlsMemory::begin();                                              // до першого захищеного з'єднання
 
     // Ініціалізація Task Watchdog Timer (TWDT) на 20 секунд ДО BootSafetyGuard (щоб esp_task_wdt_reset працював коректно)
-    esp_task_wdt_init(20, true);
+    const esp_task_wdt_config_t wdt = {.timeout_ms = 20000, .idle_core_mask = 0, .trigger_panic = true};
+    if (esp_task_wdt_reconfigure(&wdt) != ESP_OK) esp_task_wdt_init(&wdt);
     esp_task_wdt_add(NULL);
 
     // 🛡️ Критичний захист від збоїв (Zero-Brick 2027 Boot Safety & Hardware Rollback Guard)
@@ -502,7 +503,8 @@ void loop() {
     processEvents();
 
     // 🛡️ Двоетапна перевірка стабільності системи (хмарний OTA вимагає oracle_online!)
-    BootSafetyGuard::tick(appState.oracle_online, appState.wifi_connected, appState.has_saved_wifi);
+    BootSafetyGuard::tick(appState.oracle_online, appState.wifi_connected);
+    BootSafetyGuard::takeConfirmedSha(appState.last_ota_sha256, sizeof(appState.last_ota_sha256));
 
     if (appState.cmd_factory_reset.exchange(false)) {
         storageService.factoryResetNvs();

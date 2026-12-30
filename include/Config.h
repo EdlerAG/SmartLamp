@@ -11,7 +11,7 @@ constexpr auto constrain(A a, L low, H high) -> typename std::decay<decltype(a <
 }
 
 #ifndef SMARTLAMP_FW_VERSION
-#define SMARTLAMP_FW_VERSION "v8.4.9-Sovereign"
+#define SMARTLAMP_FW_VERSION "v8.5.0-Sovereign"
 #endif
 
 namespace Config {
@@ -70,7 +70,7 @@ namespace Config {
     constexpr uint8_t DEFAULT_VOLUME  = 12; // 0..21 (комфортний рівень за замовчуванням v4.5)
 
     // Параметри LED стрічки SK6812 RGBW (Дводіапазонна топологія: Дно + Задня стінка)
-    constexpr uint16_t MAX_LED_COUNT  = 120; // Максимальний апаратний буфер NeoPixelBus
+    constexpr uint16_t MAX_LED_COUNT  = 120; // Найдовша стрічка, на яку є буфер
     constexpr uint16_t NUM_LEDS       = MAX_LED_COUNT; // Зворотна сумісність
     constexpr uint16_t DEFAULT_BOTTOM_LEDS = 36;  // Зона 1: Дно (Underglow)
     constexpr uint16_t DEFAULT_BACK_LEDS   = 24;  // Зона 2: Задня стінка (Wall-Wash)

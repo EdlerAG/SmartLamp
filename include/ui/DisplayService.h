@@ -80,7 +80,10 @@ private:
         gif_seen_ms = now;
         if (cur >= frames) cur = 0;
         const uint8_t next = (cur + 1) % frames;
-        if (frames > 1) {
+        // Запис у флеш щоразу спиняє обидва ядра. Нова гіфка дві секунди чекає на першому кадрі, а не рушає ривками
+        const uint32_t saving = state.saver_saving_ms;
+        if (saving && AppState::ago(now, saving) < 3000) tick = now;
+        else if (frames > 1) {
             // Рахуємо від розкладу, а не від цього кадру: інакше запізнення на мілісекунду пропускало кадр гіфки
             const int32_t step = gif_step_ms, waited = (int32_t)(now - tick);
             if (waited + 4 >= step) {

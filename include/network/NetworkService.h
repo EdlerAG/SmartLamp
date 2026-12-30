@@ -183,7 +183,6 @@ private:
             saved_ssid = portal.wanted.ssid;
             saved_pass = portal.wanted.pass;
             storage.saveWifiCredentials(saved_ssid, saved_pass);
-            state.has_saved_wifi = true;
             state.wifi_join = WifiJoin::OK;
             const bool hotspot = state.ap_mode_active;
             onWifiConnected();
@@ -293,7 +292,6 @@ public:
     void init() override {
         // loadUserSettings(state) викликається один раз на Core 1 у main.cpp до старту задач
         storage.loadWifiCredentials(saved_ssid, saved_pass);
-        state.has_saved_wifi = (saved_ssid.length() > 0);
         WiFi.onEvent([this](arduino_event_id_t, arduino_event_info_t info) {
             onWifiLost(info.wifi_sta_disconnected.reason);
         }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
@@ -333,9 +331,9 @@ public:
                     state.ap_clients = clients;
                     state.triggerLedNotification(NOTIFY_CYAN_WAVE);
                 }
-                // Не вимикаємо AP за таймаутом у майстрі першого запуску, Failsafe або Force-AP Recovery
-                bool in_rescue = BootSafetyGuard::isFailsafeMode() || BootSafetyGuard::isForceApRecovery();
-                if (clients > 0 || inWizard() || in_rescue) {
+                // Майстер першого запуску й режим порятунку чекають скільки треба. Точка, яку ввімкнули кнопкою, без гостей
+                // закривається: інакше випадковий дотик при ввімкненні назавжди лишив би лампу без домашнього Wi-Fi
+                if (clients > 0 || inWizard() || BootSafetyGuard::isFailsafeMode()) {
                     state_timer_ms = millis();
                 } else if (millis() - state_timer_ms >= Config::AP_PORTAL_TIMEOUT_MS) {
                     enterBlackoutEcoMode();

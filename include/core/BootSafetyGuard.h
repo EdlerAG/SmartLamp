@@ -51,6 +51,11 @@ private:
         return s_force_ap;
     }
 
+    static String& confirmedSha() {
+        static String s_sha;
+        return s_sha;
+    }
+
     static bool& isUnderProbation() {
         static bool s_probation = false;
         return s_probation;
@@ -139,9 +144,12 @@ public:
         getBootMs() = millis();
         esp_reset_reason_t rst = esp_reset_reason();
 
-        // 1. Апаратна перевірка затискання лівої кнопки при подачі живлення (1.5 с -> Emergency AP)
+        // 1. Ліву кнопку тримають, коли вмикають лампу в розетку: 1.5 с -> аварійна точка доступу.
+        // Після перезапуску самої лампи (оновлення, команда) кнопку не слухаємо: випадковий дотик забрав би її
+        // з домашнього Wi-Fi, а нову прошивку лишив би без перевірки й без відкату
+        const bool by_hand = rst == ESP_RST_POWERON || rst == ESP_RST_BROWNOUT || rst == ESP_RST_EXT;
         pinMode(Config::PIN_TOUCH_LEFT, INPUT_PULLDOWN);
-        if (digitalRead(Config::PIN_TOUCH_LEFT) == HIGH) {
+        if (by_hand && digitalRead(Config::PIN_TOUCH_LEFT) == HIGH) {
             bool sustained = true;
             for (int i = 0; i < 15; i++) {
                 delay(100);
@@ -213,7 +221,7 @@ public:
         return isUnderProbation() && !isConfirmed();
     }
 
-    static void tick(bool is_cloud_online, bool is_wifi_connected = false, bool has_saved_wifi = false) {
+    static void tick(bool is_cloud_online, bool is_wifi_connected = false) {
         if (isConfirmed() || getFailsafe() || getForceAp()) return;
 
         uint32_t now = millis();
@@ -226,8 +234,9 @@ public:
         }
 
         if (isUnderProbation()) {
-            // Хмарний OTA при налаштованому Wi-Fi: підтверджуємо ЛИШЕ після реального виходу в хмару + 10 с стабільності!
-            if (has_saved_wifi && !wasLocalOta() && !getForceAp()) {
+            // Оновлення прийшло через Wi-Fi, тож підтверджує його лише вихід на сервер. Якщо нова прошивка «не бачить»
+            // збереженої мережі, це теж її вада, а не лампа без Wi-Fi: повертаємося на попередню
+            if (!wasLocalOta()) {
                 if (is_cloud_online && uptime >= 10000UL) {
                     Serial.printf("[BootSafetyGuard] Cloud OTA verified ONLINE (uptime=%ums)\n", uptime);
                     markBootSuccessful();
@@ -247,7 +256,7 @@ public:
                 return;
             }
 
-            // Локальний OTA (/update) або перше налаштування без Wi-Fi
+            // Файл поставили власноруч через сторінку лампи: сервера поруч може й не бути
             if (is_cloud_online || uptime >= 25000UL) {
                 Serial.printf("[BootSafetyGuard] Local/Offline OTA probation passed (uptime=%ums)\n", uptime);
                 markBootSuccessful();
@@ -279,6 +288,7 @@ public:
         }
 
         if (promoted_sha.length() > 0) {
+            confirmedSha() = promoted_sha;
             Preferences box;
             if (box.begin("box_state", false)) {
                 box.putString("ota_sha", promoted_sha);
@@ -289,6 +299,14 @@ public:
         esp_ota_mark_app_valid_cancel_rollback();
         Serial.printf("[BootSafetyGuard] Firmware confirmed stable (uptime=%ums)\n",
                       millis() - getBootMs());
+    }
+
+    /** Один раз віддає відбиток щойно підтвердженої прошивки: лампа має називати серверу її, а не попередню. */
+    static bool takeConfirmedSha(char* out, size_t size) {
+        if (confirmedSha().length() == 0) return false;
+        strlcpy(out, confirmedSha().c_str(), size);
+        confirmedSha() = String();
+        return true;
     }
 
     static uint32_t getBootStreak() {

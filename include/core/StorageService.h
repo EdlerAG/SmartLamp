@@ -379,7 +379,11 @@ public:
             if (p.isKey("t_beep")) state.touch_beep_enabled = p.getBool("t_beep", true);
             if (p.isKey("t_prof")) state.touch_click_profile = p.getUChar("t_prof", 0);
 
-            if (p.isKey("t_off")) state.temp_offset     = p.getFloat("t_off", -0.8f);
+            if (p.isKey("t_trim")) state.temp_offset = p.getFloat("t_trim", 0.0f);
+            else if (p.isKey("t_off")) {                            // у старих версіях −0,8 було грубою поправкою на нагрівання
+                const float own = p.getFloat("t_off", -0.8f) + 0.8f;
+                state.temp_offset = fabsf(own) < 0.05f ? 0.0f : own;
+            }
             if (p.isKey("h_off")) state.humidity_offset = p.getFloat("h_off", 0.0f);
             if (p.isKey("p_off")) state.pressure_offset = p.getFloat("p_off", 0.0f);
 
@@ -418,11 +422,6 @@ public:
             state.led_layout.syncLegacy();
             p.end();
         }
-
-        // Перевіряємо наявність збереженого Wi-Fi для BootSafetyGuard
-        String ssid_chk, pass_chk;
-        loadWifiCredentials(ssid_chk, pass_chk);
-        state.has_saved_wifi = (ssid_chk.length() > 0);
     }
 
     void saveAudioSettings(uint8_t vol, bool muted, bool beep, uint8_t prof = 0) {
@@ -540,7 +539,7 @@ public:
         RecursiveLock lk(nvs_mutex);
         Preferences p;
         if (p.begin("box_state", false)) {
-            p.putFloat("t_off", t_off);
+            p.putFloat("t_trim", t_off);
             p.putFloat("h_off", h_off);
             p.putFloat("p_off", p_off);
             p.end();

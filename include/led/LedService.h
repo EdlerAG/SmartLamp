@@ -1,7 +1,6 @@
 #pragma once
 #include <Arduino.h>
 #include <driver/gpio.h>
-#include <driver/rmt.h>
 #include <esp_attr.h>
 #include "core/IService.h"
 #include "Config.h"
@@ -11,7 +10,7 @@
 class LedService : public IService {
 private:
     AppState& state;
-    SmartLampStrip strip;
+    LedStrip strip;
 
     uint32_t last_anim_ms       = 0;
     uint32_t last_brt_ms        = 0;
@@ -303,9 +302,6 @@ public:
     const char* getName() const override { return "LED"; }
 
     void init() override {
-        // Set maximum GPIO drive capability (40mA drive strength) for sharp signal edges
-        gpio_set_drive_capability((gpio_num_t)Config::PIN_LED, GPIO_DRIVE_CAP_3);
-
         strip.Begin();
         strip.ClearTo(RgbwColor(0, 0, 0, 0));
         strip.Show();

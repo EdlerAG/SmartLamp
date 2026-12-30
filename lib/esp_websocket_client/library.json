@@ -1,0 +1,9 @@
+{
+  "name": "esp_websocket_client",
+  "version": "1.9.0",
+  "description": "Клієнт WebSocket від Espressif. З ESP-IDF 5 іде окремо: https://components.espressif.com/components/espressif/esp_websocket_client",
+  "repository": { "type": "git", "url": "https://github.com/espressif/esp-protocols.git" },
+  "license": "Apache-2.0",
+  "frameworks": "*",
+  "platforms": "espressif32"
+}

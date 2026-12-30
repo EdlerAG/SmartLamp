@@ -313,8 +313,11 @@ private:
         state.saver_buf_size   = len;
         state.saver_loaded     = true;
         if (storage_srv && len <= Config::SAVER_FILE_MAX) {
+            const uint32_t from = millis();
+            state.saver_saving_ms = from ? from : 1;
             storage_srv->saveSaverFile(state.psram_saver_buf, len);
             storage_srv->setSaverCrc(head.crc32);
+            state.saver_saving_ms = 0;
         }
     }
 

@@ -4,20 +4,23 @@
 #include "core/AppState.h"
 #include <WiFi.h>
 #include <Audio.h>
-#include <driver/i2s.h>
 #include <esp_task_wdt.h>
 #include <math.h>
 #include <atomic>
+#include <memory>
 #include "ClickAudioSamples.h"
+#include "Speaker.h"
 
 class AudioService : public IService {
 private:
     AppState& state;
-    Audio     audio;
+    Speaker   speaker;                          // клацання й дзвіночки
+    std::unique_ptr<Audio> stream;              // програвач з мережі: живе, лише поки грає, бо тримає 16 КБ швидкої пам'яті
+    std::atomic<bool> streaming{false};
+    uint32_t  stream_ended_ms = 0;
     std::atomic<bool> audio_ready{false};
     uint8_t   applied_volume = 0;
     bool      applied_muted  = false;
-    bool      was_running    = false;
 
     enum class SynthType : uint8_t {
         NONE = 0,
@@ -47,7 +50,7 @@ private:
             return;
         }
         if (xSemaphoreTake(i2s_mutex, pdMS_TO_TICKS(20)) != pdTRUE) return;
-        if (audio.isRunning()) {
+        if (streaming.load()) {
             xSemaphoreGive(i2s_mutex);
             return;
         }
@@ -143,25 +146,40 @@ private:
             pcm_buf[i * 2 + 1] = s16;
         }
 
-        size_t bytes_written = 0;
-        i2s_write(I2S_NUM_0, pcm_buf, samples_to_gen * sizeof(int16_t) * 2, &bytes_written, pdMS_TO_TICKS(100));
+        speaker.write(pcm_buf, samples_to_gen, 100);
         synth_sample_idx += samples_to_gen;
         if (synth_sample_idx >= synth_total_samples) {
             cur_synth = SynthType::NONE;
             click_finish_time = millis() + 48;
-            dma_needs_resync = true;
         }
     }
 
-    SemaphoreHandle_t i2s_mutex        = nullptr;
-    volatile bool     dma_needs_resync = false;
-    volatile uint32_t last_resync_ms   = 0;
+    SemaphoreHandle_t i2s_mutex = nullptr;
 
-    void resyncDmaQueueLocked() {
-        i2s_zero_dma_buffer(I2S_NUM_0);
-        i2s_set_clk(I2S_NUM_0, SAMPLE_RATE, I2S_BITS_PER_SAMPLE_16BIT, I2S_CHANNEL_STEREO);
-        last_resync_ms = millis();
-        dma_needs_resync = false;
+    // Виводом I2S володіє хтось один: або короткі звуки, або програвач з мережі
+    void startStreamLocked(const char* url) {
+        stopStreamLocked();
+        cur_synth = SynthType::NONE;
+        speaker.close();
+        stream = std::make_unique<Audio>(I2S_NUM_0);
+        stream->settings.DMA_DESC_NUM = 8;
+        stream->settings.IIR_FILTER = false;    // тембр не крутимо, тож і рахувати його нема чого
+        streaming.store(true);
+        stream_ended_ms = 0;
+        if (!stream->setPinout(Config::PIN_I2S_BCLK, Config::PIN_I2S_LRC, Config::PIN_I2S_DOUT)) {
+            stopStreamLocked();
+            return;
+        }
+        stream->setVolume(applied_volume);
+        if (!stream->connecttohost(url)) stopStreamLocked();
+    }
+
+    void stopStreamLocked() {
+        if (!stream) return;
+        stream->stopSong();
+        stream.reset();
+        streaming.store(false);
+        stream_ended_ms = 0;
     }
 
     static inline int16_t softLimitSample(int32_t x) {
@@ -215,13 +233,9 @@ public:
         if (!i2s_mutex) {
             i2s_mutex = xSemaphoreCreateMutex();
         }
-        audio.setPinout(Config::PIN_I2S_BCLK, Config::PIN_I2S_LRC, Config::PIN_I2S_DOUT);
-        applied_volume = state.audio_volume;
-        applied_muted  = state.audio_muted;
-        audio.setVolume(applied_muted ? 0 : applied_volume);
-        if (i2s_mutex) xSemaphoreTake(i2s_mutex, portMAX_DELAY);
-        resyncDmaQueueLocked();
-        if (i2s_mutex) xSemaphoreGive(i2s_mutex);
+        applied_volume = constrain(state.audio_volume, (uint8_t)0, (uint8_t)21);
+        applied_muted  = state.audio_muted || applied_volume == 0;
+        if (!applied_muted) speaker.open();     // з вимкненим звуком лампа не тримає під нього нічого
         audio_ready.store(true);
     }
 
@@ -230,12 +244,12 @@ public:
     bool isPlaying() {
         if (!audio_ready.load()) return false;
         bool click_active = (click_finish_time > 0) && ((int32_t)(click_finish_time - millis()) > 0);
-        return audio.isRunning() || (cur_synth != SynthType::NONE) || click_active || dma_needs_resync;
+        return streaming.load() || (cur_synth != SynthType::NONE) || click_active;
     }
 
     void playClickSample(uint8_t profile = 0, uint8_t variation = 1) {
         if (!audio_ready.load() || !i2s_mutex) return;
-        if (!state.touch_beep_enabled || state.audio_muted || state.dnd_mode || state.audio_volume == 0 || audio.isRunning()) {
+        if (!state.touch_beep_enabled || state.audio_muted || state.dnd_mode || state.audio_volume == 0 || streaming.load()) {
             return;
         }
 
@@ -260,8 +274,8 @@ public:
         if (i2s_mutex && xSemaphoreTake(i2s_mutex, pdMS_TO_TICKS(12)) != pdTRUE) {
             return;
         }
-        if (audio.isRunning()) {
-            if (i2s_mutex) xSemaphoreGive(i2s_mutex);
+        if (streaming.load()) {
+            xSemaphoreGive(i2s_mutex);
             return;
         }
         cur_synth = SynthType::NONE;
@@ -280,24 +294,8 @@ public:
             renderClickSpan(sample_data, min((size_t)(2048 - PRE_ROLL), sample_len), s_click_dma_buf, PRE_ROLL, vol_mult, 32, pitch_q8);
         }
 
-        // Миттєвий неблокуючий burst у GDMA (<1 мс навіть при швидких подвійних кліках!)
-        size_t bytes_written = 0;
-        i2s_stop(I2S_NUM_0);
-        if (dma_needs_resync) {
-            i2s_zero_dma_buffer(I2S_NUM_0);
-        }
-        esp_err_t res = i2s_write(I2S_NUM_0, s_click_dma_buf, sizeof(s_click_dma_buf), &bytes_written, 0);
-        i2s_start(I2S_NUM_0);
-
-        if (res != ESP_OK || bytes_written == 0) {
-            resyncDmaQueueLocked();
-            i2s_write(I2S_NUM_0, s_click_dma_buf, sizeof(s_click_dma_buf), &bytes_written, pdMS_TO_TICKS(15));
-            click_finish_time = millis() + 95;
-        } else {
-            click_finish_time = millis() + 48;
-        }
-
-        dma_needs_resync = true;
+        // Клацання лягає в чергу цілком і звучить одразу: чекати на залізо не треба
+        if (speaker.playNow(s_click_dma_buf, 2048)) click_finish_time = millis() + 48;
         if (i2s_mutex) xSemaphoreGive(i2s_mutex);
     }
 
@@ -308,7 +306,7 @@ public:
         if (!audio_ready.load() || !i2s_mutex) return;
         if (state.ota_in_progress) {
             if (xSemaphoreTake(i2s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-                if (audio.isRunning()) audio.stopSong();
+                stopStreamLocked();
                 cur_synth = SynthType::NONE;
                 xSemaphoreGive(i2s_mutex);
             }
@@ -321,9 +319,14 @@ public:
             applied_muted  = mute_state;
             applied_volume = constrain(state.audio_volume, (uint8_t)0, (uint8_t)21);
             if (xSemaphoreTake(i2s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-                audio.setVolume(applied_muted ? 0 : applied_volume);
-                if (applied_muted && audio.isRunning()) {
-                    audio.stopSong();
+                if (applied_muted) {
+                    stopStreamLocked();
+                    cur_synth = SynthType::NONE;
+                    speaker.close();
+                } else if (stream) {
+                    stream->setVolume(applied_volume);
+                } else {
+                    speaker.open();
                 }
                 xSemaphoreGive(i2s_mutex);
             }
@@ -346,9 +349,7 @@ public:
                 state.registerNetActivity();
                 esp_task_wdt_reset();
                 if (xSemaphoreTake(i2s_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
-                    cur_synth = SynthType::NONE;
-                    audio.stopSong();
-                    audio.connecttohost(url_buf);
+                    startStreamLocked(url_buf);
                     xSemaphoreGive(i2s_mutex);
                 }
                 esp_task_wdt_reset();
@@ -356,26 +357,20 @@ public:
         }
 
         if (xSemaphoreTake(i2s_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
-            bool running = audio.isRunning();
-            if (running) {
-                state.audio_playing = true;
+            if (stream) {
                 state.registerNetActivity();
-                audio.loop();
-                was_running = true;
-            } else {
-                if (was_running) {
-                    was_running = false;
-                    // Після завершення стріму повертаємо 44100 Гц та синхронізуємо чергу DMA для UI-кліків
-                    resyncDmaQueueLocked();
+                stream->loop();
+                // Файл дочитано раніше, ніж дозвучало: у черзі ще до пів секунди
+                if (stream->isRunning()) stream_ended_ms = 0;
+                else if (stream_ended_ms == 0) stream_ended_ms = millis() | 1;
+                else if (millis() - stream_ended_ms > 700) {
+                    stopStreamLocked();
+                    speaker.open();
                 }
-                if (cur_synth != SynthType::NONE) {
-                    tickProceduralSynth();
-                } else if (dma_needs_resync && (int32_t)(millis() - click_finish_time) >= 0) {
-                    // Фонова ресинхронізація DMA після повного завершення кліка (гарантує desc[0..3] на вході tx->queue)
-                    resyncDmaQueueLocked();
-                }
-                state.audio_playing = (cur_synth != SynthType::NONE);
+            } else if (cur_synth != SynthType::NONE) {
+                tickProceduralSynth();
             }
+            state.audio_playing = stream || cur_synth != SynthType::NONE;
             xSemaphoreGive(i2s_mutex);
         }
     }

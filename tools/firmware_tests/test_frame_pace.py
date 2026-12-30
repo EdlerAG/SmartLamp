@@ -1,4 +1,4 @@
-"""Плавна яскравість, нерухомий екран без зайвих передач (frame_pace.cpp) і потужність Wi-Fi (radio_power.cpp)."""
+"""Плавна яскравість і нерухомий екран (frame_pace.cpp), потужність Wi-Fi (radio_power.cpp), клімат кімнати (room_climate.cpp)."""
 import os
 import subprocess
 import sys
@@ -11,7 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 
 
-@pytest.mark.parametrize("name", ["frame_pace", "radio_power"])
+@pytest.mark.parametrize("name", ["frame_pace", "radio_power", "room_climate"])
 def test_small_rules(tmp_path, name):
     exe = tmp_path / (f"{name}.exe" if os.name == "nt" else name)
     target = ["-target", "x86_64-windows-gnu"] if os.name == "nt" else []

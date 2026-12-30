@@ -129,7 +129,7 @@
   │ (Живлення 5V)        │ GPIO 16     │ I2S LRC                 │
   │                      │ GPIO 17     │ I2S DOUT                │
   ├──────────────────────┼─────────────┼─────────────────────────┤
-  │ SK6812 RGBW (60 LED) │ GPIO 5      │ RMT0 Data (36 дно + 24) │
+  │ SK6812 RGBW (60 LED) │ GPIO 5      │ RMT + DMA (36 дно + 24) │
   ├──────────────────────┼─────────────┼─────────────────────────┤
   │ Сенсорні кнопки      │ GPIO 4      │ Лівий сенсор            │
   │ (TTP223)             │ GPIO 6      │ Сенсор кришки           │
@@ -191,13 +191,15 @@ SmartLamp/
 │   │   ├── StorageService.h        # NVS Preferences + LittleFS (/default_saver.mbx)
 │   │   └── Types.h                 # Екрани, режими світла, події, MbxHeader
 │   ├── hardware/
-│   │   ├── AudioService.h          # I2S плеєр + Pre-Armed Zero-Latency DMA кліки
+│   │   ├── AudioService.h          # Звук: клацання, дзвіночки, файли із сервера
+│   │   ├── Speaker.h               # Вихід I2S на MAX98357A для коротких звуків
 │   │   ├── ClickAudioSamples.h     # PCM-семпли 44.1 kHz (Apple Tock, Wood Tap, Soft Pop)
-│   │   ├── I2sDiagnostics.h        # Автономний інструмент профілювання I2S DMA (0 B у prod)
 │   │   ├── InputService.h          # Антибрязкіт TTP223 + Wi-Fi Reset combo
+│   │   ├── RoomClimate.h           # Температура кімнати без тепла самого корпусу
 │   │   └── SensorService.h         # Драйвери SHT31 + BMP280 + відновлення шини I2C
 │   ├── led/
 │   │   ├── LedEffects.h            # Процедурні RGBW-ефекти + Touch Ripple
+│   │   ├── LedStrip.h              # Вивід на SK6812 новим драйвером RMT, кадр віддає DMA
 │   │   └── LedService.h            # RMT контролер із slew-rate захистом і лімітом струму
 │   ├── network/
 │   │   ├── NetworkService.h        # Wi-Fi менеджер, NTP, Blackout Eco-режим
@@ -269,6 +271,8 @@ python tools/ota_signing.py init
 cp include/Secrets.example.h include/Secrets.h   # адреса сервера й ключ лампи
 pio run -t upload
 ```
+
+Перша збірка триває 20–60 хвилин: разом із прошивкою збирається й сама система (Arduino 3.3, ESP-IDF 5.5), налаштована під цю лампу. Наступні займають кілька хвилин.
 
 Перший раз потрібен кабель. Далі `pio run`, а готовий файл `.pio/build/esp32-s3-devkitc-1/firmware.bin` можна надіслати на лампу зі студії.
 

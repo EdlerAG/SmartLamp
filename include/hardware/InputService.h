@@ -13,6 +13,7 @@ private:
         bool      last_state;
         bool      press_confirmed;
         bool      long_fired;
+        bool      ready = false;   // кнопку вже бачили відпущеною
         uint32_t  press_time;
         uint32_t  last_release;
         EventType short_evt;
@@ -57,6 +58,13 @@ public:
         // 1. Опитування та оновлення стану кожної кнопки з надійним антибрязкотом
         for (int i = 0; i < 3; i++) {
             bool cur = (digitalRead(btns[i].pin) == HIGH);
+
+            // «Натиснуто» ще до запуску: не натискання, доки кнопку не відпустять. Інакше лампа після
+            // перезапуску сама перемикала б вікно, світло або нічний режим
+            if (!btns[i].ready) {
+                btns[i].ready = !cur;
+                cur = false;
+            }
 
             if (i == 0) state.btn_l_pressed = cur;
             if (i == 1) state.btn_t_pressed = cur;
