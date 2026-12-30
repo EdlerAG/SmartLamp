@@ -81,7 +81,7 @@ const wake = alive(sky, (t, dt) => {
   for (const l of route.legs) {
     if (s < l.from) break;
     const p = clamp((s - l.from) / l.l || 0, 0, 1), x = l.a[0] + (l.b[0] - l.a[0]) * p, y = l.a[1] + (l.b[1] - l.a[1]) * p;
-    if (l.spray) { g.strokeStyle = '#7fbf5a'; const ex = (l.b[0] - l.a[0]) / l.l * strip * 2, ey = (l.b[1] - l.a[1]) / l.l * strip * 2, q = p === 1 ? 1 : 0; g.beginPath(); g.moveTo((l.a[0] - ex) * K, (l.a[1] - ey) * K); g.lineTo((x + ex * q) * K, (y + ey * q) * K); g.stroke(); }
+    if (l.spray) { g.strokeStyle = '#7fbf5a'; const ex = (l.b[0] - l.a[0]) / l.l * strip * 8, ey = (l.b[1] - l.a[1]) / l.l * strip * 8, q = p === 1 ? 1 : 0; g.beginPath(); g.moveTo((l.a[0] - ex) * K, (l.a[1] - ey) * K); g.lineTo((x + ex * q) * K, (y + ey * q) * K); g.stroke(); }
     pose = [x, y, Math.atan2(l.b[1] - l.a[1], l.b[0] - l.a[0]), l.spray];
   }
   g.restore();
