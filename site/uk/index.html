@@ -19,10 +19,12 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="preload" href="/onest.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
+<script src="/site.js" defer></script>
+<script src="/iron.js" defer></script>
 </head>
 <body>
 <header class="hero">
-  <nav class="wrap"><a href="#projects">Проєкти</a><a href="#about">Про мене</a><a href="https://github.com/EdlerAG">GitHub</a><a href="https://www.linkedin.com/in/yaroslav-obikhod/">LinkedIn</a><a href="/" lang="en" hreflang="en" aria-label="English">EN</a></nav>
+  <nav class="wrap"><a href="#projects">Проєкти</a><a href="#about">Про мене</a><a href="/uk/cv/">Резюме</a><a href="https://github.com/EdlerAG">GitHub</a><a href="https://www.linkedin.com/in/yaroslav-obikhod/">LinkedIn</a><a href="/" lang="en" hreflang="en" aria-label="English">EN</a></nav>
   <div class="wrap opening">
     <div class="who">
       <h1>Yaroslav Obikhod</h1>
@@ -106,14 +108,14 @@
         <h2 class="name"><b>Паяльник</b></h2>
         <p class="pitch">У заводському меню мого FNIRSI <span class="nb">HS-02A</span> немає української. Тепер у його прошивці нові екрани, шрифти, кольори й усе меню українською. Мій код на C стоїть там, де був заводський логотип. Код нагріву й захисту лишився заводським.</p>
       </div>
-      <picture><source srcset="/img/iron-start-still.webp" media="(prefers-reduced-motion: reduce)"><img src="/img/iron-start.webp" width="960" height="480" loading="lazy" alt="Стартова анімація: гаряче жало з іскрами випалює слово OBIKHOD літера за літерою, потім унизу з'являється HS-02A by Edler"></picture>
+      <div class="live" id="iron-live"><picture><source srcset="/img/iron-start-still.webp" media="(prefers-reduced-motion: reduce)"><img src="/img/iron-start.webp" width="960" height="480" loading="lazy" alt="Стартова анімація: гаряче жало з іскрами випалює слово OBIKHOD літера за літерою, потім унизу з'являється HS-02A by Edler"></picture></div>
     </div>
     <div class="screens">
       <figure><img src="/img/iron-work.webp" width="640" height="320" loading="lazy" alt="Робочий екран: 350 градусів, потужність 62 відсотки, 20 вольтів і графік із просіданнями нижче пунктиру"><figcaption><b>Видно просідання</b>Графік показує справжню температуру жала за останні 32 секунди. Заводський екран тримає задане число, доки різниця менша за 10°.</figcaption></figure>
       <figure><img src="/img/iron-menu.webp" width="640" height="320" loading="lazy" alt="Меню українською: пресети, напруга, потужність"><figcaption><b>41 напис</b>Кожен переклад мав уміститися на місці англійського. У шрифті нові великі й малі українські літери.</figcaption></figure>
       <figure><picture><source srcset="/img/iron-sleep-still.webp" media="(prefers-reduced-motion: reduce)"><img src="/img/iron-sleep.webp" width="640" height="320" loading="lazy" alt="Екран сну: смугасте сонце з написом OBIKHOD над рухомою сіткою, 35 градусів, лишилося пів години"></picture><figcaption><b>Сон</b>Ретро-сонце над сіткою, що рухається, температура жала й зворотний відлік.</figcaption></figure>
     </div>
-    <p class="note">Картинки зняті із самої прошивки в емуляторі, температура на них для прикладу.</p>
+    <p class="note">Картинки зняті із самої прошивки в емуляторі, температура на них для прикладу. На живому екрані нагрів вигаданий, а малювання повторює код прошивки.</p>
     <a class="more" href="https://github.com/EdlerAG/hs02a-obikhod">Код на GitHub</a>
   </div>
 </article>
@@ -175,10 +177,11 @@
     <div><h3>З чим працюю</h3><dl><dt>Основне</dt><dd>Python, FastAPI, SQLite, Linux, Git</dd><dt>ШІ</dt><dd>PyTorch, scikit-learn, навчання з підкріпленням, API мовних моделей</dd><dt>Залізо</dt><dd>ESP32, Arduino, C++, паяння й ремонт</dd><dt>Інфраструктура</dt><dd>Docker, Nginx, Caddy, Prometheus, Grafana</dd></dl></div>
     <div><h3>Мови</h3><dl><dt>Українська</dt><dd>Рідна</dd><dt>Англійська</dt><dd>B1, читання B2</dd></dl></div>
   </div>
+  <p class="cv"><a class="more" href="/uk/cv/">Резюме на одну сторінку</a> <a class="more plain" href="/uk/cv/Yaroslav-Obikhod-CV-UA.pdf" download>Завантажити PDF</a></p>
 </section>
 
 </main>
 
-<footer><p class="wrap">Написати мені можна в <a href="https://www.linkedin.com/in/yaroslav-obikhod/">LinkedIn</a>, а код лежить на <a href="https://github.com/EdlerAG">GitHub</a>.</p></footer>
+<footer><p class="wrap">Написати мені можна в <a href="https://www.linkedin.com/in/yaroslav-obikhod/">LinkedIn</a>, а код лежить на <a href="https://github.com/EdlerAG">GitHub</a>.</p><p class="wrap count">Сайт рахує відвідування без cookies і не зберігає IP-адрес.</p></footer>
 </body>
 </html>

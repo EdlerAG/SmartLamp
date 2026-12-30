@@ -81,11 +81,21 @@ main { padding-top: clamp(56px, 8vw, 112px); }
 /* Паяльник: колір і пікселі з його власного екрана */
 .iron { --accent: #14110a; padding-block: clamp(56px, 8vw, 112px) clamp(48px, 6vw, 80px); background: #ffc400; color: #14110a; }
 .iron .name b { background: none; }
-.iron img { width: 100%; height: auto; border-radius: 10px; }
+.iron img, .live canvas { width: 100%; height: auto; border-radius: 10px; }
 .screens { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px clamp(24px, 3vw, 44px); margin-top: clamp(40px, 5vw, 64px); }
 .screens figure { margin: 0; }
 .screens figcaption { margin-top: 16px; }
 .screens b { display: block; margin-bottom: 4px; font-weight: 650; }
+.live canvas { touch-action: manipulation; }
+.live [hidden] { display: none; }
+.keys { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.keys button { min-width: 48px; min-height: 48px; padding: 0 20px; border: 2px solid #14110a; border-radius: 24px; background: none; color: #14110a; font: inherit; font-weight: 600; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.keys button:hover { background: #ffd75a; }
+.keys .main { background: #14110a; color: #ffc400; }
+.keys .main:hover { background: #453600; }
+.keys .main.down { background: #fff3c4; color: #14110a; }
+.keys button:disabled { opacity: 0.4; cursor: default; }
+.say { min-height: 1.6em; margin-top: 12px; font-weight: 500; }
 .iron .note { margin-top: 32px; }
 .iron .more { background: #14110a; color: #ffc400; }
 .iron .more:hover { background: #453600; }
@@ -123,8 +133,13 @@ main { padding-top: clamp(56px, 8vw, 112px); }
 .facts dl { margin-top: 4px; }
 .facts dt { margin-top: 16px; color: var(--soft); }
 
+.cv { display: flex; flex-wrap: wrap; gap: 0 12px; margin-top: 20px; }
+.plain { background: none; color: inherit; box-shadow: inset 0 0 0 2px var(--ink); }
+.plain:hover { background: var(--line); }
+
 footer { margin-top: clamp(72px, 10vw, 128px); padding: 32px 0 48px; background: #15110f; color: #f6efe6; font-size: 1.1875rem; }
 footer a { text-underline-offset: 0.25em; }
+footer .count { margin-top: 12px; font-size: 1rem; color: #b8a99a; }
 
 @media (max-width: 860px) {
   .made, .made.three, .facts { grid-template-columns: 1fr 1fr; }

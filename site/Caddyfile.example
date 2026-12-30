@@ -4,19 +4,29 @@ www.edler.pp.ua {
 }
 
 edler.pp.ua {
-	@site path / /uk /uk/ /style.css /icon.svg /onest.woff2 /Onest-OFL.txt /img/*
+	@site path / /uk /uk/ /cv /cv/* /uk/cv /uk/cv/* /style.css /cv.css /site.js /iron.js /icon.svg /onest.woff2 /Onest-OFL.txt /img/*
 	handle @site {
 		root * /srv/edler
 		encode zstd gzip
 		header {
 			Cache-Control "no-cache"
-			Content-Security-Policy "default-src 'none'; img-src 'self'; font-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			Content-Security-Policy "default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 			Strict-Transport-Security "max-age=31536000"
 			X-Content-Type-Options "nosniff"
 			Referrer-Policy "strict-origin-when-cross-origin"
 			-Server
 		}
 		file_server
+	}
+	@seen {
+		method POST
+		path /seen
+	}
+	handle @seen {
+		request_body {
+			max_size 1KB
+		}
+		reverse_proxy 127.0.0.1:8095
 	}
 	handle {
 		redir https://lampa.edler.pp.ua{uri} temporary

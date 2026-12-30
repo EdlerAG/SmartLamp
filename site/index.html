@@ -19,10 +19,12 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="preload" href="/onest.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
+<script src="/site.js" defer></script>
+<script src="/iron.js" defer></script>
 </head>
 <body>
 <header class="hero">
-  <nav class="wrap"><a href="#projects">Projects</a><a href="#about">About me</a><a href="https://github.com/EdlerAG">GitHub</a><a href="https://www.linkedin.com/in/yaroslav-obikhod/">LinkedIn</a><a href="/uk/" lang="uk" hreflang="uk" aria-label="Українською">УКР</a></nav>
+  <nav class="wrap"><a href="#projects">Projects</a><a href="#about">About me</a><a href="/cv/">CV</a><a href="https://github.com/EdlerAG">GitHub</a><a href="https://www.linkedin.com/in/yaroslav-obikhod/">LinkedIn</a><a href="/uk/" lang="uk" hreflang="uk" aria-label="Українською">УКР</a></nav>
   <div class="wrap opening">
     <div class="who">
       <h1>Yaroslav Obikhod</h1>
@@ -106,14 +108,14 @@
         <h2 class="name"><b>Soldering iron</b></h2>
         <p class="pitch">My FNIRSI <span class="nb">HS-02A</span> came without Ukrainian. I opened up its firmware file and gave it a new look: screens, fonts, colours and a full Ukrainian menu. My C code sits where the factory logo used to be. The code for heating and protection is still the factory one.</p>
       </div>
-      <picture><source srcset="/img/iron-start-still.webp" media="(prefers-reduced-motion: reduce)"><img src="/img/iron-start.webp" width="960" height="480" loading="lazy" alt="Startup animation: the hot tip burns the word OBIKHOD letter by letter, sparks fly, then HS-02A by Edler appears below"></picture>
+      <div class="live" id="iron-live"><picture><source srcset="/img/iron-start-still.webp" media="(prefers-reduced-motion: reduce)"><img src="/img/iron-start.webp" width="960" height="480" loading="lazy" alt="Startup animation: the hot tip burns the word OBIKHOD letter by letter, sparks fly, then HS-02A by Edler appears below"></picture></div>
     </div>
     <div class="screens">
       <figure><img src="/img/iron-work.webp" width="640" height="320" loading="lazy" alt="Work screen: 350 degrees, 62 percent power, 20 volts, and a graph with dips below the dashed line"><figcaption><b>Dips are visible</b>The graph shows the last 32 seconds of the real tip temperature. The factory screen keeps showing the set number until the tip is 10° off.</figcaption></figure>
       <figure><img src="/img/iron-menu.webp" width="640" height="320" loading="lazy" alt="Menu in Ukrainian: presets, voltage, power"><figcaption><b>41 labels</b>Every translation had to fit where the English text was. The font has new small and capital Ukrainian letters.</figcaption></figure>
       <figure><picture><source srcset="/img/iron-sleep-still.webp" media="(prefers-reduced-motion: reduce)"><img src="/img/iron-sleep.webp" width="640" height="320" loading="lazy" alt="Sleep screen: a striped sun with the word OBIKHOD over a moving grid, 35 degrees, half an hour left"></picture><figcaption><b>Asleep</b>A retro sun over a moving grid, with the tip temperature and a countdown.</figcaption></figure>
     </div>
-    <p class="note">The pictures come from the firmware itself, run in an emulator. The temperatures are an example.</p>
+    <p class="note">The pictures come from the firmware itself, run in an emulator. The temperatures are an example. On the live screen the heating is simulated, and the drawing repeats the firmware code.</p>
     <a class="more" href="https://github.com/EdlerAG/hs02a-obikhod">Code on GitHub</a>
   </div>
 </article>
@@ -175,10 +177,11 @@
     <div><h3>What I work with</h3><dl><dt>Main</dt><dd>Python, FastAPI, SQLite, Linux, Git</dd><dt>AI</dt><dd>PyTorch, scikit-learn, reinforcement learning, language model APIs</dd><dt>Hardware</dt><dd>ESP32, Arduino, C++, soldering and repair</dd><dt>Infrastructure</dt><dd>Docker, Nginx, Caddy, Prometheus, Grafana</dd></dl></div>
     <div><h3>Languages</h3><dl><dt>Ukrainian</dt><dd>Native</dd><dt>English</dt><dd>B1, reading B2</dd></dl></div>
   </div>
+  <p class="cv"><a class="more" href="/cv/">CV on one page</a> <a class="more plain" href="/cv/Yaroslav-Obikhod-CV.pdf" download>Download PDF</a></p>
 </section>
 
 </main>
 
-<footer><p class="wrap">Write to me on <a href="https://www.linkedin.com/in/yaroslav-obikhod/">LinkedIn</a> or look at the code on <a href="https://github.com/EdlerAG">GitHub</a>.</p></footer>
+<footer><p class="wrap">Write to me on <a href="https://www.linkedin.com/in/yaroslav-obikhod/">LinkedIn</a> or look at the code on <a href="https://github.com/EdlerAG">GitHub</a>.</p><p class="wrap count">This site counts visits without cookies and does not keep IP addresses.</p></footer>
 </body>
 </html>
