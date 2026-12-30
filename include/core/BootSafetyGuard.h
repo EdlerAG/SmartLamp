@@ -12,14 +12,17 @@
  * 1. Працює у парі з extern "C" bool verifyRollbackLater() { return true; } у main.cpp,
  *    щоб Arduino-ESP32 initArduino() НЕ підтверджував нову OTA-прошивку до завершення перевірки!
  * 2. Двоетапна OTA-пробація (ESP_OTA_IMG_PENDING_VERIFY):
- *    - Хмарний OTA (коли є збережений Wi-Fi): вимагає реального oracle_online (після >= 10 с аптайму).
+ *    - Хмарний OTA (коли є збережений Wi-Fi): вимагає реального oracle_online після хвилини роботи (PROVEN_MS).
  *      Якщо за 150 с немає зв'язку із хмарою (або Wi-Fi онлайн 60 с без хмари) -> АВТО-ВІДКАТ!
- *    - Локальний OTA (/update через AP) або відсутній Wi-Fi: підтвердження після 25 с стабільності.
- * 3. Рахує streak у NVS ВИКЛЮЧНО для реальних крашів (PANIC / WDT).
+ *    - Локальний OTA (/update через AP) : підтвердження після хвилини роботи.
+ * 3. Рахує streak у NVS ВИКЛЮЧНО для реальних крашів (PANIC / WDT). Обнуляє його лише після STEADY_MS роботи:
+ *    лампа, що виходить на зв'язок і за 20 с падає, інакше перезапускалася б вічно.
  * 4. У Failsafe Rescue Mode (streak >= 3 без відкату) НІКОЛИ не підтверджує биту прошивку.
  * 5. Промотує pending_ota_sha -> ota_sha в NVS виключно після підтвердження стабільності.
  */
 class BootSafetyGuard {
+    static constexpr uint32_t PROVEN_MS = 60000;                    // стільки має пропрацювати нова прошивка (сторож спрацьовує за 20 с)
+    static constexpr uint32_t STEADY_MS = 180000;                   // після цього попередні збої вже не рахуються
 private:
     static bool& isConfirmed() {
         static bool s_confirmed = false;
@@ -78,6 +81,13 @@ private:
         Preferences p;
         if (p.begin("boot_safety", false)) {
             String bad_sha = p.getString("pending_sha", "");
+            if (bad_sha.length() < 16) {                            // уже підтверджена, а падає: знов її не ставимо
+                Preferences box;
+                if (box.begin("box_state", true)) {
+                    bad_sha = box.getString("ota_sha", "");
+                    box.end();
+                }
+            }
             if (bad_sha.length() >= 16) {
                 p.putString("failed_sha", bad_sha);
             }
@@ -227,7 +237,7 @@ public:
         uint32_t now = millis();
         uint32_t uptime = now - getBootMs();
 
-        if (is_wifi_connected) {
+        if (is_wifi_connected && !is_cloud_online) {                // скільки Wi-Fi є, а сервера не чути
             if (getWifiConnectedAtMs() == 0) getWifiConnectedAtMs() = now;
         } else {
             getWifiConnectedAtMs() = 0;
@@ -237,7 +247,7 @@ public:
             // Оновлення прийшло через Wi-Fi, тож підтверджує його лише вихід на сервер. Якщо нова прошивка «не бачить»
             // збереженої мережі, це теж її вада, а не лампа без Wi-Fi: повертаємося на попередню
             if (!wasLocalOta()) {
-                if (is_cloud_online && uptime >= 10000UL) {
+                if (is_cloud_online && uptime >= PROVEN_MS) {
                     Serial.printf("[BootSafetyGuard] Cloud OTA verified ONLINE (uptime=%ums)\n", uptime);
                     markBootSuccessful();
                     return;
@@ -257,7 +267,7 @@ public:
             }
 
             // Файл поставили власноруч через сторінку лампи: сервера поруч може й не бути
-            if (is_cloud_online || uptime >= 25000UL) {
+            if (uptime >= PROVEN_MS) {
                 Serial.printf("[BootSafetyGuard] Local/Offline OTA probation passed (uptime=%ums)\n", uptime);
                 markBootSuccessful();
             }
@@ -265,7 +275,7 @@ public:
         }
 
         // Звичайне завантаження (не пробація)
-        if (is_cloud_online || uptime >= 20000UL) {
+        if (uptime >= STEADY_MS) {
             markBootSuccessful();
         }
     }

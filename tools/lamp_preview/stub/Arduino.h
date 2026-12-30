@@ -55,6 +55,7 @@ static inline size_t strlcpy_(char*d,const char*s,size_t n){size_t l=strlen(s);i
 class String{ std::string s; public: String(const char*c=""):s(c?c:""){} String(int v):s(std::to_string(v)){}
  size_t length()const{return s.size();} const char* c_str()const{return s.c_str();} void reserve(size_t n){s.reserve(n);}
  String& operator+=(char c){s+=c;return *this;} String& operator+=(const char*c){s+=c;return *this;} String& operator+=(const String&o){s+=o.s;return *this;}
+ bool startsWith(const String&o)const{return s.compare(0,o.s.size(),o.s)==0;} void toLowerCase(){for(char&c:s)c=(char)tolower((unsigned char)c);}
  bool operator==(const char*c)const{return s==c;} char operator[](size_t i)const{return s[i];}
  friend String operator+(String a,const String&b){a+=b;return a;} };
 class Print{public: virtual ~Print(){} virtual size_t write(uint8_t)=0; virtual size_t write(const uint8_t*b,size_t n){size_t i=0;for(;i<n;i++)write(b[i]);return i;}
