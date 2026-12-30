@@ -4,7 +4,7 @@ www.edler.pp.ua {
 }
 
 edler.pp.ua {
-	@site path / /icon.svg /onest.woff2 /img/*
+	@site path / /icon.svg /onest.woff2 /Onest-OFL.txt /img/*
 	handle @site {
 		root * /srv/edler
 		encode zstd gzip
