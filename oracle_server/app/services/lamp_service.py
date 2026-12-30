@@ -14,7 +14,7 @@ import time
 from typing import Any, Dict, List, Optional, Set
 
 from app.core.config import settings
-from app.core.lamp import MAIN_LAMP, can_see, current_lamp, for_lamp
+from app.core.lamp import DEMO_LAMP, MAIN_LAMP, can_see, current_lamp, for_lamp
 from app.core.logger import logger
 from app.services.database_service import db_service
 
@@ -50,6 +50,9 @@ class LampService:
             for key in ("girl_id", "owner_chat_id"):
                 db_service.set_setting(key, "")
 
+        if not settings.DEMO_PASSWORD:
+            db_service.delete_lamp(DEMO_LAMP)      # перевірка скінчилась: календар перевіряльника більше не потрібен
+
     def _save(self, lamp: Dict[str, Any]) -> None:
         lamp = {"person": "", **lamp}
         self._lamps[lamp["id"]] = lamp
@@ -60,17 +63,20 @@ class LampService:
 
     def visible(self) -> List[str]:
         """Лампи, які може бачити той, хто зараз звертається."""
+        if current_lamp() == DEMO_LAMP:
+            return [DEMO_LAMP]
         return [lamp_id for lamp_id in self._lamps if can_see(lamp_id)]
 
     def exists(self, lamp_id: str) -> bool:
-        return lamp_id in self._lamps
+        return lamp_id in self._lamps or (lamp_id == DEMO_LAMP and bool(settings.DEMO_PASSWORD))
 
     def name(self, lamp_id: Optional[str] = None) -> str:
-        return self._lamps.get(lamp_id or current_lamp(), {}).get("name", "Лампа")
+        lamp_id = lamp_id or current_lamp()
+        return "Демо" if lamp_id == DEMO_LAMP else self._lamps.get(lamp_id, {}).get("name", "Лампа")
 
     def label(self, text: str) -> str:
         """Додає назву лампи до сповіщення, коли ламп кілька."""
-        return f"{self.name()}: {text}" if len(self._lamps) > 1 else text
+        return f"{self.name()}: {text}" if len(self._lamps) > 1 or current_lamp() == DEMO_LAMP else text
 
     # --- Чия лампа ---
     def person(self, lamp_id: Optional[str] = None) -> str:
@@ -79,6 +85,8 @@ class LampService:
 
     def person_chat(self, admin_chat: str = "") -> str:
         """Куди писати людині поточної лампи. Якщо лампа адміна, повертає admin_chat."""
+        if current_lamp() == DEMO_LAMP:
+            return ""
         person = self.person() or (settings.TG_GIRL_ID if len(self._lamps) == 1 and settings.TG_GIRL_ID != "0" else "")
         return admin_chat if person == ADMIN else person
 

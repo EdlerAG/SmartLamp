@@ -11,7 +11,7 @@ from fastapi import Cookie, Header, HTTPException, Request, status
 from starlette.requests import HTTPConnection
 
 from app.core.config import settings
-from app.core.lamp import MAIN_LAMP, show_only, use_lamp
+from app.core.lamp import DEMO_LAMP, MAIN_LAMP, show_only, use_lamp
 from app.core.logger import logger
 from app.services.database_service import db_service
 from app.services.lamp_service import lamp_service
@@ -206,11 +206,29 @@ def clear_login_failures(client_ip: str) -> None:
     _login_failures.pop(client_ip, None)
 
 
+# Пароль від демонстраційної лампи знають сторонні, тож їм відкрито лише календар і світло
+_DEMO_ROUTES = frozenset({
+    "GET /api/v5/state", "GET /api/v5/lamps", "GET /api/v5/setup/state",
+    "GET /api/v5/google/login", "GET /api/v5/google/status", "POST /api/v5/google/disconnect",
+    "GET /api/v5/calendar/login", "POST /api/v5/calendar/disconnect", "POST /api/v5/calendar/sync",
+    "GET /api/v5/calendar/events", "POST /api/v5/calendar/events", "DELETE /api/v5/calendar/events/{event_id}",
+    "POST /api/v5/auth/ws-ticket", "POST /api/v5/command",
+})
+
+
+def _open_in_demo(request: Request) -> bool:
+    return f"{request.method} {getattr(request.scope.get('route'), 'path', '')}" in _DEMO_ROUTES
+
+
 def enter_lamp(role: str, person: str, wanted: str = "") -> bool:
     """
     Вибирає лампу для того, хто увійшов: адмін може взяти будь-яку, решта лише свою.
     False: для цієї людини лампи немає.
     """
+    if person == DEMO_LAMP:
+        show_only((DEMO_LAMP,))
+        use_lamp(DEMO_LAMP)
+        return bool(settings.DEMO_PASSWORD)
     if role == "admin":
         show_only(None)
         use_lamp(wanted if lamp_service.exists(wanted) else MAIN_LAMP)
@@ -236,6 +254,8 @@ async def verify_access(
     request.state.person = person
     if role != "device" and not enter_lamp(role, person, request.headers.get("x-lamp") or ""):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=NO_LAMP_YET)
+    if person == DEMO_LAMP and not _open_in_demo(request):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="У демонстраційній лампі працюють календар і світло")
     return role
 
 

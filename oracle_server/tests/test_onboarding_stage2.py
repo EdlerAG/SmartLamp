@@ -18,6 +18,10 @@ from app.services.setup_service import setup_service
 
 
 class TestOnboardingStage2(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        lamp_service.give("main", "")          # інші тести могли віддати лампу
+
     async def asyncSetUp(self):
         # Очищаємо тестовий стан
         db_service.purge_sandbox_test_data()

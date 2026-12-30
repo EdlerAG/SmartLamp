@@ -4,7 +4,7 @@ from typing import Dict, Any, Optional, Deque, Tuple
 
 from app.core.config import settings
 from app.core.events import realtime_hub
-from app.core.lamp import current_lamp
+from app.core.lamp import DEMO_LAMP, current_lamp
 from app.core.logger import logger
 from app.core.security import lamp_link
 from app.domain.schemas import BoxTelemetryPayload, CommandPayload
@@ -66,6 +66,11 @@ _NON_COALESCIBLE_KEYS = frozenset({
     "stop_media", "birthday_celebrate", "timer_min",
     "sys_cmd", "led_cal_px",
 })
+
+
+# Демонстраційна лампа не має пристрою: показники вигадані, а з команд видно лише ці
+_DEMO_TELEMETRY = {"m": 0, "scr": 0, "b_pct": 65, "t": 22.4, "h": 46, "p": 748.0, "p_diff": 0.0, "fw": "demo"}
+_DEMO_COMMANDS = {"set_mode": "m", "set_screen": "scr", "brt_pct": "b_pct"}
 
 
 class LampState:
@@ -149,6 +154,8 @@ class StateService:
         state = self._lamps.get(lamp_id)
         if state is None:
             state = self._lamps[lamp_id] = LampState()
+            if lamp_id == DEMO_LAMP:
+                state.latest_telemetry = dict(_DEMO_TELEMETRY)
         return state
 
     def forget_lamp(self, lamp_id: str) -> None:
@@ -288,6 +295,9 @@ class StateService:
         2. Короткий TTL для живих/аудіо подій (sys_cmd/led_cal_px: 30с, play_url: 60с, msg: 180с).
         3. Коалесинг налаштувань строго в останній не-дискретний пакет хвоста черги (збереження хронології).
         """
+        if current_lamp() == DEMO_LAMP:
+            self.latest_telemetry.update({shown: data[cmd] for cmd, shown in _DEMO_COMMANDS.items() if type(data.get(cmd)) is int})
+            return 0
         item = dict(data)
         now = time.time()
         if "created_at" not in item:
@@ -455,7 +465,7 @@ class StateService:
         return {"ok": True, "dnd": new_dnd, "brt_pct": target_brt}
 
     def is_online(self) -> bool:
-        return self.last_seen > 0 and (time.time() - self.last_seen) < settings.BLACKOUT_TIMEOUT_SEC
+        return current_lamp() == DEMO_LAMP or self.last_seen > 0 and (time.time() - self.last_seen) < settings.BLACKOUT_TIMEOUT_SEC
 
     def seconds_since_seen(self) -> Optional[float]:
         if self.last_seen <= 0:

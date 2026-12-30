@@ -10,9 +10,12 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from app.api.endpoints_control import router as studio_router
 from app.core.config import settings
-from app.core.lamp import MAIN_LAMP, for_lamp
+from app.core.lamp import DEMO_LAMP, MAIN_LAMP, for_lamp
+from app.core.security import _DEMO_ROUTES
 from app.services.database_service import DatabaseService, db_service
+from app.services.google_calendar_service import google_calendar_service
 from app.services.lamp_service import ADMIN, MAX_LAMPS, lamp_service
 from app.services.push_service import push_service
 from app.services.routine_service import routine_service
@@ -656,3 +659,85 @@ def test_person_chosen_before_the_split_keeps_the_first_lamp(client):
     lamp_service.give(MAIN_LAMP, "")
     lamp_service.reload()                                        # вибір адміна старі записи більше не перебивають
     assert lamp_service.person(MAIN_LAMP) == ""
+
+
+@pytest.fixture()
+def demo(client):
+    """Вхід за DEMO_PASSWORD, як у того, хто перевіряє додаток."""
+    object.__setattr__(settings, "DEMO_PASSWORD", "demo-pass-for-tests")
+    r = client.post("/api/v5/auth/login", json={"password": "demo-pass-for-tests"})
+    assert r.status_code == 200, r.text
+    client.cookies.clear()
+    yield {"mb_session": r.json()["token"]}
+    object.__setattr__(settings, "DEMO_PASSWORD", "")
+    lamp_service.reload()
+    for service in (state_service, google_calendar_service):
+        service.forget_lamp(DEMO_LAMP)
+
+
+def test_demo_password_opens_only_the_demo_lamp(client, demo):
+    join_two(client)
+    lamp_service.give(CHIP_B, HER)
+    for lamp_id in (MAIN_LAMP, CHIP_B):
+        with for_lamp(lamp_id):
+            db_service.set_setting("spotify_refresh_token", "real")
+            db_service.set_setting("google_calendar_tokens", {"refresh_token": "real"})
+    for asked in ({}, {"X-Lamp": MAIN_LAMP}, {"X-Lamp": CHIP_B}):
+        state = client.get("/api/v5/state", cookies=demo, headers=asked).json()
+        assert state["lamp"] == DEMO_LAMP and state["is_online"] and state["user_role"] == "owner"
+        assert [lamp["id"] for lamp in state["lamps"]] == [DEMO_LAMP]
+        assert state["telemetry"]["fw"] == "demo" and not state["spotify"].get("linked") and not state["google_calendar_linked"]
+    assert [lamp["id"] for lamp in client.get("/api/v5/lamps", cookies=demo).json()["lamps"]] == [DEMO_LAMP]
+    ticket = client.post("/api/v5/auth/ws-ticket", cookies=demo).json()["ticket"]
+    with client.websocket_connect(f"/ws/dashboard?ticket={ticket}&lamp={CHIP_B}") as ws:
+        assert ws.receive_json()["state"]["lamp"] == DEMO_LAMP
+
+
+def test_demo_lamp_runs_calendar_and_light_and_nothing_else(client, demo):
+    r = client.post("/api/v5/calendar/events", json={"summary": "Review", "time_str": "23:59"}, cookies=demo)
+    assert r.status_code == 200, r.text
+    events = client.get("/api/v5/calendar/events", cookies=demo).json()["events"]
+    assert [e["summary"] for e in events] == ["Review"]
+    assert client.delete(f"/api/v5/calendar/events/{events[0]['id']}", cookies=demo).json()["ok"]
+    assert client.get("/api/v5/calendar/login", cookies=demo).status_code == 200
+
+    waiting = len(state_service.command_queue)
+    client.post("/api/v5/command", json={"set_mode": 5, "msg": "hi"}, cookies=demo)
+    assert client.get("/api/v5/state?fast=true", cookies=demo).json()["telemetry"]["m"] == 5
+    with for_lamp(DEMO_LAMP):
+        assert not state_service.command_queue
+        assert lamp_service.person_chat("1") == ""
+        assert lamp_service.label("Готово") == "Демо: Готово"
+    assert len(state_service.command_queue) == waiting
+
+    allowed = set()
+    for route in studio_router.routes:
+        for method in getattr(route, "methods", None) or ():
+            path = route.path.replace("{lamp_id}", MAIN_LAMP)
+            if path.startswith("/api/") and "/box/" not in path and "auth/" not in path and "callback" not in path and method != "HEAD":
+                r = client.request(method, path.replace("{", "").replace("}", ""), cookies=demo, json={})
+                if r.status_code != 403:
+                    allowed.add(f"{method} {route.path}")
+    assert "GET /api/v5/state" in allowed and allowed <= _DEMO_ROUTES, allowed - _DEMO_ROUTES
+
+
+def test_admin_and_people_do_not_notice_the_demo_lamp(client, admin, demo):
+    client.get("/api/v5/state", cookies=demo)
+    assert lamp_service.ids() == [MAIN_LAMP]
+    state = client.get("/api/v5/state", cookies=admin).json()
+    assert state["lamp"] == MAIN_LAMP and [lamp["id"] for lamp in state["lamps"]] == [MAIN_LAMP]
+    assert lamp_service.label("Готово") == "Готово"
+
+
+def test_demo_login_ends_with_its_password(client, demo):
+    client.post("/api/v5/calendar/events", json={"summary": "Review", "time_str": "23:59"}, cookies=demo)
+    with for_lamp(DEMO_LAMP):
+        db_service.set_setting("google_calendar_tokens", {"refresh_token": "x"})
+    object.__setattr__(settings, "DEMO_PASSWORD", "")
+    assert client.get("/api/v5/state", cookies=demo).status_code == 403
+    assert client.post("/api/v5/auth/login", json={"password": ""}).status_code == 401
+    lamp_service.reload()
+    with for_lamp(DEMO_LAMP):
+        assert not db_service.get_setting("google_calendar_tokens", {})
+        google_calendar_service.forget_lamp(DEMO_LAMP)
+        assert not google_calendar_service.is_linked()

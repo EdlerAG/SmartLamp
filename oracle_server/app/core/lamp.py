@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from typing import Any, Callable, Dict, Iterable, Iterator, Optional, Tuple
 
 MAIN_LAMP = "main"
+DEMO_LAMP = "demo"       # лампа без пристрою для тих, хто перевіряє додаток: вхід за DEMO_PASSWORD
 
 _current: ContextVar[str] = ContextVar("lamp", default=MAIN_LAMP)
 _visible: ContextVar[Optional[Tuple[str, ...]]] = ContextVar("visible_lamps", default=None)

@@ -47,6 +47,7 @@ class Settings:
     DB_ENCRYPTION_KEY: str = os.getenv("DB_ENCRYPTION_KEY", "")
     DASHBOARD_PASSWORD: str = os.getenv("DASHBOARD_PASSWORD", os.getenv("MAGICBOX_KEY", "0511"))
     OWNER_PASSWORD: str = os.getenv("OWNER_PASSWORD", "")
+    DEMO_PASSWORD: str = os.getenv("DEMO_PASSWORD", "")
     VAPID_SUBJECT: str = os.getenv("VAPID_SUBJECT", "mailto:support@smartlamp.app")
     PUBLIC_SERVER_URL: str = os.getenv("PUBLIC_SERVER_URL", "http://127.0.0.1:8000").rstrip("/")
     OTA_BASE_URL: str = os.getenv("OTA_BASE_URL", "").rstrip("/")

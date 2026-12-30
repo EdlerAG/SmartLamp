@@ -98,8 +98,9 @@ PRIVACY_POLICY_HTML = _PAGE % {"title": "Політика конфіденцій
 <li><b>Зберігання:</b> події, прочитані з Google, тримаються в пам'яті сервера й оновлюються кожні кілька хвилин. Події, які ти
 створюєш у SmartLamp, записуються і в його базу. Ключ доступу зберігається зашифрованим, доки ти не відключиш календар.</li>
 <li><b>Хто бачить:</b> події бачить власник календаря та адміністратор сервера, який обслуговує лампу.</li>
-<li><b>Інші сервіси:</b> події отримує лише Telegram, коли календар відкривають у боті. Для реклами, продажу чи навчання
-штучного інтелекту ці дані не використовуються.</li>
+<li><b>Інші сервіси:</b> події отримує лише Telegram, коли календар відкривають у боті. Події, які ти створюєш у SmartLamp, потрапляють
+і в резервну копію бази, яку адміністратор зберігає у своєму Telegram.
+Для реклами, продажу чи навчання штучного інтелекту ці дані не використовуються.</li>
 </ul>
 
 <h2>Доступ до Google та Spotify</h2>
@@ -125,7 +126,8 @@ time of upcoming events.</li>
 <li><b>Storage:</b> events read from Google stay in server memory and refresh every few minutes. Events you create in
 SmartLamp are also saved in its database. The access token is stored encrypted until you disconnect the calendar.</li>
 <li><b>Who can see it:</b> the calendar's owner and the administrator of the server that runs the lamp.</li>
-<li><b>Sharing:</b> the only other service that receives events is Telegram, when the calendar is opened in the bot. The
+<li><b>Sharing:</b> the only other service that receives events is Telegram, when the calendar is opened in the bot.
+Events you create in SmartLamp are also part of the database backup, which the administrator keeps in their Telegram. The
 data is not sold or used for advertising or to train AI.</li>
 <li><b>Deletion:</b> disconnect the calendar in the studio, or revoke access in your
 <a href="https://myaccount.google.com/permissions">Google account</a>.</li>

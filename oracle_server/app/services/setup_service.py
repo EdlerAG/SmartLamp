@@ -2,6 +2,7 @@
 import time
 from typing import Dict, Any
 
+from app.core.lamp import DEMO_LAMP, current_lamp
 from app.services.database_service import db_service
 from app.services.lamp_service import ADMIN, lamp_service
 from app.services.spotify_service import spotify_service
@@ -45,7 +46,7 @@ class SetupService:
             "telegram": self.is_paired(steps),
             "spotify": spotify_service.is_linked(),
             "calendar": google_calendar_service.is_linked(),
-            "hidden": steps.get("portal_tour", {}).get("status") in ("done", "dismissed"),
+            "hidden": current_lamp() == DEMO_LAMP or steps.get("portal_tour", {}).get("status") in ("done", "dismissed"),
         }
 
     def choose_light(self, mood: str) -> str:

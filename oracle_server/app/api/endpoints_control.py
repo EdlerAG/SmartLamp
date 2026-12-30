@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Stre
 import orjson
 
 from app.core.config import settings, weak_secrets
-from app.core.lamp import MAIN_LAMP, can_see, current_lamp, for_lamp, use_lamp
+from app.core.lamp import DEMO_LAMP, MAIN_LAMP, can_see, current_lamp, for_lamp, use_lamp
 from app.core.logger import logger
 from app.core.events import realtime_hub
 from app.core.security import (
@@ -127,18 +127,20 @@ async def login_dashboard(req: LoginRequest, request: Request, response: Respons
         )
 
     # Ролі доступу: admin за API_KEY або DASHBOARD_PASSWORD; owner лише за окремим OWNER_PASSWORD із .env
-    role = None
+    role, person = None, ""
     if same_secret(req.password, settings.API_KEY):
         role = "admin"
     elif same_secret(req.password, settings.DASHBOARD_PASSWORD):
         role = "admin"
     elif settings.OWNER_PASSWORD and same_secret(req.password, settings.OWNER_PASSWORD):
         role = "owner"
+    elif settings.DEMO_PASSWORD and same_secret(req.password, settings.DEMO_PASSWORD):
+        role, person = "owner", DEMO_LAMP
 
     if role:
         clear_login_failures(client_ip)
         session_token = secrets.token_urlsafe(36)
-        db_service.create_session(session_token, role=role, duration_sec=86400 * 14)
+        db_service.create_session(session_token, role=role, duration_sec=86400 * 14, person=person)
 
         is_https = is_https_request(request)
         response.set_cookie(
