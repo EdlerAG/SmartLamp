@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Edler: проєкти</title>
+<meta name="description" content="Проєкти Edler. SmartLamp: лампа з круглим екраном, від плати й прошивки до сервера та студії в браузері.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="canonical" href="https://edler.pp.ua/">
+<meta property="og:title" content="Edler: проєкти">
+<meta property="og:description" content="SmartLamp та інші проєкти, кожен на власній адресі.">
+<meta property="og:url" content="https://edler.pp.ua/">
+<link rel="preload" href="onest.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face { font-family: Onest; src: url(onest.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
+:root { --paper: #e9edf0; --ink: #14181d; --soft: #515b66; --line: #c6ced5; }
+@media (prefers-color-scheme: dark) { :root { --paper: #12161a; --ink: #eef2f5; --soft: #9aa6b1; --line: #2c353d; } }
+* { box-sizing: border-box; margin: 0; }
+html { -webkit-text-size-adjust: 100%; }
+body { background: var(--paper); color: var(--ink); font: 1.0625rem/1.6 Onest, system-ui, sans-serif; }
+img { display: block; max-width: 100%; }
+a { color: inherit; }
+:focus-visible { outline: 3px solid var(--accent, var(--ink)); outline-offset: 4px; border-radius: 6px; }
+.wrap { width: min(100% - 40px, 1180px); margin-inline: auto; }
+
+.intro { padding: clamp(40px, 7vw, 88px) 0 clamp(40px, 6vw, 72px); }
+.intro h1 { font-size: 1.0625rem; font-weight: 650; }
+.intro p { max-width: 26ch; margin-top: 12px; font-size: clamp(1.5rem, 3.4vw, 2.375rem); line-height: 1.25; font-weight: 450; letter-spacing: -0.015em; text-wrap: balance; }
+
+/* Проєкт: адреса, вікно, подробиці */
+.address { display: block; font-size: min(11.8vw, 9.6rem); line-height: 1.05; font-weight: 650; letter-spacing: -0.045em; text-decoration: none; white-space: nowrap; }
+.address span { color: var(--soft); font-weight: 300; }
+.address b { font-weight: inherit; background: linear-gradient(var(--accent), var(--accent)) 0 97% / 100% 0.045em no-repeat; transition: background-size 0.25s; }
+.address:hover b { background-size: 100% 0.1em; }
+.pitch { max-width: 58ch; margin: 20px 0 36px; font-size: 1.1875rem; }
+
+.stage { --glow: #b4692e; position: relative; border: 0; min-width: 0; padding: clamp(36px, 6vw, 72px) 16px 28px; border-radius: 28px; overflow: hidden; background: #15110f; color: #f6efe6;
+  display: grid; justify-items: center; }
+.stage::before { content: ""; position: absolute; left: 50%; top: 42%; width: 1100px; height: 900px; transform: translate(-50%, -50%); pointer-events: none;
+  background: radial-gradient(closest-side, var(--glow), transparent); opacity: 0.62; }
+.stage:has(#s-song:checked) { --glow: #a8455c; }
+.stage:has(#s-message:checked) { --glow: #9c5038; }
+.stage:has(#s-timer:checked) { --glow: #c4553f; }
+.lamp { position: relative; width: min(74vw, 400px); aspect-ratio: 1; padding: 10px; border-radius: 50%; background: #070605; box-shadow: 0 0 0 1px #4a3d33, 0 30px 80px rgb(0 0 0 / 0.55); }
+.lamp img { display: none; width: 100%; height: 100%; border-radius: 50%; }
+.stage:has(#s-clock:checked) .clock, .stage:has(#s-song:checked) .song,
+.stage:has(#s-message:checked) .message, .stage:has(#s-timer:checked) .timer { display: block; }
+.picks { position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: clamp(28px, 4vw, 44px); }
+.picks input { position: absolute; opacity: 0; }
+.picks label { min-height: 44px; display: grid; place-items: center; padding: 0 18px; border-radius: 22px; font-size: 1rem; font-weight: 500; color: #e2d5c8; cursor: pointer; }
+.picks label:hover { background: rgb(255 255 255 / 0.1); }
+.picks input:checked + label { background: #f6efe6; color: #1c1613; }
+.picks input:focus-visible + label { outline: 3px solid #f6efe6; outline-offset: 3px; }
+
+.made { display: grid; grid-template-columns: repeat(4, 1fr); gap: 28px clamp(24px, 3vw, 44px); margin: 44px 0 clamp(48px, 7vw, 88px); }
+.made dt { font-weight: 650; }
+.made dd { margin-top: 6px; color: var(--soft); }
+.studio { display: grid; grid-template-columns: minmax(0, 2.35fr) minmax(0, 1fr); gap: clamp(24px, 4vw, 56px); align-items: center; }
+.studio img { width: 100%; height: auto; border-radius: 16px; }
+.studio h2 { font-size: 1.625rem; line-height: 1.2; font-weight: 650; letter-spacing: -0.02em; text-wrap: balance; }
+.studio p { margin-top: 12px; color: var(--soft); }
+.more { display: inline-flex; align-items: center; min-height: 48px; margin-top: 24px; padding: 0 24px; border-radius: 24px; background: var(--ink); color: var(--paper); font-weight: 600; text-decoration: none; }
+.more:hover { background: var(--soft); }
+.project + .project { margin-top: clamp(80px, 12vw, 160px); }
+
+footer { margin-top: clamp(72px, 10vw, 128px); padding: 24px 0 40px; border-top: 1px solid var(--line); color: var(--soft); }
+
+@media (max-width: 860px) { .made { grid-template-columns: 1fr 1fr; } .studio { grid-template-columns: 1fr; } }
+@media (max-width: 460px) { .made { grid-template-columns: 1fr; gap: 20px; } .picks label { padding: 0 14px; } }
+@media (prefers-reduced-motion: reduce) { .address b { transition: none; } }
+</style>
+</head>
+<body>
+<header class="intro wrap">
+  <h1>Edler</h1>
+  <p>Роблю речі цілком: залізо, прошивку, сервер і сайт.</p>
+</header>
+
+<main class="wrap">
+
+<!-- Новий проєкт: скопіюй <article> і зміни адресу, колір --accent, текст і картинку. Докладніше в README.md поруч. -->
+<article class="project" style="--accent:#e8794f">
+  <a class="address" href="https://lampa.edler.pp.ua/about"><b>lampa</b><span>.edler.pp.ua</span></a>
+  <p class="pitch">SmartLamp, саморобна лампа з круглим екраном. Показує час, погоду в кімнаті, пісню зі Spotify, повідомлення з Telegram і найближчу справу з календаря.</p>
+
+  <fieldset class="stage" aria-label="Екрани лампи">
+    <div class="lamp">
+      <img class="clock" src="img/clock.webp" width="480" height="480" alt="Годинник: 21:47, у кімнаті 22,4 градуса, надворі сніг">
+      <picture>
+        <source srcset="img/vinyl.webp" media="(prefers-reduced-motion: reduce)">
+        <img class="song" src="img/song.webp" width="300" height="300" loading="lazy" alt="Обкладинка лягає на платівку, і платівка крутиться">
+      </picture>
+      <img class="message" src="img/message.webp" width="480" height="480" loading="lazy" alt="Повідомлення з Telegram на екрані лампи">
+      <img class="timer" src="img/timer.webp" width="480" height="480" loading="lazy" alt="Таймер: лишилося 17 хвилин 23 секунди">
+    </div>
+    <div class="picks">
+      <input type="radio" name="screen" id="s-clock" checked><label for="s-clock">Годинник</label>
+      <input type="radio" name="screen" id="s-song"><label for="s-song">Музика</label>
+      <input type="radio" name="screen" id="s-message"><label for="s-message">Повідомлення</label>
+      <input type="radio" name="screen" id="s-timer"><label for="s-timer">Таймер</label>
+    </div>
+  </fieldset>
+
+  <dl class="made">
+    <div><dt>Залізо</dt><dd>ESP32-S3, круглий екран 240×240, 60 світлодіодів, звук, датчики температури, вологості й тиску.</dd></div>
+    <div><dt>Прошивка</dt><dd>C++. Без інтернету лампа працює далі, а після невдалого оновлення сама повертає попередню версію.</dd></div>
+    <div><dt>Сервер</dt><dd>Python і FastAPI. Тримає зв'язок із лампою, Spotify, Google Календарем і Telegram-ботом.</dd></div>
+    <div><dt>Студія</dt><dd>Сайт для телефона й комп'ютера. Чисті HTML, CSS і JavaScript, без бібліотек.</dd></div>
+  </dl>
+
+  <section class="studio">
+    <img src="img/studio.webp" width="870" height="558" loading="lazy" alt="Студія в браузері: яскравість, вибір екрана та плеєр">
+    <div>
+      <h2>Лампою керують зі студії в браузері</h2>
+      <p>Світло, музика, свої гіфки, будильник і тихі години. Те саме вміє Telegram-бот.</p>
+      <a class="more" href="https://lampa.edler.pp.ua/about">Більше про лампу</a>
+    </div>
+  </section>
+</article>
+
+</main>
+
+<footer><div class="wrap">Кожен проєкт має власну адресу перед edler.pp.ua</div></footer>
+</body>
+</html>

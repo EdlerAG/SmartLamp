@@ -1,0 +1,24 @@
+# Замінює блок «edler.pp.ua, www.edler.pp.ua» у /etc/caddy/Caddyfile
+www.edler.pp.ua {
+	redir https://edler.pp.ua{uri} temporary
+}
+
+edler.pp.ua {
+	@site path / /icon.svg /onest.woff2 /img/*
+	handle @site {
+		root * /srv/edler
+		encode zstd gzip
+		header {
+			Cache-Control "no-cache"
+			Content-Security-Policy "default-src 'none'; img-src 'self'; font-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			Strict-Transport-Security "max-age=31536000"
+			X-Content-Type-Options "nosniff"
+			Referrer-Policy "strict-origin-when-cross-origin"
+			-Server
+		}
+		file_server
+	}
+	handle {
+		redir https://lampa.edler.pp.ua{uri} temporary
+	}
+}
