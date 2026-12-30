@@ -4,53 +4,58 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Yaroslav Obikhod: проєкти</title>
-<meta name="description" content="Проєкти Yaroslav Obikhod: лампа SmartLamp з круглим екраном, ШІ для енергії вдома HEMS і торговий сервер QuantCore.">
+<meta name="description" content="Yaroslav Obikhod, магістратура з комп'ютерних наук у КПІ. Лампа з круглим екраном, ШІ для енергії вдома, торговий сервер, прошивка паяльника та інше.">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#15110f">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="canonical" href="https://edler.pp.ua/uk/">
 <link rel="alternate" hreflang="en" href="https://edler.pp.ua/">
 <link rel="alternate" hreflang="uk" href="https://edler.pp.ua/uk/">
 <link rel="alternate" hreflang="x-default" href="https://edler.pp.ua/">
 <meta property="og:title" content="Yaroslav Obikhod: проєкти">
-<meta property="og:description" content="Лампа з круглим екраном, ШІ для енергії вдома й торговий сервер.">
+<meta property="og:description" content="Лампа з круглим екраном, ШІ для енергії вдома, торговий сервер, прошивка паяльника та інше.">
 <meta property="og:url" content="https://edler.pp.ua/uk/">
+<meta property="og:image" content="https://edler.pp.ua/img/card.jpg">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="preload" href="/onest.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header class="intro wrap">
-  <div class="bar">
-    <h1>Yaroslav Obikhod</h1>
-    <nav aria-label="Проєкти"><a href="#smartlamp">SmartLamp</a><a href="#hems">HEMS</a><a href="#quantcore">QuantCore</a><a href="https://github.com/EdlerAG">GitHub</a><a href="https://www.linkedin.com/in/yaroslav-obikhod/">LinkedIn</a><a href="/" lang="en" hreflang="en">English</a></nav>
+<header class="hero">
+  <nav class="wrap"><a href="#projects">Проєкти</a><a href="#about">Про мене</a><a href="https://github.com/EdlerAG">GitHub</a><a href="https://www.linkedin.com/in/yaroslav-obikhod/">LinkedIn</a><a href="/" lang="en" hreflang="en" aria-label="English">EN</a></nav>
+  <div class="wrap opening">
+    <div class="who">
+      <h1>Yaroslav Obikhod</h1>
+      <p class="lead">Роблю речі цілком: від плати й прошивки до сервера, сайту та моделей ШІ.</p>
+      <p>Навчаюся в магістратурі КПІ імені Ігоря Сікорського на комп'ютерних науках, бакалаврат там само, зі штучного інтелекту. Шукаю першу постійну роботу: розробка, дані або ІТ-інфраструктура.</p>
+    </div>
+    <fieldset class="stage" aria-label="Екрани лампи">
+      <div class="lamp">
+        <img class="clock" src="/img/clock.webp" width="480" height="480" alt="Годинник: 21:47, у кімнаті 22,4 градуса, надворі сніг">
+        <picture>
+          <source srcset="/img/vinyl.webp" media="(prefers-reduced-motion: reduce)">
+          <img class="song" src="/img/song.webp" width="300" height="300" loading="lazy" alt="Обкладинка лягає на платівку, і платівка крутиться">
+        </picture>
+        <img class="message" src="/img/message.webp" width="480" height="480" loading="lazy" alt="Повідомлення з Telegram на екрані лампи">
+        <img class="timer" src="/img/timer.webp" width="480" height="480" loading="lazy" alt="Таймер: лишилося 17 хвилин 23 секунди">
+      </div>
+      <div class="picks">
+        <input type="radio" name="screen" id="s-clock" checked><label for="s-clock">Годинник</label>
+        <input type="radio" name="screen" id="s-song"><label for="s-song">Музика</label>
+        <input type="radio" name="screen" id="s-message"><label for="s-message">Повідомлення</label>
+        <input type="radio" name="screen" id="s-timer"><label for="s-timer">Таймер</label>
+      </div>
+      <p>SmartLamp, мій найбільший проєкт. Обери екран.</p>
+    </fieldset>
   </div>
-  <p>Роблю речі цілком: від плати й прошивки до сервера, сайту та моделей ШІ.</p>
 </header>
 
-<main class="wrap">
+<main id="projects">
 
-<!-- Новий проєкт: скопіюй <article> і зміни адресу, колір --accent, текст і картинку. Докладніше в README.md поруч. -->
-<article class="project" id="smartlamp" style="--accent:#e8794f">
-  <a class="address" href="https://lampa.edler.pp.ua/about"><b>lampa</b><span>.edler.pp.ua</span></a>
+<!-- Новий проєкт: додай <article> і тут, і в другій мовній версії. Докладніше в README.md поруч. -->
+<article class="project wrap" id="smartlamp" style="--accent:#e8794f">
+  <h2><a class="address" href="https://lampa.edler.pp.ua/about"><b>lampa</b><span>.edler.pp.ua</span></a></h2>
   <p class="pitch">SmartLamp, саморобна лампа з круглим екраном. Показує час, погоду в кімнаті, пісню зі Spotify, повідомлення з Telegram і найближчу справу з календаря.</p>
-
-  <fieldset class="stage" aria-label="Екрани лампи">
-    <div class="lamp">
-      <img class="clock" src="/img/clock.webp" width="480" height="480" alt="Годинник: 21:47, у кімнаті 22,4 градуса, надворі сніг">
-      <picture>
-        <source srcset="/img/vinyl.webp" media="(prefers-reduced-motion: reduce)">
-        <img class="song" src="/img/song.webp" width="300" height="300" loading="lazy" alt="Обкладинка лягає на платівку, і платівка крутиться">
-      </picture>
-      <img class="message" src="/img/message.webp" width="480" height="480" loading="lazy" alt="Повідомлення з Telegram на екрані лампи">
-      <img class="timer" src="/img/timer.webp" width="480" height="480" loading="lazy" alt="Таймер: лишилося 17 хвилин 23 секунди">
-    </div>
-    <div class="picks">
-      <input type="radio" name="screen" id="s-clock" checked><label for="s-clock">Годинник</label>
-      <input type="radio" name="screen" id="s-song"><label for="s-song">Музика</label>
-      <input type="radio" name="screen" id="s-message"><label for="s-message">Повідомлення</label>
-      <input type="radio" name="screen" id="s-timer"><label for="s-timer">Таймер</label>
-    </div>
-  </fieldset>
-
   <dl class="made">
     <div><dt>Залізо</dt><dd>ESP32-S3, круглий екран 240×240, 60 світлодіодів, звук, датчики температури, вологості й тиску.</dd></div>
     <div><dt>Прошивка</dt><dd>C++. Без інтернету лампа працює далі, а після невдалого оновлення сама повертає попередню версію.</dd></div>
@@ -61,14 +66,14 @@
   <section class="studio">
     <img src="/img/studio.webp" width="870" height="558" loading="lazy" alt="Студія в браузері: яскравість, вибір екрана та плеєр">
     <div>
-      <h2>Лампою керують зі студії в браузері</h2>
+      <h3 class="big">Лампою керують зі студії в браузері</h3>
       <p>Світло, музика, свої гіфки, будильник і тихі години. Те саме вміє Telegram-бот.</p>
       <a class="more" href="https://lampa.edler.pp.ua/about">Більше про лампу</a>
     </div>
   </section>
 </article>
 
-<article class="project" id="hems" style="--accent:var(--green)">
+<article class="project wrap" id="hems" style="--accent:var(--green)">
   <h2 class="name"><b>HEMS</b></h2>
   <p class="pitch">Моя дипломна робота в КПІ: ШІ, який керує енергією вдома. Сам вирішує, коли заряджати батарею й електромобіль, а коли берегти заряд. Захищена в червні 2026 року.</p>
 
@@ -94,19 +99,85 @@
   <a class="more" href="https://github.com/EdlerAG/dyplom-hems-sac">Код на GitHub</a>
 </article>
 
-<article class="project" id="quantcore" style="--accent:var(--blue)">
+<article class="project iron" id="iron">
+  <div class="wrap">
+    <div class="split">
+      <div>
+        <h2 class="name"><b>Паяльник</b></h2>
+        <p class="pitch">У заводському меню мого FNIRSI <span class="nb">HS-02A</span> немає української. Тому шрифт, написи меню й заставку знайдено просто у файлі прошивки та замінено на свої.</p>
+        <img class="boot" src="/img/boot.png" width="160" height="43" loading="lazy" alt="Нова заставка: значок мікросхеми й напис Obikhod Custom FW by Edler">
+      </div>
+      <svg class="letters" viewBox="0 0 68 37" shape-rendering="crispEdges" role="img" aria-label="21 українська літера, намальована по пікселях: Б Г Д Є Ж З И І Ї Й Л П У Ф Ц Ч Ш Щ Ю Я Ь"><path d="M1 0h6v1h-6zM1 1h1v1h-1zM1 2h1v1h-1zM1 3h5v1h-5zM1 4h1v1h-1zM6 4h1v1h-1zM1 5h1v1h-1zM6 5h1v1h-1zM1 6h1v1h-1zM6 6h1v1h-1zM1 7h1v1h-1zM6 7h1v1h-1zM1 8h1v1h-1zM6 8h1v1h-1zM1 9h5v1h-5zM11 0h6v1h-6zM11 1h1v1h-1zM16 1h1v1h-1zM11 2h1v1h-1zM11 3h1v1h-1zM11 4h1v1h-1zM11 5h1v1h-1zM11 6h1v1h-1zM11 7h1v1h-1zM11 8h1v1h-1zM11 9h1v1h-1zM23 0h3v1h-3zM22 1h1v1h-1zM25 1h1v1h-1zM22 2h1v1h-1zM25 2h1v1h-1zM22 3h1v1h-1zM25 3h1v1h-1zM22 4h1v1h-1zM25 4h1v1h-1zM22 5h1v1h-1zM25 5h1v1h-1zM22 6h1v1h-1zM25 6h1v1h-1zM22 7h1v1h-1zM25 7h1v1h-1zM21 8h6v1h-6zM21 9h1v1h-1zM26 9h1v1h-1zM21 10h1v1h-1zM26 10h1v1h-1zM32 0h4v1h-4zM31 1h1v1h-1zM36 1h1v1h-1zM31 2h1v1h-1zM31 3h1v1h-1zM31 4h5v1h-5zM31 5h1v1h-1zM31 6h1v1h-1zM31 7h1v1h-1zM36 7h1v1h-1zM32 8h4v1h-4zM40 0h1v1h-1zM43 0h1v1h-1zM46 0h1v1h-1zM40 1h1v1h-1zM43 1h1v1h-1zM46 1h1v1h-1zM41 2h1v1h-1zM43 2h1v1h-1zM45 2h1v1h-1zM42 3h3v1h-3zM43 4h1v1h-1zM42 5h3v1h-3zM41 6h1v1h-1zM43 6h1v1h-1zM45 6h1v1h-1zM40 7h1v1h-1zM43 7h1v1h-1zM46 7h1v1h-1zM40 8h1v1h-1zM43 8h1v1h-1zM46 8h1v1h-1zM51 0h5v1h-5zM51 1h1v1h-1zM56 1h1v1h-1zM56 2h1v1h-1zM55 3h1v1h-1zM53 4h3v1h-3zM56 5h1v1h-1zM56 6h1v1h-1zM51 7h1v1h-1zM56 7h1v1h-1zM52 8h4v1h-4zM61 0h1v1h-1zM66 0h1v1h-1zM61 1h1v1h-1zM66 1h1v1h-1zM61 2h1v1h-1zM65 2h2v1h-2zM61 3h1v1h-1zM64 3h1v1h-1zM66 3h1v1h-1zM61 4h1v1h-1zM63 4h1v1h-1zM66 4h1v1h-1zM61 5h2v1h-2zM66 5h1v1h-1zM61 6h1v1h-1zM66 6h1v1h-1zM61 7h1v1h-1zM66 7h1v1h-1zM61 8h1v1h-1zM66 8h1v1h-1zM3 13h2v1h-2zM3 14h2v1h-2zM3 15h2v1h-2zM3 16h2v1h-2zM3 17h2v1h-2zM3 18h2v1h-2zM3 19h2v1h-2zM3 20h2v1h-2zM3 21h2v1h-2zM11 13h1v1h-1zM15 13h1v1h-1zM13 15h2v1h-2zM13 16h2v1h-2zM13 17h2v1h-2zM13 18h2v1h-2zM13 19h2v1h-2zM13 20h2v1h-2zM13 21h2v1h-2zM22 13h1v1h-1zM24 13h2v1h-2zM23 14h1v1h-1zM21 15h1v1h-1zM26 15h1v1h-1zM21 16h1v1h-1zM25 16h2v1h-2zM21 17h1v1h-1zM24 17h1v1h-1zM26 17h1v1h-1zM21 18h1v1h-1zM23 18h1v1h-1zM26 18h1v1h-1zM21 19h2v1h-2zM26 19h1v1h-1zM21 20h1v1h-1zM26 20h1v1h-1zM21 21h1v1h-1zM26 21h1v1h-1zM33 13h4v1h-4zM32 14h1v1h-1zM36 14h1v1h-1zM32 15h1v1h-1zM36 15h1v1h-1zM32 16h1v1h-1zM36 16h1v1h-1zM32 17h1v1h-1zM36 17h1v1h-1zM32 18h1v1h-1zM36 18h1v1h-1zM32 19h1v1h-1zM36 19h1v1h-1zM31 20h1v1h-1zM36 20h1v1h-1zM31 21h1v1h-1zM36 21h1v1h-1zM41 13h6v1h-6zM41 14h1v1h-1zM46 14h1v1h-1zM41 15h1v1h-1zM46 15h1v1h-1zM41 16h1v1h-1zM46 16h1v1h-1zM41 17h1v1h-1zM46 17h1v1h-1zM41 18h1v1h-1zM46 18h1v1h-1zM41 19h1v1h-1zM46 19h1v1h-1zM41 20h1v1h-1zM46 20h1v1h-1zM41 21h1v1h-1zM46 21h1v1h-1zM51 13h1v1h-1zM56 13h1v1h-1zM51 14h1v1h-1zM56 14h1v1h-1zM51 15h1v1h-1zM56 15h1v1h-1zM52 16h1v1h-1zM55 16h1v1h-1zM53 17h2v1h-2zM53 18h1v1h-1zM52 19h1v1h-1zM51 20h1v1h-1zM51 21h1v1h-1zM63 13h2v1h-2zM62 14h4v1h-4zM61 15h1v1h-1zM63 15h2v1h-2zM66 15h1v1h-1zM61 16h1v1h-1zM63 16h2v1h-2zM66 16h1v1h-1zM61 17h1v1h-1zM63 17h2v1h-2zM66 17h1v1h-1zM62 18h4v1h-4zM63 19h2v1h-2zM63 20h2v1h-2zM63 21h2v1h-2zM1 26h1v1h-1zM6 26h1v1h-1zM1 27h1v1h-1zM6 27h1v1h-1zM1 28h1v1h-1zM6 28h1v1h-1zM1 29h1v1h-1zM6 29h1v1h-1zM1 30h1v1h-1zM6 30h1v1h-1zM1 31h1v1h-1zM6 31h1v1h-1zM1 32h1v1h-1zM6 32h1v1h-1zM1 33h6v1h-6zM6 34h1v1h-1zM6 35h1v1h-1zM11 26h1v1h-1zM16 26h1v1h-1zM11 27h1v1h-1zM16 27h1v1h-1zM11 28h1v1h-1zM16 28h1v1h-1zM11 29h1v1h-1zM16 29h1v1h-1zM12 30h5v1h-5zM16 31h1v1h-1zM16 32h1v1h-1zM16 33h1v1h-1zM16 34h1v1h-1zM21 26h1v1h-1zM24 26h1v1h-1zM27 26h1v1h-1zM21 27h1v1h-1zM24 27h1v1h-1zM27 27h1v1h-1zM21 28h1v1h-1zM24 28h1v1h-1zM27 28h1v1h-1zM21 29h1v1h-1zM24 29h1v1h-1zM27 29h1v1h-1zM21 30h1v1h-1zM24 30h1v1h-1zM27 30h1v1h-1zM21 31h1v1h-1zM24 31h1v1h-1zM27 31h1v1h-1zM21 32h1v1h-1zM24 32h1v1h-1zM27 32h1v1h-1zM21 33h7v1h-7zM31 26h1v1h-1zM34 26h1v1h-1zM37 26h1v1h-1zM31 27h1v1h-1zM34 27h1v1h-1zM37 27h1v1h-1zM31 28h1v1h-1zM34 28h1v1h-1zM37 28h1v1h-1zM31 29h1v1h-1zM34 29h1v1h-1zM37 29h1v1h-1zM31 30h1v1h-1zM34 30h1v1h-1zM37 30h1v1h-1zM31 31h1v1h-1zM34 31h1v1h-1zM37 31h1v1h-1zM31 32h7v1h-7zM37 33h1v1h-1zM37 34h1v1h-1zM41 26h1v1h-1zM44 26h3v1h-3zM41 27h1v1h-1zM43 27h1v1h-1zM47 27h1v1h-1zM41 28h1v1h-1zM43 28h1v1h-1zM47 28h1v1h-1zM41 29h3v1h-3zM47 29h1v1h-1zM41 30h1v1h-1zM43 30h1v1h-1zM47 30h1v1h-1zM41 31h1v1h-1zM43 31h1v1h-1zM47 31h1v1h-1zM41 32h1v1h-1zM43 32h1v1h-1zM47 32h1v1h-1zM41 33h1v1h-1zM44 33h3v1h-3zM52 26h5v1h-5zM51 27h1v1h-1zM56 27h1v1h-1zM51 28h1v1h-1zM56 28h1v1h-1zM52 29h5v1h-5zM53 30h1v1h-1zM56 30h1v1h-1zM52 31h1v1h-1zM56 31h1v1h-1zM51 32h1v1h-1zM56 32h1v1h-1zM51 33h1v1h-1zM56 33h1v1h-1zM61 26h1v1h-1zM61 27h1v1h-1zM61 28h1v1h-1zM61 29h5v1h-5zM61 30h1v1h-1zM66 30h1v1h-1zM61 31h1v1h-1zM66 31h1v1h-1zM61 32h1v1h-1zM66 32h1v1h-1zM61 33h5v1h-5z"/></svg>
+    </div>
+  <dl class="made three">
+    <div><dt>21 літера</dt><dd>Намальовані вручну на сітці 8×16. Лише ті, яких немає в латинці: А, В, Е та О там уже були.</dd></div>
+    <div><dt>42 написи</dt><dd>Кожен переклад мав уміститися в те саме місце у файлі, яке займав англійський текст.</dd></div>
+    <div><dt>Заставка</dt><dd>160×43 пікселі, записані прямо у файл прошивки.</dd></div>
+  </dl>
+  </div>
+</article>
+
+<article class="project wrap" id="quantcore" style="--accent:var(--blue)">
   <h2 class="name"><b>QuantCore</b></h2>
   <p class="pitch">Сервер, який виконує угоди на ф'ючерсах Binance і стежить за ризиком. Самі торгові стратегії закриті, у коді їх немає.</p>
-  <dl class="made three">
-    <div><dt>Порядок угод</dt><dd>Спершу закриває зайві позиції, щоб звільнити заставу, і лише потім відкриває нові.</dd></div>
-    <div><dt>Захист</dt><dd>Не торгує на застарілих даних і стає на паузу, якщо за день втрачено 5%.</dd></div>
-    <div><dt>Звірка з біржею</dt><dd>Після кожного циклу перевіряє позиції та повертає стоп-заявки, які зникли.</dd></div>
-  </dl>
+  <h3>Що він робить щоразу</h3>
+  <ol class="cycle">
+    <li><b>Перевіряє дані</b> Якщо ціни застаріли, не торгує.</li>
+    <li><b>Закриває</b> Спершу зайві позиції, щоб звільнити заставу.</li>
+    <li><b>Відкриває</b> І лише потім нові позиції.</li>
+    <li><b>Звіряється з біржею</b> Повертає стоп-заявки, які зникли.</li>
+  </ol>
+  <p class="after">Якщо за день втрачено 5%, зупиняється й чекає.</p>
   <a class="more" href="https://github.com/EdlerAG/trading_agent">Код на GitHub</a>
 </article>
 
+<article class="project wrap" id="storage" style="--accent:var(--violet)">
+  <h2 class="name"><b>Розподілене сховище</b></h2>
+  <p class="pitch">Сховище «ключ і значення» з курсу про розподілені системи. Дані поділено між двома частинами, і кожна має три копії. Якщо одна машина впаде, читання й запис працюють далі.</p>
+  <div class="nodes" role="img" aria-label="Схема: координатор надсилає кожен ключ в одну з двох частин. У кожній частині головний вузол і дві копії. Одна копія не працює, решта дві працюють далі.">
+    <div class="coord"><b>Координатор</b>вирішує, де живе кожен ключ</div>
+    <div class="shard"><b>Частина 1</b><span class="lead">Головний</span><span>Копія</span><span>Копія</span></div>
+    <div class="shard"><b>Частина 2</b><span class="lead">Головний</span><span class="down">Не працює</span><span>Копія</span></div>
+  </div>
+  <dl class="made three">
+    <div><dt>Зростання</dt><dd>Узгоджене хешування: коли додається нова частина, переїжджає лише частка ключів.</dd></div>
+    <div><dt>Надійність</dt><dd>Запис зараховано, коли його мають дві копії з трьох. Читання питає дві й бере найновішу.</dd></div>
+    <div><dt>Спостереження</dt><dd>Prometheus і Grafana показують навантаження, затримки й вузли, що впали.</dd></div>
+  </dl>
+  <a class="more" href="https://github.com/EdlerAG/CTS-KPI">Код на GitHub</a>
+</article>
+
+<article class="project field" id="drones">
+  <img src="/img/spray.webp" width="1600" height="900" loading="lazy" alt="Форсунка обприскувача над молодою пшеницею: віяло дрібних крапель">
+  <div class="wrap">
+    <div>
+      <h2 class="name">Дрони в полі</h2>
+      <p class="pitch">Навесні 2026 року університетська практика проходила в агрокомпанії: робота з дронами-обприскувачами, маршрути на карті, перевірка розпилення. Усе описано у звіті на 49 сторінок.</p>
+    </div>
+    <img src="/img/drone.webp" width="900" height="600" loading="lazy" alt="Дрон-обприскувач у синьому небі">
+  </div>
+</article>
+
+<section class="project wrap" id="more">
+  <h2>Ще код</h2>
+  <ul class="rows">
+    <li><a href="https://github.com/EdlerAG/my_bot_telegramR"><b>Telegram-помічник</b><span>Нотатки, нагадування, погода, голосові повідомлення й короткий переказ відео з YouTube. Працює на моєму сервері.</span><small>Python, aiogram, Groq</small></a></li>
+    <li><a href="https://github.com/EdlerAG/SOA"><b>Мікросервіси</b><span>Навчальна робота: чотири сервіси за одним входом, із чергами повідомлень, авторизацією та доступом для ШІ-агентів.</span><small>FastAPI, RabbitMQ, Consul, Keycloak</small></a></li>
+    <li><a href="https://github.com/EdlerAG/testove_abp"><b>Бронювання залів</b><span>Тестове завдання: API, яке не дає забронювати зал двічі й рахує ціну похвилинно.</span><small>FastAPI, SQLAlchemy, SQLite</small></a></li>
+  </ul>
+</section>
+
+<section class="project wrap" id="about">
+  <h2>Про мене</h2>
+  <div class="facts">
+    <div><h3>Навчання</h3><dl><dt>2026 – зараз</dt><dd>Магістратура з комп'ютерних наук, КПІ імені Ігоря Сікорського, Інститут прикладного системного аналізу</dd><dt>2022 – 2026</dt><dd>Бакалаврат зі штучного інтелекту, КПІ імені Ігоря Сікорського</dd><dt>Coursera</dt><dd>Два курси з навчання з підкріпленням і три з комп'ютерних мереж</dd></dl></div>
+    <div><h3>З чим працюю</h3><dl><dt>Основне</dt><dd>Python, FastAPI, SQLite, Linux, Git</dd><dt>ШІ</dt><dd>PyTorch, scikit-learn, навчання з підкріпленням, API мовних моделей</dd><dt>Залізо</dt><dd>ESP32, Arduino, C++, паяння й ремонт</dd><dt>Інфраструктура</dt><dd>Docker, Nginx, Caddy, Prometheus, Grafana</dd></dl></div>
+    <div><h3>Мови</h3><dl><dt>Українська</dt><dd>Рідна</dd><dt>Англійська</dt><dd>B1, читання B2</dd></dl></div>
+  </div>
+</section>
+
 </main>
 
-<footer><div class="wrap">Решта коду: <a href="https://github.com/EdlerAG">github.com/EdlerAG</a></div></footer>
+<footer><p class="wrap">Написати мені можна в <a href="https://www.linkedin.com/in/yaroslav-obikhod/">LinkedIn</a>, а код лежить на <a href="https://github.com/EdlerAG">GitHub</a>.</p></footer>
 </body>
 </html>
