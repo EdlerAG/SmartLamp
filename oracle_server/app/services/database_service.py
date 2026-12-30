@@ -300,6 +300,22 @@ class DatabaseService:
                 created_at FLOAT NOT NULL
             );
         """)
+        # Кому адмін дозволив керувати лампами через Claude. Самих ключів тут немає, лише їхні хеші
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS claude_access (
+                id VARCHAR(16) PRIMARY KEY,
+                client VARCHAR(160) NOT NULL,
+                host VARCHAR(64) NOT NULL,
+                created_at FLOAT NOT NULL,
+                password_mark VARCHAR(32) NOT NULL,
+                access_hash VARCHAR(64) NOT NULL,
+                access_until FLOAT NOT NULL,
+                refresh_hash VARCHAR(64) NOT NULL,
+                refresh_until FLOAT NOT NULL,
+                old_hash VARCHAR(64) NOT NULL,
+                old_until FLOAT NOT NULL
+            );
+        """)
         # Створення високопродуктивних B-Tree індексів
         conn.execute("CREATE INDEX IF NOT EXISTS idx_cal_start_ts ON calendar_events(start_ts);")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_outages_disc ON power_outages(disconnected_at);")
@@ -435,6 +451,26 @@ class DatabaseService:
             conn.commit()
         except Exception:
             pass
+
+    # --- ДОСТУП ДЛЯ CLAUDE ---
+    def save_claude_access(self, row: Dict[str, Any]) -> None:
+        """Записує підключення або нові ключі для нього. Помилку не ховає: ключ, якого немає в базі, не можна видавати."""
+        conn = self._get_conn()
+        conn.execute("DELETE FROM claude_access WHERE refresh_until < ?", (time.time(),))
+        conn.execute(f"INSERT OR REPLACE INTO claude_access ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+        conn.commit()
+
+    def find_claude_access(self, column: str, digest: str) -> Optional[Dict[str, Any]]:
+        if column not in ("access_hash", "refresh_hash", "old_hash"):
+            raise ValueError(column)
+        row = self._get_conn().execute(f"SELECT * FROM claude_access WHERE {column} = ?", (digest,)).fetchone()
+        return dict(row) if row else None
+
+    def delete_claude_access(self, access_id: str) -> bool:
+        conn = self._get_conn()
+        gone = conn.execute("DELETE FROM claude_access WHERE id = ?", (access_id,)).rowcount
+        conn.commit()
+        return gone > 0
 
     # --- KV НАЛАШТУВАННЯ ---
     @staticmethod

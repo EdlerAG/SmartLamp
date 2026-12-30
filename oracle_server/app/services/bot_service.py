@@ -729,6 +729,15 @@ class TelegramBotService:
         for chat_id in (state_service.admins() | {person}) - {""}:
             await self._api("sendMessage", {"chat_id": chat_id, "text": lamp_service.label(text), "parse_mode": "HTML"})
 
+    async def tell_claude_connected(self, access_id: str, host: str) -> None:
+        """Про кожен новий доступ адмін дізнається одразу й може забрати його одним дотиком."""
+        for chat_id in state_service.admins():
+            await self._api("sendMessage", {
+                "chat_id": chat_id,
+                "text": f"Claude тепер може керувати лампами ({'застосунок на комп’ютері' if host != 'claude.ai' else host}).\nЯкщо це не ти, забери доступ і зміни пароль студії.",
+                "reply_markup": {"inline_keyboard": [[{"text": "Забрати доступ", "callback_data": f"claude_off:{access_id}"}]]},
+            })
+
     def _lamps_view(self, chat_id: str) -> Tuple[str, Dict[str, Any]]:
         chosen = self._chat_lamp(chat_id)
         return "<b>Якою лампою керувати звідси?</b>", {"inline_keyboard": [
@@ -846,6 +855,14 @@ class TelegramBotService:
             ans = "🌙 Режим DND увімкнено (Нічник 10% + MUTE)" if new_dnd else f"☀️ Режим DND вимкнено (яскравість {res.get('brt_pct', 50)}%)"
             await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": ans})
             await self._api("editMessageReplyMarkup", {"chat_id": chat_id, "message_id": msg_id, "reply_markup": self._dnd_inline_kb()})
+
+        elif data.startswith("claude_off:"):
+            if not is_real_admin:
+                await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Це може лише адміністратор"})
+                return
+            db_service.delete_claude_access(data.split(":", 1)[1])
+            await self._api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Доступ забрано"})
+            await self._api("editMessageText", {"chat_id": chat_id, "message_id": msg_id, "text": "Claude більше не має доступу до ламп."})
 
         elif data == "dnd:quiet_info":
             qh = routine_service.get_quiet_hours()
