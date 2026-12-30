@@ -10,7 +10,7 @@
 <link rel="alternate" hreflang="en" href="https://edler.pp.ua/cv/">
 <link rel="alternate" hreflang="uk" href="https://edler.pp.ua/uk/cv/">
 <meta property="og:title" content="Yaroslav Obikhod: CV">
-<meta property="og:description" content="Computer science Master's student. Python, AI and embedded systems.">
+<meta property="og:description" content="Python developer, AI and embedded systems. Computer science Master's student, Igor Sikorsky KPI.">
 <meta property="og:image" content="https://edler.pp.ua/img/card.jpg">
 <link rel="preload" href="/onest.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/cv.css">
@@ -21,26 +21,82 @@
 <main>
 <header>
   <h1>Yaroslav Obikhod</h1>
-  <p class="role">Computer science Master's student. Python, AI and embedded systems.</p>
+  <p class="role">Python developer · AI and embedded systems</p>
   <p class="links"><span>Kyiv, Ukraine</span> <a href="https://edler.pp.ua/">edler.pp.ua</a> <a href="https://www.linkedin.com/in/yaroslav-obikhod/">linkedin.com/in/yaroslav-obikhod</a> <a href="https://github.com/EdlerAG">github.com/EdlerAG</a></p>
-  <p>Looking for a first full-time job in software development, data or IT infrastructure. I build whole things: from circuit and firmware to server, website and AI models.</p>
+  <p>Computer science Master's student with a Bachelor's degree in artificial intelligence. I design, build and run complete systems: firmware, server, web interface and machine learning models. Looking for a first full-time position in software development, data or IT infrastructure.</p>
 </header>
-<section class="projects">
-  <h2>Projects</h2>
-  <article><h3>SmartLamp</h3><p class="tech">C++, ESP32-S3, Python, FastAPI</p><p>A lamp with a round screen: hardware, firmware, server, web app and Telegram bot. Connected to Spotify and Google Calendar. Works offline and goes back to the previous firmware by itself after a failed update.</p><a href="https://lampa.edler.pp.ua/about">lampa.edler.pp.ua/about</a></article>
-  <article><h3>HEMS, Bachelor's thesis</h3><p class="tech">PyTorch, Bi-LSTM, Soft Actor-Critic</p><p>An AI that manages energy at home: a neural network predicts solar output and use, and an agent decides when to charge the battery and the electric car. Trained on almost two thousand simulated weeks with random outages.</p><a href="https://github.com/EdlerAG/dyplom-hems-sac">github.com/EdlerAG/dyplom-hems-sac</a></article>
-  <article><h3>QuantCore</h3><p class="tech">Python, Binance futures API</p><p>A server that executes trades and watches the risk: checks how fresh the data is, restores missing stop orders and stops after a 5% loss in one day.</p><a href="https://github.com/EdlerAG/trading_agent">github.com/EdlerAG/trading_agent</a></article>
-  <article><h3>Distributed storage</h3><p class="tech">Python, Docker, Prometheus, Grafana</p><p>A key-value store with two shards and three copies of the data. Consistent hashing, quorum reads and writes, keeps working when a node goes down.</p><a href="https://github.com/EdlerAG/CTS-KPI">github.com/EdlerAG/CTS-KPI</a></article>
-  <article><h3>Soldering iron firmware</h3><p class="tech">C, Python, ARM Cortex-M4</p><p>New screens, fonts, startup animation and a Ukrainian menu built into the factory firmware file of an FNIRSI HS-02A.</p><a href="https://github.com/EdlerAG/hs02a-obikhod">github.com/EdlerAG/hs02a-obikhod</a></article>
-  <article><h3>Microservices</h3><p class="tech">FastAPI, RabbitMQ, Consul, Keycloak</p><p>Course work: four services behind one gateway, with message queues, sign-in and access for AI agents.</p><a href="https://github.com/EdlerAG/SOA">github.com/EdlerAG/SOA</a></article>
-  <article><h3>Telegram assistant</h3><p class="tech">Python, aiogram, Groq</p><p>Notes, reminders, weather, voice messages and short summaries of YouTube videos. Runs on my own server.</p><a href="https://github.com/EdlerAG/my_bot_telegramR">github.com/EdlerAG/my_bot_telegramR</a></article>
+<section><h2>Skills</h2>
+  <dl class="skills">
+    <dt>Programming</dt><dd>Python, C, C++, JavaScript, SQL</dd>
+    <dt>Backend</dt><dd>FastAPI, SQLAlchemy, SQLite, RabbitMQ, WebSocket</dd>
+    <dt>AI</dt><dd>PyTorch, scikit-learn, reinforcement learning, time series forecasting, language model APIs</dd>
+    <dt>Infrastructure</dt><dd>Linux, Docker, Caddy, Nginx, systemd, Git, GitHub Actions, Prometheus, Grafana</dd>
+    <dt>Hardware</dt><dd>ESP32, Arduino, soldering and repair</dd>
+    <dt>Languages</dt><dd>Ukrainian native, English B1, reading B2</dd>
+  </dl>
 </section>
-<div class="side">
-  <section><h2>Skills</h2><dl><dt>Main</dt><dd>Python, FastAPI, SQLite, Linux, Git</dd><dt>AI</dt><dd>PyTorch, scikit-learn, reinforcement learning, language model APIs</dd><dt>Infrastructure</dt><dd>Docker, Nginx, Caddy, Prometheus, Grafana</dd><dt>Hardware</dt><dd>ESP32, Arduino, C and C++, soldering and repair</dd></dl></section>
-  <section><h2>Education</h2><dl><dt>2026 – now</dt><dd>Master's in computer science, Igor Sikorsky KPI, Institute for Applied System Analysis</dd><dt>2022 – 2026</dt><dd>Bachelor's in artificial intelligence, Igor Sikorsky KPI</dd><dt>Coursera</dt><dd>Two courses on reinforcement learning, three on computer networks</dd></dl></section>
-  <section><h2>Practice</h2><dl><dt>Spring 2026</dt><dd>University practice at an agricultural company: crop-spraying drones, route planning, checking the spraying</dd></dl></section>
-  <section><h2>Languages</h2><dl><dt>Ukrainian</dt><dd>Native</dd><dt>English</dt><dd>B1, reading B2</dd></dl></section>
-</div>
+<section><h2>Projects</h2>
+  <article>
+    <div class="row"><h3>SmartLamp</h3><time>Oct 2026 – present</time></div>
+    <p class="tech">C++, ESP32-S3, Python, FastAPI · <a href="https://lampa.edler.pp.ua/about">lampa.edler.pp.ua/about</a></p>
+    <ul>
+      <li>Built a lamp with a round 240×240 display, sound and climate sensors, and wrote its firmware in C++.</li>
+      <li>Wrote a FastAPI server that connects the lamp to Spotify, Google Calendar and a Telegram bot, plus a web app.</li>
+      <li>Added signed over-the-air updates with automatic rollback after a failure. More than 190 automated tests.</li>
+    </ul>
+  </article>
+  <article>
+    <div class="row"><h3>HEMS, Bachelor's thesis</h3><time>Jan – Jun 2026</time></div>
+    <p class="tech">PyTorch, Soft Actor-Critic, Bi-LSTM · <a href="https://github.com/EdlerAG/dyplom-hems-sac">github.com/EdlerAG/dyplom-hems-sac</a></p>
+    <ul>
+      <li>Built a simulated home with solar panels, a 10 kWh battery, an electric car and random power outages.</li>
+      <li>Trained a reinforcement learning agent that manages the energy using forecasts from a Bi-LSTM network.</li>
+      <li>Over 1,968 simulated weeks the agent's average score rose from −40 to −14.</li>
+    </ul>
+  </article>
+  <article>
+    <div class="row"><h3>QuantCore</h3><time>Nov 2026 – present</time></div>
+    <p class="tech">Python, Binance futures API, systemd · <a href="https://github.com/EdlerAG/trading_agent">github.com/EdlerAG/trading_agent</a></p>
+    <ul>
+      <li>Built a service that executes orders on a demo account around the clock: checks price freshness, restores missing stop orders, halts after a 5% daily loss.</li>
+      <li>Telegram monitoring and alerts, 50 tests in GitHub Actions. The account result is updated hourly on edler.pp.ua.</li>
+    </ul>
+  </article>
+  <article>
+    <div class="row"><h3>Distributed key-value store</h3><time>Nov 2026</time></div>
+    <p class="tech">Python, Docker, Prometheus, Grafana · <a href="https://github.com/EdlerAG/CTS-KPI">github.com/EdlerAG/CTS-KPI</a></p>
+    <ul>
+      <li>Consistent hashing: a new shard moves 36% of 10,000 keys instead of about 67%.</li>
+      <li>Three replicas, quorum writes and reads, a log for catching up after a failure, metrics and alerts.</li>
+    </ul>
+  </article>
+  <ul class="short">
+    <li><a href="https://github.com/EdlerAG/hs02a-obikhod"><b>Soldering iron firmware</b></a> (C, ARM Cortex-M4): new screens, fonts and a Ukrainian menu for the FNIRSI HS-02A</li>
+    <li><a href="https://github.com/EdlerAG/SOA"><b>Microservices</b></a> (FastAPI, RabbitMQ, Consul, Keycloak): four services behind one gateway, message queues, sign-in</li>
+    <li><a href="https://github.com/EdlerAG/my_bot_telegramR"><b>Telegram assistant</b></a> (aiogram, Groq): reminders, voice messages, short video summaries</li>
+  </ul>
+</section>
+<section><h2>Practical training</h2>
+  <article>
+    <div class="row"><h3>University internship, agricultural company</h3><time>Apr – May 2026</time></div>
+    <ul><li>Crop-spraying drones: routes, flights, checking the spraying. A 49-page report with more than 100 illustrations.</li></ul>
+  </article>
+</section>
+<section><h2>Education</h2>
+  <div class="row"><h3>MSc, Computer Science</h3><time>2026 – present</time></div>
+  <p>Igor Sikorsky Kyiv Polytechnic Institute, Institute for Applied System Analysis</p>
+  <div class="row"><h3>BSc, Artificial Intelligence</h3><time>2022 – 2026</time></div>
+  <p>Igor Sikorsky Kyiv Polytechnic Institute</p>
+</section>
+<section><h2>Courses, Coursera</h2>
+  <ul class="two" lang="en">
+    <li>Fundamentals of Reinforcement Learning, University of Alberta</li>
+    <li>Sample-based Learning Methods, University of Alberta</li>
+    <li>The Bits and Bytes of Computer Networking, Google</li>
+    <li>Introduction to TCP/IP, Yonsei University</li>
+    <li>Introduction to Networking and Storage, IBM</li>
+  </ul>
+</section>
 </main>
 <footer><p></p></footer>
 </body>

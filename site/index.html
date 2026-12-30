@@ -20,6 +20,8 @@
 <link rel="preload" href="/onest.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 <script src="/site.js" defer></script>
+<link rel="modulepreload" href="/js/kit.js">
+<script src="/js/lamp.js" type="module"></script>
 </head>
 <body>
 <header class="hero">
@@ -30,24 +32,9 @@
       <p class="lead">I build whole things: from circuit and firmware to server, website and AI models.</p>
       <p>I am a Master's student in computer science at Igor Sikorsky KPI in Kyiv, with a Bachelor's in artificial intelligence. I am looking for my first full-time job in software development, data or IT infrastructure.</p>
     </div>
-    <fieldset class="stage" aria-label="Lamp screens">
-      <div class="lamp">
-        <img class="clock" src="/img/clock.webp" width="480" height="480" alt="Clock: 21:47, 22.4 degrees in the room, snow outside">
-        <picture>
-          <source srcset="/img/vinyl.webp" media="(prefers-reduced-motion: reduce)">
-          <img class="song" src="/img/song.webp" width="300" height="300" loading="lazy" alt="Album art settles onto a vinyl record, and the record spins">
-        </picture>
-        <img class="message" src="/img/message.webp" width="480" height="480" loading="lazy" alt="A Telegram message on the lamp screen">
-        <img class="timer" src="/img/timer.webp" width="480" height="480" loading="lazy" alt="Timer: 17 minutes 23 seconds left">
-      </div>
-      <div class="picks">
-        <input type="radio" name="screen" id="s-clock" checked><label for="s-clock">Clock</label>
-        <input type="radio" name="screen" id="s-song"><label for="s-song">Music</label>
-        <input type="radio" name="screen" id="s-message"><label for="s-message">Message</label>
-        <input type="radio" name="screen" id="s-timer"><label for="s-timer">Timer</label>
-      </div>
-      <p>SmartLamp, my biggest project. Pick a screen.</p>
-    </fieldset>
+    <div class="stage" id="lamp">
+      <div class="body"><span class="lamp"><noscript><img src="/img/clock.webp" width="480" height="480" alt="Clock: 21:47, 22.4 degrees in the room, snow outside"></noscript></span></div>
+    </div>
   </div>
 </header>
 
@@ -78,19 +65,26 @@
   <h2 class="name"><b>HEMS</b></h2>
   <p class="pitch">My Bachelor's thesis at Igor Sikorsky KPI: an AI that manages energy at home. It decides when to charge the battery and the electric car, and when to save the charge. Defended in June 2026.</p>
 
+  <div class="try" id="hems-try" data-js="hems"></div>
+
+  <div class="pair">
   <figure class="chart">
-    <figcaption><strong>Home battery charge over three days</strong><span>Simulation. <i></i> Power outage</span></figcaption>
-    <div class="plot">
+    <figcaption><strong>How the agent kept the charge for three days</strong><span>Simulation from the thesis. <i></i> Power outage</span></figcaption>
+    <div class="plot" id="hems-soc">
       <div class="y" aria-hidden="true"><span>50%</span><span>25%</span><span>0%</span></div>
       <svg viewBox="0 0 710 300" preserveAspectRatio="none" role="img" aria-label="Battery charge over 72 simulated hours: between 10 and 47 percent. The power goes out at hours 25 and 34.">
         <g class="off"><rect x="245" width="10" height="300"/><rect x="335" width="10" height="300"/></g>
         <path class="grid" d="M0 0H710M0 150H710M0 300H710"/>
         <path class="wash" d="M0 142.2L10 155.4L20 170.4L30 184.8L40 46.2L50 53.4L60 58.8L70 66.6L80 77.4L90 93.6L100 110.4L110 122.4L120 131.4L130 131.4L140 133.8L150 133.8L160 133.8L170 139.2L180 153.6L190 165.6L200 170.4L210 178.2L220 188.4L230 196.2L240 76.2L250 126.0L260 141.0L270 154.2L280 166.2L290 16.8L300 23.4L310 30.6L320 43.2L330 64.2L340 167.4L350 170.4L360 171.6L370 133.8L380 133.2L390 133.2L400 139.2L410 151.8L420 171.0L430 192.0L440 196.8L450 211.2L460 223.8L470 238.8L480 82.8L490 90.6L500 100.2L510 113.4L520 126.0L530 136.8L540 148.8L550 157.2L560 167.4L570 181.2L580 195.0L590 202.8L600 207.0L610 196.2L620 192.6L630 168.0L640 157.2L650 161.4L660 172.8L670 189.6L680 199.2L690 211.2L700 225.6L710 241.2L710 300L0 300Z"/><path class="line" d="M0 142.2L10 155.4L20 170.4L30 184.8L40 46.2L50 53.4L60 58.8L70 66.6L80 77.4L90 93.6L100 110.4L110 122.4L120 131.4L130 131.4L140 133.8L150 133.8L160 133.8L170 139.2L180 153.6L190 165.6L200 170.4L210 178.2L220 188.4L230 196.2L240 76.2L250 126.0L260 141.0L270 154.2L280 166.2L290 16.8L300 23.4L310 30.6L320 43.2L330 64.2L340 167.4L350 170.4L360 171.6L370 133.8L380 133.2L390 133.2L400 139.2L410 151.8L420 171.0L430 192.0L440 196.8L450 211.2L460 223.8L470 238.8L480 82.8L490 90.6L500 100.2L510 113.4L520 126.0L530 136.8L540 148.8L550 157.2L560 167.4L570 181.2L580 195.0L590 202.8L600 207.0L610 196.2L620 192.6L630 168.0L640 157.2L650 161.4L660 172.8L670 189.6L680 199.2L690 211.2L700 225.6L710 241.2"/>
-        <g class="tips"><rect x="-5" width="10" height="300"><title>Hour 0: 26%</title></rect><rect x="5" width="10" height="300"><title>Hour 1: 24%</title></rect><rect x="15" width="10" height="300"><title>Hour 2: 22%</title></rect><rect x="25" width="10" height="300"><title>Hour 3: 19%</title></rect><rect x="35" width="10" height="300"><title>Hour 4: 42%</title></rect><rect x="45" width="10" height="300"><title>Hour 5: 41%</title></rect><rect x="55" width="10" height="300"><title>Hour 6: 40%</title></rect><rect x="65" width="10" height="300"><title>Hour 7: 39%</title></rect><rect x="75" width="10" height="300"><title>Hour 8: 37%</title></rect><rect x="85" width="10" height="300"><title>Hour 9: 34%</title></rect><rect x="95" width="10" height="300"><title>Hour 10: 32%</title></rect><rect x="105" width="10" height="300"><title>Hour 11: 30%</title></rect><rect x="115" width="10" height="300"><title>Hour 12: 28%</title></rect><rect x="125" width="10" height="300"><title>Hour 13: 28%</title></rect><rect x="135" width="10" height="300"><title>Hour 14: 28%</title></rect><rect x="145" width="10" height="300"><title>Hour 15: 28%</title></rect><rect x="155" width="10" height="300"><title>Hour 16: 28%</title></rect><rect x="165" width="10" height="300"><title>Hour 17: 27%</title></rect><rect x="175" width="10" height="300"><title>Hour 18: 24%</title></rect><rect x="185" width="10" height="300"><title>Hour 19: 22%</title></rect><rect x="195" width="10" height="300"><title>Hour 20: 22%</title></rect><rect x="205" width="10" height="300"><title>Hour 21: 20%</title></rect><rect x="215" width="10" height="300"><title>Hour 22: 19%</title></rect><rect x="225" width="10" height="300"><title>Hour 23: 17%</title></rect><rect x="235" width="10" height="300"><title>Hour 24: 37%</title></rect><rect x="245" width="10" height="300"><title>Hour 25: 29%, power out</title></rect><rect x="255" width="10" height="300"><title>Hour 26: 26%</title></rect><rect x="265" width="10" height="300"><title>Hour 27: 24%</title></rect><rect x="275" width="10" height="300"><title>Hour 28: 22%</title></rect><rect x="285" width="10" height="300"><title>Hour 29: 47%</title></rect><rect x="295" width="10" height="300"><title>Hour 30: 46%</title></rect><rect x="305" width="10" height="300"><title>Hour 31: 45%</title></rect><rect x="315" width="10" height="300"><title>Hour 32: 43%</title></rect><rect x="325" width="10" height="300"><title>Hour 33: 39%</title></rect><rect x="335" width="10" height="300"><title>Hour 34: 22%, power out</title></rect><rect x="345" width="10" height="300"><title>Hour 35: 22%</title></rect><rect x="355" width="10" height="300"><title>Hour 36: 21%</title></rect><rect x="365" width="10" height="300"><title>Hour 37: 28%</title></rect><rect x="375" width="10" height="300"><title>Hour 38: 28%</title></rect><rect x="385" width="10" height="300"><title>Hour 39: 28%</title></rect><rect x="395" width="10" height="300"><title>Hour 40: 27%</title></rect><rect x="405" width="10" height="300"><title>Hour 41: 25%</title></rect><rect x="415" width="10" height="300"><title>Hour 42: 22%</title></rect><rect x="425" width="10" height="300"><title>Hour 43: 18%</title></rect><rect x="435" width="10" height="300"><title>Hour 44: 17%</title></rect><rect x="445" width="10" height="300"><title>Hour 45: 15%</title></rect><rect x="455" width="10" height="300"><title>Hour 46: 13%</title></rect><rect x="465" width="10" height="300"><title>Hour 47: 10%</title></rect><rect x="475" width="10" height="300"><title>Hour 48: 36%</title></rect><rect x="485" width="10" height="300"><title>Hour 49: 35%</title></rect><rect x="495" width="10" height="300"><title>Hour 50: 33%</title></rect><rect x="505" width="10" height="300"><title>Hour 51: 31%</title></rect><rect x="515" width="10" height="300"><title>Hour 52: 29%</title></rect><rect x="525" width="10" height="300"><title>Hour 53: 27%</title></rect><rect x="535" width="10" height="300"><title>Hour 54: 25%</title></rect><rect x="545" width="10" height="300"><title>Hour 55: 24%</title></rect><rect x="555" width="10" height="300"><title>Hour 56: 22%</title></rect><rect x="565" width="10" height="300"><title>Hour 57: 20%</title></rect><rect x="575" width="10" height="300"><title>Hour 58: 18%</title></rect><rect x="585" width="10" height="300"><title>Hour 59: 16%</title></rect><rect x="595" width="10" height="300"><title>Hour 60: 16%</title></rect><rect x="605" width="10" height="300"><title>Hour 61: 17%</title></rect><rect x="615" width="10" height="300"><title>Hour 62: 18%</title></rect><rect x="625" width="10" height="300"><title>Hour 63: 22%</title></rect><rect x="635" width="10" height="300"><title>Hour 64: 24%</title></rect><rect x="645" width="10" height="300"><title>Hour 65: 23%</title></rect><rect x="655" width="10" height="300"><title>Hour 66: 21%</title></rect><rect x="665" width="10" height="300"><title>Hour 67: 18%</title></rect><rect x="675" width="10" height="300"><title>Hour 68: 17%</title></rect><rect x="685" width="10" height="300"><title>Hour 69: 15%</title></rect><rect x="695" width="10" height="300"><title>Hour 70: 12%</title></rect><rect x="705" width="10" height="300"><title>Hour 71: 10%</title></rect></g>
       </svg>
       <div class="x" aria-hidden="true"><span>Day 1</span><span>Day 2</span><span>Day 3</span></div>
     </div>
   </figure>
+  <figure class="chart">
+    <figcaption><strong>How the agent learned</strong><span>Score for a week, higher is better</span></figcaption>
+    <div class="plot" id="hems-learn"><noscript>Over 1,968 simulations the average score rose from −40 to −14.</noscript></div>
+  </figure>
+  </div>
 
   <dl class="made three">
     <div><dt>Forecast</dt><dd>A Bi-LSTM neural network predicts how much the solar panels will give and how much the home will use.</dd></div>
@@ -107,7 +101,7 @@
         <h2 class="name"><b>Soldering iron</b></h2>
         <p class="pitch">My FNIRSI <span class="nb">HS-02A</span> came without Ukrainian. I opened up its firmware file and gave it a new look: screens, fonts, colours and a full Ukrainian menu. My C code sits where the factory logo used to be. The code for heating and protection is still the factory one.</p>
       </div>
-      <div class="live" id="iron-live"><picture><source srcset="/img/iron-start-still.webp" media="(prefers-reduced-motion: reduce)"><img src="/img/iron-start.webp" width="960" height="480" loading="lazy" alt="Startup animation: the hot tip burns the word OBIKHOD letter by letter, sparks fly, then HS-02A by Edler appears below"></picture></div>
+      <div class="live" id="iron-live" data-js="iron"><picture><source srcset="/img/iron-start-still.webp" media="(prefers-reduced-motion: reduce)"><img src="/img/iron-start.webp" width="960" height="480" loading="lazy" alt="Startup animation: the hot tip burns the word OBIKHOD letter by letter, sparks fly, then HS-02A by Edler appears below"></picture></div>
     </div>
     <div class="screens">
       <figure><img src="/img/iron-work.webp" width="640" height="320" loading="lazy" alt="Work screen: 350 degrees, 62 percent power, 20 volts, and a graph with dips below the dashed line"><figcaption><b>Dips are visible</b>The graph shows the last 32 seconds of the real tip temperature. The factory screen keeps showing the set number until the tip is 10° off.</figcaption></figure>
@@ -122,6 +116,9 @@
 <article class="project wrap" id="quantcore" style="--accent:var(--blue)">
   <h2 class="name"><b>QuantCore</b></h2>
   <p class="pitch">A server that executes trades on Binance futures and watches the risk. The trading strategies themselves are private and not in the code.</p>
+  <h3 class="big">Result on a demo account</h3>
+  <p class="under">The money is not real, the prices are. On 3 December the demo exchange added 20.7% to the account by mistake; the chart leaves that money out.</p>
+  <div class="quant" id="quant-live" data-js="quant"></div>
   <h3>What it does in every cycle</h3>
   <ol class="cycle">
     <li><b>Checks the data</b> If the prices are stale, it does not trade.</li>
@@ -135,11 +132,13 @@
 
 <article class="project wrap" id="storage" style="--accent:var(--violet)">
   <h2 class="name"><b>Distributed storage</b></h2>
-  <p class="pitch">A key-value store I built for a distributed systems course. The data is split between two shards, and each shard keeps three copies. If one machine goes down, reading and writing continue.</p>
-  <div class="nodes" role="img" aria-label="Diagram: a coordinator sends each key to one of two shards. Each shard has a leader and two copies. One copy is down, the other two keep working.">
-    <div class="coord"><b>Coordinator</b>decides where each key lives</div>
-    <div class="shard"><b>Shard 1</b><span class="lead">Leader</span><span>Copy</span><span>Copy</span></div>
-    <div class="shard"><b>Shard 2</b><span class="lead">Leader</span><span class="down">Down</span><span>Copy</span></div>
+  <p class="pitch">A key-value store I built for a distributed systems course. The data is split between two shards, and each shard keeps three copies. If a copy goes down, reading and writing continue. If the leader goes down, the data can still be read.</p>
+  <div class="live-store" id="storage-live" data-js="storage">
+    <div class="nodes" role="img" aria-label="Diagram: a coordinator sends each key to one of two shards. Each shard has a leader and two copies. One copy is down, the other two keep working.">
+      <div class="coord"><b>Coordinator</b>decides where each key lives</div>
+      <div class="shard"><b>Shard 1</b><span class="lead">Leader</span><span>Copy</span><span>Copy</span></div>
+      <div class="shard"><b>Shard 2</b><span class="lead">Leader</span><span class="down">Down</span><span>Copy</span></div>
+    </div>
   </div>
   <dl class="made three">
     <div><dt>Growth</dt><dd>Consistent hashing: when a shard is added, only a part of the keys moves.</dd></div>
@@ -158,6 +157,7 @@
     </div>
     <img src="/img/drone.webp" width="900" height="600" loading="lazy" alt="A spraying drone in the blue sky">
   </div>
+  <div class="wrap flight" id="field-live" data-js="drones"></div>
 </article>
 
 <section class="project wrap" id="more">
@@ -172,10 +172,18 @@
 <section class="project wrap" id="about">
   <h2>About me</h2>
   <div class="facts">
-    <div><h3>Studies</h3><dl><dt>2026 – now</dt><dd>Master's in computer science, Igor Sikorsky KPI, Institute for Applied System Analysis</dd><dt>2022 – 2026</dt><dd>Bachelor's in artificial intelligence, Igor Sikorsky KPI</dd><dt>Coursera</dt><dd>Two courses on reinforcement learning and three on computer networks</dd></dl></div>
+    <div><h3>Studies</h3><dl><dt>2026 – now</dt><dd>Master's in computer science, Igor Sikorsky KPI, Institute for Applied System Analysis</dd><dt>2022 – 2026</dt><dd>Bachelor's in artificial intelligence, Igor Sikorsky KPI</dd></dl></div>
     <div><h3>What I work with</h3><dl><dt>Main</dt><dd>Python, FastAPI, SQLite, Linux, Git</dd><dt>AI</dt><dd>PyTorch, scikit-learn, reinforcement learning, language model APIs</dd><dt>Hardware</dt><dd>ESP32, Arduino, C++, soldering and repair</dd><dt>Infrastructure</dt><dd>Docker, Nginx, Caddy, Prometheus, Grafana</dd></dl></div>
     <div><h3>Languages</h3><dl><dt>Ukrainian</dt><dd>Native</dd><dt>English</dt><dd>B1, reading B2</dd></dl></div>
   </div>
+  <h3 class="courses-h">Courses on Coursera</h3>
+  <ul class="courses">
+    <li><b lang="en">Fundamentals of Reinforcement Learning</b><span lang="en">University of Alberta</span><small>the basics of reinforcement learning</small></li>
+    <li><b lang="en">Sample-based Learning Methods</b><span lang="en">University of Alberta</span><small>Monte Carlo, Q-learning, Sarsa</small></li>
+    <li><b lang="en">The Bits and Bytes of Computer Networking</b><span lang="en">Google</span><small>network layers, DNS, DHCP, troubleshooting</small></li>
+    <li><b lang="en">Introduction to TCP/IP</b><span lang="en">Yonsei University</span><small>IP, TCP, UDP, routing</small></li>
+    <li><b lang="en">Introduction to Networking and Storage</b><span lang="en">IBM</span><small>network hardware, RAID, cloud storage</small></li>
+  </ul>
   <p class="cv"><a class="more" href="/cv/">CV on one page</a> <a class="more plain" href="/cv/Yaroslav-Obikhod-CV.pdf" download>Download PDF</a></p>
 </section>
 

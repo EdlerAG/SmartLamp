@@ -1,0 +1,15 @@
+[Unit]
+Description=Результат демо-рахунку QuantCore для графіка на edler.pp.ua
+
+[Service]
+Type=oneshot
+User=ubuntu
+ExecStart=/usr/bin/python3 /opt/quant-export/quant_export.py /home/ubuntu/trading_agent /srv/quant/quant.json
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateNetwork=yes
+PrivateTmp=yes
+ReadWritePaths=/srv/quant
+Nice=15
+TimeoutStartSec=60

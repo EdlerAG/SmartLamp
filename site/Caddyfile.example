@@ -4,7 +4,7 @@ www.edler.pp.ua {
 }
 
 edler.pp.ua {
-	@site path / /uk /uk/ /cv /cv/* /uk/cv /uk/cv/* /style.css /cv.css /site.js /iron.js /icon.svg /onest.woff2 /Onest-OFL.txt /img/*
+	@site path / /uk /uk/ /cv /cv/* /uk/cv /uk/cv/* /style.css /cv.css /site.js /js/* /icon.svg /onest.woff2 /Onest-OFL.txt /img/*
 	handle @site {
 		root * /srv/edler
 		encode zstd gzip
@@ -18,6 +18,13 @@ edler.pp.ua {
 		}
 		file_server
 	}
+	# Результат демо-рахунку QuantCore: файл лежить на іншому сервері
+	handle /quant.json {
+		reverse_proxy http://<адреса торгового сервера> {
+			header_up Host quant.internal
+			header_down -Server
+		}
+	}
 	@seen {
 		method POST
 		path /seen
@@ -30,5 +37,17 @@ edler.pp.ua {
 	}
 	handle {
 		redir https://lampa.edler.pp.ua{uri} temporary
+	}
+}
+
+# А це блок на торговому сервері
+http://quant.internal {
+	handle /quant.json {
+		root * /srv/quant
+		header Cache-Control "public, max-age=300"
+		file_server
+	}
+	handle {
+		respond 404
 	}
 }

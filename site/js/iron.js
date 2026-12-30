@@ -150,10 +150,16 @@ const IronScreen = (() => {
     on: 'Увімкнути паяльник', off: 'Вимкнути', solder: 'Паяти', sleep: 'Сон', wake: 'Розбудити', less: 'На 10 градусів менше', more: 'На 10 градусів більше',
     screen: 'Живий екран паяльника', hot: 'Нагрівається.', ready: 'Готово. Затисни «Паяти» і дивись на графік.', busy: 'Паяємо. Тепло йде в деталь.', asleep: 'Спить, жало остигає.',
     dip: (d, n) => `Просідання ${d}°. Пайок: ${n}.`,
+    board: 'Плата на вісім ніжок', pad: n => `Ніжка ${n}`, task: 'Запаяй плату: затисни ніжку, доки кільце не заповниться, і відпусти.', now: 'Відпускай!', much: 'Перегріваєш!', wait: 'Жало ще не нагрілося.',
+    joint: { cold: 'Холодна пайка, замало тепла. Торкнися ще раз.', good: 'Гарна пайка.', burnt: 'Перегріта пайка.' }, left: n => `Лишилося ${n}.`,
+    finish: n => n === 8 ? 'Усі вісім пайок гарні, плата працює!' : n >= 6 ? `Плата працює, гарних пайок ${n} з 8.` : `Гарних пайок ${n} з 8. Плата не запрацювала.`, fresh: 'Нова плата',
   } : {
     on: 'Switch the iron on', off: 'Switch off', solder: 'Solder', sleep: 'Sleep', wake: 'Wake up', less: '10 degrees less', more: '10 degrees more',
     screen: 'Live screen of the soldering iron', hot: 'Heating up.', ready: 'Ready. Hold “Solder” and watch the graph.', busy: 'Soldering. The heat goes into the joint.', asleep: 'Asleep, the tip is cooling down.',
     dip: (d, n) => `The tip dropped by ${d}°. Joints: ${n}.`,
+    board: 'A board with eight pins', pad: n => `Pin ${n}`, task: 'Solder the board: hold a pin until the ring is full, then let go.', now: 'Let go!', much: 'Too hot!', wait: 'The tip is not hot yet.',
+    joint: { cold: 'A cold joint, not enough heat. Touch it again.', good: 'A good joint.', burnt: 'An overheated joint.' }, left: n => `${n} left.`,
+    finish: n => n === 8 ? 'All eight joints are good, the board works!' : n >= 6 ? `The board works, ${n} good joints out of 8.` : `${n} good joints out of 8. The board did not start.`, fresh: 'New board',
   };
   const S = IronScreen, picture = box.firstElementChild;
   const el = (tag, props) => Object.assign(document.createElement(tag), props);
@@ -168,7 +174,32 @@ const IronScreen = (() => {
   const extra = [solder, less, more, nap];
   power.className = solder.className = 'main';
   extra.forEach(b => b.hidden = true);
-  box.append(canvas, keys, say);
+  /* Плата: вісім ніжок, кожну треба прогріти рівно стільки, скільки треба */
+  const board = el('div', { className: 'board', hidden: true }), chip = el('span', { className: 'chip', textContent: 'HS-02A' }), lamp = el('i', { className: 'led' });
+  board.setAttribute('role', 'group'); board.setAttribute('aria-label', T.board);
+  const pads = Array.from({ length: 8 }, (_, i) => { const b = el('button', { type: 'button', className: 'pad' }); b.style.gridArea = `${i < 4 ? 1 : 3} / ${i % 4 + 1}`; b.setAttribute('aria-label', T.pad(i + 1)); return { b, heat: 0, state: '' }; });
+  const fresh = el('button', { type: 'button', textContent: T.fresh, hidden: true });
+  board.append(...pads.map(p => p.b), chip, lamp);
+  box.append(canvas, keys, say, board);
+  keys.append(fresh);
+  let pad = null;
+  const COLD = 0.75, BURNT = 1.45;
+  function mark(p) {
+    p.b.style.setProperty('--p', Math.min(1, p.heat / COLD));
+    p.b.className = 'pad ' + (p === pad ? 'hot ' : '') + (p.heat > BURNT ? 'burnt' : p.heat >= COLD ? 'good' : p.state);
+  }
+  function reset() { pads.forEach(p => { p.heat = 0; p.state = ''; p.b.disabled = false; mark(p); }); lamp.classList.remove('on'); fresh.hidden = true; }
+  function judge(p) {
+    p.state = p.heat < COLD ? 'cold' : p.heat > BURNT ? 'burnt' : 'good';
+    if (p.state === 'cold' && p.heat < 0.04) { p.state = ''; p.heat = 0; mark(p); return tell(T.wait); }
+    p.b.disabled = p.state !== 'cold';
+    mark(p);
+    const todo = pads.filter(q => !q.b.disabled).length, good = pads.filter(q => q.state === 'good').length;
+    if (todo) return tell(`${T.joint[p.state]} ${T.left(todo)}`);
+    lamp.classList.toggle('on', good >= 6); fresh.hidden = false; tell(T.finish(good));
+    dispatchEvent(new CustomEvent('seen', { detail: 'joint' }));
+  }
+  fresh.onclick = () => { reset(); tell(T.task); };
 
   const PRESETS = [300, 330, 350];
   let mode = 'off', set = 350, temp, tick, hist, watt, left, joints, low, touching = false, ready, script, last, seen = true, raf = 0;
@@ -191,7 +222,11 @@ const IronScreen = (() => {
     }
     if (tick % 40 === 0) { hist.shift(); hist.push(Math.round((temp + Math.random() * 1.6 - 0.8) * 16)); }
     if (touching) low = Math.min(low, temp);
-    if (!ready && Math.abs(temp - set) < 3) { ready = true; if (!touching && !joints) tell(T.ready); }
+    if (pad) {
+      pad.heat += 0.01 * Math.max(0, temp - 190) / 150;
+      if (tick % 4 === 0) { mark(pad); tell(pad.heat > BURNT ? T.much : pad.heat >= COLD ? T.now : T.busy); }
+    }
+    if (!ready && Math.abs(temp - set) < 3) { ready = true; if (!touching && !joints) tell(T.task); }
   }
   function draw() {
     const now = Math.round(temp);
@@ -211,9 +246,11 @@ const IronScreen = (() => {
   const run = () => { if (!raf && mode !== 'off') { last = performance.now(); raf = requestAnimationFrame(frame); } };
   new IntersectionObserver(e => { seen = e[e.length - 1].isIntersecting; run(); }).observe(box);
 
-  function touch(on) {
+  function touch(on, target) {
     if (on === touching || (on && mode !== 'home')) return;
     touching = on;
+    if (on && target) { pad = target; low = temp; tell(T.busy); return; }
+    if (!on && pad) { const p = pad; pad = null; const dip = Math.round(set - low); if (ready && dip > 3) joints++; judge(p); return; }
     solder.classList.toggle('down', on);
     if (on) { low = temp; tell(T.busy); return; }
     const dip = Math.round(set - low);
@@ -223,7 +260,8 @@ const IronScreen = (() => {
   power.onclick = () => {
     const on = mode === 'off';
     touch(false);
-    picture.hidden = on; canvas.hidden = !on;
+    picture.hidden = on; canvas.hidden = !on; board.hidden = !on;
+    if (on) reset(); else fresh.hidden = true;
     power.textContent = on ? T.off : T.on;
     power.classList.toggle('main', !on);
     nap.textContent = T.sleep;
@@ -246,12 +284,18 @@ const IronScreen = (() => {
     if (sleeping) hist = Array(S.N).fill(0);
     nap.textContent = sleeping ? T.sleep : T.wake;
     solder.disabled = less.disabled = more.disabled = !sleeping;
+    board.classList.toggle('idle', !sleeping);
     tell(sleeping ? T.hot : T.asleep);
   };
-  solder.onpointerdown = e => { if (!e.button) { solder.setPointerCapture(e.pointerId); touch(true); } };
-  solder.onpointerup = solder.onpointercancel = solder.onlostpointercapture = solder.onblur = () => touch(false);
-  solder.oncontextmenu = e => e.preventDefault();
-  solder.onkeydown = e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); touch(true); } };
-  solder.onkeyup = e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); touch(false); } };
-  solder.onclick = e => { if (e.detail === 0 && !touching) { touch(true); setTimeout(touch, 1200, false); } };   /* програми екранного доступу */
+  /* Тримати можна пальцем, мишкою або пробілом; target вирішує, куди йде тепло */
+  function hold(b, target) {
+    b.onpointerdown = e => { if (!e.button) { b.setPointerCapture(e.pointerId); touch(true, target); } };
+    b.onpointerup = b.onpointercancel = b.onlostpointercapture = b.onblur = () => touch(false);
+    b.oncontextmenu = e => e.preventDefault();
+    b.onkeydown = e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); touch(true, target); } };
+    b.onkeyup = e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); touch(false); } };
+    b.onclick = e => { if (e.detail === 0 && !touching) { touch(true, target); setTimeout(touch, 1200, false); } };   /* програми екранного доступу */
+  }
+  hold(solder);
+  pads.forEach(p => hold(p.b, p));
 })();

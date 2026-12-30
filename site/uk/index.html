@@ -20,6 +20,8 @@
 <link rel="preload" href="/onest.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 <script src="/site.js" defer></script>
+<link rel="modulepreload" href="/js/kit.js">
+<script src="/js/lamp.js" type="module"></script>
 </head>
 <body>
 <header class="hero">
@@ -30,24 +32,9 @@
       <p class="lead">Роблю речі цілком: від плати й прошивки до сервера, сайту та моделей ШІ.</p>
       <p>Навчаюся в магістратурі КПІ імені Ігоря Сікорського на комп'ютерних науках, бакалаврат там само, зі штучного інтелекту. Шукаю першу постійну роботу: розробка, дані або ІТ-інфраструктура.</p>
     </div>
-    <fieldset class="stage" aria-label="Екрани лампи">
-      <div class="lamp">
-        <img class="clock" src="/img/clock.webp" width="480" height="480" alt="Годинник: 21:47, у кімнаті 22,4 градуса, надворі сніг">
-        <picture>
-          <source srcset="/img/vinyl.webp" media="(prefers-reduced-motion: reduce)">
-          <img class="song" src="/img/song.webp" width="300" height="300" loading="lazy" alt="Обкладинка лягає на платівку, і платівка крутиться">
-        </picture>
-        <img class="message" src="/img/message.webp" width="480" height="480" loading="lazy" alt="Повідомлення з Telegram на екрані лампи">
-        <img class="timer" src="/img/timer.webp" width="480" height="480" loading="lazy" alt="Таймер: лишилося 17 хвилин 23 секунди">
-      </div>
-      <div class="picks">
-        <input type="radio" name="screen" id="s-clock" checked><label for="s-clock">Годинник</label>
-        <input type="radio" name="screen" id="s-song"><label for="s-song">Музика</label>
-        <input type="radio" name="screen" id="s-message"><label for="s-message">Повідомлення</label>
-        <input type="radio" name="screen" id="s-timer"><label for="s-timer">Таймер</label>
-      </div>
-      <p>SmartLamp, мій найбільший проєкт. Обери екран.</p>
-    </fieldset>
+    <div class="stage" id="lamp">
+      <div class="body"><span class="lamp"><noscript><img src="/img/clock.webp" width="480" height="480" alt="Годинник: 21:47, у кімнаті 22,4 градуса, надворі сніг"></noscript></span></div>
+    </div>
   </div>
 </header>
 
@@ -78,19 +65,26 @@
   <h2 class="name"><b>HEMS</b></h2>
   <p class="pitch">Моя дипломна робота в КПІ: ШІ, який керує енергією вдома. Сам вирішує, коли заряджати батарею й електромобіль, а коли берегти заряд. Захищена в червні 2026 року.</p>
 
+  <div class="try" id="hems-try" data-js="hems"></div>
+
+  <div class="pair">
   <figure class="chart">
-    <figcaption><strong>Заряд домашньої батареї за три доби</strong><span>Симуляція. <i></i> Відключення світла</span></figcaption>
-    <div class="plot">
+    <figcaption><strong>Як агент беріг заряд три доби</strong><span>Симуляція з диплома. <i></i> Відключення світла</span></figcaption>
+    <div class="plot" id="hems-soc">
       <div class="y" aria-hidden="true"><span>50%</span><span>25%</span><span>0%</span></div>
       <svg viewBox="0 0 710 300" preserveAspectRatio="none" role="img" aria-label="Заряд батареї за 72 години симуляції: від 10 до 47 відсотків. Світло зникає на 25-й і 34-й годині.">
         <g class="off"><rect x="245" width="10" height="300"/><rect x="335" width="10" height="300"/></g>
         <path class="grid" d="M0 0H710M0 150H710M0 300H710"/>
         <path class="wash" d="M0 142.2L10 155.4L20 170.4L30 184.8L40 46.2L50 53.4L60 58.8L70 66.6L80 77.4L90 93.6L100 110.4L110 122.4L120 131.4L130 131.4L140 133.8L150 133.8L160 133.8L170 139.2L180 153.6L190 165.6L200 170.4L210 178.2L220 188.4L230 196.2L240 76.2L250 126.0L260 141.0L270 154.2L280 166.2L290 16.8L300 23.4L310 30.6L320 43.2L330 64.2L340 167.4L350 170.4L360 171.6L370 133.8L380 133.2L390 133.2L400 139.2L410 151.8L420 171.0L430 192.0L440 196.8L450 211.2L460 223.8L470 238.8L480 82.8L490 90.6L500 100.2L510 113.4L520 126.0L530 136.8L540 148.8L550 157.2L560 167.4L570 181.2L580 195.0L590 202.8L600 207.0L610 196.2L620 192.6L630 168.0L640 157.2L650 161.4L660 172.8L670 189.6L680 199.2L690 211.2L700 225.6L710 241.2L710 300L0 300Z"/><path class="line" d="M0 142.2L10 155.4L20 170.4L30 184.8L40 46.2L50 53.4L60 58.8L70 66.6L80 77.4L90 93.6L100 110.4L110 122.4L120 131.4L130 131.4L140 133.8L150 133.8L160 133.8L170 139.2L180 153.6L190 165.6L200 170.4L210 178.2L220 188.4L230 196.2L240 76.2L250 126.0L260 141.0L270 154.2L280 166.2L290 16.8L300 23.4L310 30.6L320 43.2L330 64.2L340 167.4L350 170.4L360 171.6L370 133.8L380 133.2L390 133.2L400 139.2L410 151.8L420 171.0L430 192.0L440 196.8L450 211.2L460 223.8L470 238.8L480 82.8L490 90.6L500 100.2L510 113.4L520 126.0L530 136.8L540 148.8L550 157.2L560 167.4L570 181.2L580 195.0L590 202.8L600 207.0L610 196.2L620 192.6L630 168.0L640 157.2L650 161.4L660 172.8L670 189.6L680 199.2L690 211.2L700 225.6L710 241.2"/>
-        <g class="tips"><rect x="-5" width="10" height="300"><title>0-та година: 26%</title></rect><rect x="5" width="10" height="300"><title>1-та година: 24%</title></rect><rect x="15" width="10" height="300"><title>2-та година: 22%</title></rect><rect x="25" width="10" height="300"><title>3-та година: 19%</title></rect><rect x="35" width="10" height="300"><title>4-та година: 42%</title></rect><rect x="45" width="10" height="300"><title>5-та година: 41%</title></rect><rect x="55" width="10" height="300"><title>6-та година: 40%</title></rect><rect x="65" width="10" height="300"><title>7-та година: 39%</title></rect><rect x="75" width="10" height="300"><title>8-та година: 37%</title></rect><rect x="85" width="10" height="300"><title>9-та година: 34%</title></rect><rect x="95" width="10" height="300"><title>10-та година: 32%</title></rect><rect x="105" width="10" height="300"><title>11-та година: 30%</title></rect><rect x="115" width="10" height="300"><title>12-та година: 28%</title></rect><rect x="125" width="10" height="300"><title>13-та година: 28%</title></rect><rect x="135" width="10" height="300"><title>14-та година: 28%</title></rect><rect x="145" width="10" height="300"><title>15-та година: 28%</title></rect><rect x="155" width="10" height="300"><title>16-та година: 28%</title></rect><rect x="165" width="10" height="300"><title>17-та година: 27%</title></rect><rect x="175" width="10" height="300"><title>18-та година: 24%</title></rect><rect x="185" width="10" height="300"><title>19-та година: 22%</title></rect><rect x="195" width="10" height="300"><title>20-та година: 22%</title></rect><rect x="205" width="10" height="300"><title>21-та година: 20%</title></rect><rect x="215" width="10" height="300"><title>22-та година: 19%</title></rect><rect x="225" width="10" height="300"><title>23-та година: 17%</title></rect><rect x="235" width="10" height="300"><title>24-та година: 37%</title></rect><rect x="245" width="10" height="300"><title>25-та година: 29%, світла немає</title></rect><rect x="255" width="10" height="300"><title>26-та година: 26%</title></rect><rect x="265" width="10" height="300"><title>27-та година: 24%</title></rect><rect x="275" width="10" height="300"><title>28-та година: 22%</title></rect><rect x="285" width="10" height="300"><title>29-та година: 47%</title></rect><rect x="295" width="10" height="300"><title>30-та година: 46%</title></rect><rect x="305" width="10" height="300"><title>31-та година: 45%</title></rect><rect x="315" width="10" height="300"><title>32-та година: 43%</title></rect><rect x="325" width="10" height="300"><title>33-та година: 39%</title></rect><rect x="335" width="10" height="300"><title>34-та година: 22%, світла немає</title></rect><rect x="345" width="10" height="300"><title>35-та година: 22%</title></rect><rect x="355" width="10" height="300"><title>36-та година: 21%</title></rect><rect x="365" width="10" height="300"><title>37-та година: 28%</title></rect><rect x="375" width="10" height="300"><title>38-та година: 28%</title></rect><rect x="385" width="10" height="300"><title>39-та година: 28%</title></rect><rect x="395" width="10" height="300"><title>40-та година: 27%</title></rect><rect x="405" width="10" height="300"><title>41-та година: 25%</title></rect><rect x="415" width="10" height="300"><title>42-та година: 22%</title></rect><rect x="425" width="10" height="300"><title>43-та година: 18%</title></rect><rect x="435" width="10" height="300"><title>44-та година: 17%</title></rect><rect x="445" width="10" height="300"><title>45-та година: 15%</title></rect><rect x="455" width="10" height="300"><title>46-та година: 13%</title></rect><rect x="465" width="10" height="300"><title>47-та година: 10%</title></rect><rect x="475" width="10" height="300"><title>48-та година: 36%</title></rect><rect x="485" width="10" height="300"><title>49-та година: 35%</title></rect><rect x="495" width="10" height="300"><title>50-та година: 33%</title></rect><rect x="505" width="10" height="300"><title>51-та година: 31%</title></rect><rect x="515" width="10" height="300"><title>52-та година: 29%</title></rect><rect x="525" width="10" height="300"><title>53-та година: 27%</title></rect><rect x="535" width="10" height="300"><title>54-та година: 25%</title></rect><rect x="545" width="10" height="300"><title>55-та година: 24%</title></rect><rect x="555" width="10" height="300"><title>56-та година: 22%</title></rect><rect x="565" width="10" height="300"><title>57-та година: 20%</title></rect><rect x="575" width="10" height="300"><title>58-та година: 18%</title></rect><rect x="585" width="10" height="300"><title>59-та година: 16%</title></rect><rect x="595" width="10" height="300"><title>60-та година: 16%</title></rect><rect x="605" width="10" height="300"><title>61-та година: 17%</title></rect><rect x="615" width="10" height="300"><title>62-та година: 18%</title></rect><rect x="625" width="10" height="300"><title>63-та година: 22%</title></rect><rect x="635" width="10" height="300"><title>64-та година: 24%</title></rect><rect x="645" width="10" height="300"><title>65-та година: 23%</title></rect><rect x="655" width="10" height="300"><title>66-та година: 21%</title></rect><rect x="665" width="10" height="300"><title>67-та година: 18%</title></rect><rect x="675" width="10" height="300"><title>68-та година: 17%</title></rect><rect x="685" width="10" height="300"><title>69-та година: 15%</title></rect><rect x="695" width="10" height="300"><title>70-та година: 12%</title></rect><rect x="705" width="10" height="300"><title>71-та година: 10%</title></rect></g>
       </svg>
       <div class="x" aria-hidden="true"><span>1 доба</span><span>2 доба</span><span>3 доба</span></div>
     </div>
   </figure>
+  <figure class="chart">
+    <figcaption><strong>Як агент навчався</strong><span>Оцінка за тиждень, вище краще</span></figcaption>
+    <div class="plot" id="hems-learn"><noscript>За 1968 симуляцій середня оцінка зросла з −40 до −14.</noscript></div>
+  </figure>
+  </div>
 
   <dl class="made three">
     <div><dt>Прогноз</dt><dd>Нейромережа Bi-LSTM передбачає, скільки дадуть сонячні панелі й скільки витратить дім.</dd></div>
@@ -107,7 +101,7 @@
         <h2 class="name"><b>Паяльник</b></h2>
         <p class="pitch">У заводському меню мого FNIRSI <span class="nb">HS-02A</span> немає української. Тепер у його прошивці нові екрани, шрифти, кольори й усе меню українською. Мій код на C стоїть там, де був заводський логотип. Код нагріву й захисту лишився заводським.</p>
       </div>
-      <div class="live" id="iron-live"><picture><source srcset="/img/iron-start-still.webp" media="(prefers-reduced-motion: reduce)"><img src="/img/iron-start.webp" width="960" height="480" loading="lazy" alt="Стартова анімація: гаряче жало з іскрами випалює слово OBIKHOD літера за літерою, потім унизу з'являється HS-02A by Edler"></picture></div>
+      <div class="live" id="iron-live" data-js="iron"><picture><source srcset="/img/iron-start-still.webp" media="(prefers-reduced-motion: reduce)"><img src="/img/iron-start.webp" width="960" height="480" loading="lazy" alt="Стартова анімація: гаряче жало з іскрами випалює слово OBIKHOD літера за літерою, потім унизу з'являється HS-02A by Edler"></picture></div>
     </div>
     <div class="screens">
       <figure><img src="/img/iron-work.webp" width="640" height="320" loading="lazy" alt="Робочий екран: 350 градусів, потужність 62 відсотки, 20 вольтів і графік із просіданнями нижче пунктиру"><figcaption><b>Видно просідання</b>Графік показує справжню температуру жала за останні 32 секунди. Заводський екран тримає задане число, доки різниця менша за 10°.</figcaption></figure>
@@ -122,6 +116,9 @@
 <article class="project wrap" id="quantcore" style="--accent:var(--blue)">
   <h2 class="name"><b>QuantCore</b></h2>
   <p class="pitch">Сервер, який виконує угоди на ф'ючерсах Binance і стежить за ризиком. Самі торгові стратегії закриті, у коді їх немає.</p>
+  <h3 class="big">Результат на демо-рахунку</h3>
+  <p class="under">Гроші несправжні, ціни справжні. 3 грудня демо-біржа помилково додала до рахунку 20,7%, на графіку ці гроші віднято.</p>
+  <div class="quant" id="quant-live" data-js="quant"></div>
   <h3>Що він робить щоразу</h3>
   <ol class="cycle">
     <li><b>Перевіряє дані</b> Якщо ціни застаріли, не торгує.</li>
@@ -135,11 +132,13 @@
 
 <article class="project wrap" id="storage" style="--accent:var(--violet)">
   <h2 class="name"><b>Розподілене сховище</b></h2>
-  <p class="pitch">Сховище «ключ і значення» з курсу про розподілені системи. Дані поділено між двома частинами, і кожна має три копії. Якщо одна машина впаде, читання й запис працюють далі.</p>
-  <div class="nodes" role="img" aria-label="Схема: координатор надсилає кожен ключ в одну з двох частин. У кожній частині головний вузол і дві копії. Одна копія не працює, решта дві працюють далі.">
-    <div class="coord"><b>Координатор</b>вирішує, де живе кожен ключ</div>
-    <div class="shard"><b>Частина 1</b><span class="lead">Головний</span><span>Копія</span><span>Копія</span></div>
-    <div class="shard"><b>Частина 2</b><span class="lead">Головний</span><span class="down">Не працює</span><span>Копія</span></div>
+  <p class="pitch">Сховище «ключ і значення» з курсу про розподілені системи. Дані поділено між двома частинами, і кожна має три копії. Якщо копія впаде, читання й запис працюють далі. Якщо впаде головний вузол, дані все одно можна читати.</p>
+  <div class="live-store" id="storage-live" data-js="storage">
+    <div class="nodes" role="img" aria-label="Схема: координатор надсилає кожен ключ в одну з двох частин. У кожній частині головний вузол і дві копії. Одна копія не працює, решта дві працюють далі.">
+      <div class="coord"><b>Координатор</b>вирішує, де живе кожен ключ</div>
+      <div class="shard"><b>Частина 1</b><span class="lead">Головний</span><span>Копія</span><span>Копія</span></div>
+      <div class="shard"><b>Частина 2</b><span class="lead">Головний</span><span class="down">Не працює</span><span>Копія</span></div>
+    </div>
   </div>
   <dl class="made three">
     <div><dt>Зростання</dt><dd>Узгоджене хешування: коли додається нова частина, переїжджає лише частка ключів.</dd></div>
@@ -158,6 +157,7 @@
     </div>
     <img src="/img/drone.webp" width="900" height="600" loading="lazy" alt="Дрон-обприскувач у синьому небі">
   </div>
+  <div class="wrap flight" id="field-live" data-js="drones"></div>
 </article>
 
 <section class="project wrap" id="more">
@@ -172,10 +172,18 @@
 <section class="project wrap" id="about">
   <h2>Про мене</h2>
   <div class="facts">
-    <div><h3>Навчання</h3><dl><dt>2026 – зараз</dt><dd>Магістратура з комп'ютерних наук, КПІ імені Ігоря Сікорського, Інститут прикладного системного аналізу</dd><dt>2022 – 2026</dt><dd>Бакалаврат зі штучного інтелекту, КПІ імені Ігоря Сікорського</dd><dt>Coursera</dt><dd>Два курси з навчання з підкріпленням і три з комп'ютерних мереж</dd></dl></div>
+    <div><h3>Навчання</h3><dl><dt>2026 – зараз</dt><dd>Магістратура з комп'ютерних наук, КПІ імені Ігоря Сікорського, Інститут прикладного системного аналізу</dd><dt>2022 – 2026</dt><dd>Бакалаврат зі штучного інтелекту, КПІ імені Ігоря Сікорського</dd></dl></div>
     <div><h3>З чим працюю</h3><dl><dt>Основне</dt><dd>Python, FastAPI, SQLite, Linux, Git</dd><dt>ШІ</dt><dd>PyTorch, scikit-learn, навчання з підкріпленням, API мовних моделей</dd><dt>Залізо</dt><dd>ESP32, Arduino, C++, паяння й ремонт</dd><dt>Інфраструктура</dt><dd>Docker, Nginx, Caddy, Prometheus, Grafana</dd></dl></div>
     <div><h3>Мови</h3><dl><dt>Українська</dt><dd>Рідна</dd><dt>Англійська</dt><dd>B1, читання B2</dd></dl></div>
   </div>
+  <h3 class="courses-h">Курси на Coursera</h3>
+  <ul class="courses">
+    <li><b lang="en">Fundamentals of Reinforcement Learning</b><span lang="en">University of Alberta</span><small>основи навчання з підкріпленням</small></li>
+    <li><b lang="en">Sample-based Learning Methods</b><span lang="en">University of Alberta</span><small>Монте-Карло, Q-learning, Sarsa</small></li>
+    <li><b lang="en">The Bits and Bytes of Computer Networking</b><span lang="en">Google</span><small>моделі мереж, DNS, DHCP, пошук несправностей</small></li>
+    <li><b lang="en">Introduction to TCP/IP</b><span lang="en">Yonsei University</span><small>IP, TCP, UDP, маршрутизація</small></li>
+    <li><b lang="en">Introduction to Networking and Storage</b><span lang="en">IBM</span><small>мережеве обладнання, RAID, хмарні сховища</small></li>
+  </ul>
   <p class="cv"><a class="more" href="/uk/cv/">Резюме на одну сторінку</a> <a class="more plain" href="/uk/cv/Yaroslav-Obikhod-CV-UA.pdf" download>Завантажити PDF</a></p>
 </section>
 

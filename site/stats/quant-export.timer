@@ -1,0 +1,9 @@
+[Unit]
+Description=Щогодини оновлює графік QuantCore
+
+[Timer]
+OnCalendar=*:05
+Persistent=yes
+
+[Install]
+WantedBy=timers.target
