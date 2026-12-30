@@ -4,18 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Edler: проєкти</title>
-<meta name="description" content="Проєкти Edler. SmartLamp: лампа з круглим екраном, від плати й прошивки до сервера та студії в браузері.">
+<meta name="description" content="Проєкти Edler: лампа SmartLamp з круглим екраном, ШІ для енергії вдома HEMS і торговий сервер QuantCore.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="canonical" href="https://edler.pp.ua/">
 <meta property="og:title" content="Edler: проєкти">
-<meta property="og:description" content="SmartLamp та інші проєкти, кожен на власній адресі.">
+<meta property="og:description" content="Лампа з круглим екраном, ШІ для енергії вдома й торговий сервер.">
 <meta property="og:url" content="https://edler.pp.ua/">
 <link rel="preload" href="onest.woff2" as="font" type="font/woff2" crossorigin>
 <style>
 @font-face { font-family: Onest; src: url(onest.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
-:root { --paper: #e9edf0; --ink: #14181d; --soft: #515b66; --line: #c6ced5; }
-@media (prefers-color-scheme: dark) { :root { --paper: #12161a; --ink: #eef2f5; --soft: #9aa6b1; --line: #2c353d; } }
+:root { --paper: #e9edf0; --ink: #14181d; --soft: #515b66; --line: #c6ced5; --green: #1f8a5b; --blue: #3b6fd4; --off: #c3ccd3; }
+@media (prefers-color-scheme: dark) { :root { --paper: #12161a; --ink: #eef2f5; --soft: #9aa6b1; --line: #2c353d; --green: #3dbb82; --blue: #6f9cf0; --off: #333e47; } }
 * { box-sizing: border-box; margin: 0; }
 html { -webkit-text-size-adjust: 100%; }
 body { background: var(--paper); color: var(--ink); font: 1.0625rem/1.6 Onest, system-ui, sans-serif; }
@@ -26,13 +26,19 @@ a { color: inherit; }
 
 .intro { padding: clamp(40px, 7vw, 88px) 0 clamp(40px, 6vw, 72px); }
 .intro h1 { font-size: 1.0625rem; font-weight: 650; }
-.intro p { max-width: 26ch; margin-top: 12px; font-size: clamp(1.5rem, 3.4vw, 2.375rem); line-height: 1.25; font-weight: 450; letter-spacing: -0.015em; text-wrap: balance; }
+.bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 32px; margin-bottom: clamp(24px, 4vw, 48px); }
+.bar nav { display: flex; flex-wrap: wrap; gap: 0 24px; }
+.bar nav a { display: grid; place-items: center; min-height: 44px; text-decoration: none; color: var(--soft); }
+.bar nav a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 0.3em; }
+.intro p { max-width: 30ch; font-size: clamp(1.5rem, 3.4vw, 2.375rem); line-height: 1.25; font-weight: 450; letter-spacing: -0.015em; text-wrap: balance; }
 
 /* Проєкт: адреса, вікно, подробиці */
 .address { display: block; font-size: min(11.8vw, 9.6rem); line-height: 1.05; font-weight: 650; letter-spacing: -0.045em; text-decoration: none; white-space: nowrap; }
 .address span { color: var(--soft); font-weight: 300; }
 .address b { font-weight: inherit; background: linear-gradient(var(--accent), var(--accent)) 0 97% / 100% 0.045em no-repeat; transition: background-size 0.25s; }
 .address:hover b { background-size: 100% 0.1em; }
+.name { font-size: clamp(2.75rem, 7.5vw, 6rem); line-height: 1.05; font-weight: 650; letter-spacing: -0.045em; }
+.name b { font-weight: inherit; background: linear-gradient(var(--accent), var(--accent)) 0 97% / 100% 0.055em no-repeat; }
 .pitch { max-width: 58ch; margin: 20px 0 36px; font-size: 1.1875rem; }
 
 .stage { --glow: #b4692e; position: relative; border: 0; min-width: 0; padding: clamp(36px, 6vw, 72px) 16px 28px; border-radius: 28px; overflow: hidden; background: #15110f; color: #f6efe6;
@@ -56,31 +62,52 @@ a { color: inherit; }
 .made { display: grid; grid-template-columns: repeat(4, 1fr); gap: 28px clamp(24px, 3vw, 44px); margin: 44px 0 clamp(48px, 7vw, 88px); }
 .made dt { font-weight: 650; }
 .made dd { margin-top: 6px; color: var(--soft); }
+.made.three { grid-template-columns: repeat(3, 1fr); margin-bottom: 8px; }
+.chart figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 24px; margin-bottom: 18px; }
+.chart strong { font-weight: 650; }
+.chart figcaption span { color: var(--soft); }
+.chart i { display: inline-block; width: 12px; height: 16px; margin: 0 6px 0 10px; vertical-align: -2px; background: var(--off); }
+.plot { display: grid; grid-template-columns: auto 1fr; gap: 10px 14px; color: var(--soft); font-size: 0.9375rem; font-variant-numeric: tabular-nums; }
+.plot .y { display: flex; flex-direction: column; justify-content: space-between; margin: -0.75em 0; text-align: right; }
+.plot svg { display: block; width: 100%; height: clamp(200px, 30vw, 340px); overflow: visible; }
+.plot .x { grid-column: 2; display: grid; grid-template-columns: repeat(3, 1fr); }
+.grid { stroke: var(--line); stroke-width: 1; }
+.wash { fill: var(--green); opacity: 0.1; }
+.line { fill: none; stroke: var(--green); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.grid, .line { vector-effect: non-scaling-stroke; }
+.off { fill: var(--off); }
+.tips { fill: transparent; }
+.tips rect:hover { fill: var(--ink); opacity: 0.12; }
 .studio { display: grid; grid-template-columns: minmax(0, 2.35fr) minmax(0, 1fr); gap: clamp(24px, 4vw, 56px); align-items: center; }
 .studio img { width: 100%; height: auto; border-radius: 16px; }
 .studio h2 { font-size: 1.625rem; line-height: 1.2; font-weight: 650; letter-spacing: -0.02em; text-wrap: balance; }
 .studio p { margin-top: 12px; color: var(--soft); }
 .more { display: inline-flex; align-items: center; min-height: 48px; margin-top: 24px; padding: 0 24px; border-radius: 24px; background: var(--ink); color: var(--paper); font-weight: 600; text-decoration: none; }
 .more:hover { background: var(--soft); }
+html { scroll-behavior: smooth; }
+.project { scroll-margin-top: 32px; }
 .project + .project { margin-top: clamp(80px, 12vw, 160px); }
 
 footer { margin-top: clamp(72px, 10vw, 128px); padding: 24px 0 40px; border-top: 1px solid var(--line); color: var(--soft); }
 
-@media (max-width: 860px) { .made { grid-template-columns: 1fr 1fr; } .studio { grid-template-columns: 1fr; } }
-@media (max-width: 460px) { .made { grid-template-columns: 1fr; gap: 20px; } .picks label { padding: 0 14px; } }
-@media (prefers-reduced-motion: reduce) { .address b { transition: none; } }
+@media (max-width: 860px) { .made, .made.three { grid-template-columns: 1fr 1fr; } .studio { grid-template-columns: 1fr; } }
+@media (max-width: 460px) { .bar nav { gap: 0 17px; font-size: 1rem; } .made, .made.three { grid-template-columns: 1fr; gap: 20px; } .picks label { padding: 0 14px; } }
+@media (prefers-reduced-motion: reduce) { .address b { transition: none; } html { scroll-behavior: auto; } }
 </style>
 </head>
 <body>
 <header class="intro wrap">
-  <h1>Edler</h1>
-  <p>Роблю речі цілком: залізо, прошивку, сервер і сайт.</p>
+  <div class="bar">
+    <h1>Edler</h1>
+    <nav aria-label="Проєкти"><a href="#smartlamp">SmartLamp</a><a href="#hems">HEMS</a><a href="#quantcore">QuantCore</a><a href="https://github.com/EdlerAG">GitHub</a></nav>
+  </div>
+  <p>Роблю речі цілком: від плати й прошивки до сервера, сайту та моделей ШІ.</p>
 </header>
 
 <main class="wrap">
 
 <!-- Новий проєкт: скопіюй <article> і зміни адресу, колір --accent, текст і картинку. Докладніше в README.md поруч. -->
-<article class="project" style="--accent:#e8794f">
+<article class="project" id="smartlamp" style="--accent:#e8794f">
   <a class="address" href="https://lampa.edler.pp.ua/about"><b>lampa</b><span>.edler.pp.ua</span></a>
   <p class="pitch">SmartLamp, саморобна лампа з круглим екраном. Показує час, погоду в кімнаті, пісню зі Spotify, повідомлення з Telegram і найближчу справу з календаря.</p>
 
@@ -119,8 +146,45 @@ footer { margin-top: clamp(72px, 10vw, 128px); padding: 24px 0 40px; border-top:
   </section>
 </article>
 
+<article class="project" id="hems" style="--accent:var(--green)">
+  <h2 class="name"><b>HEMS</b></h2>
+  <p class="pitch">Моя дипломна робота в КПІ: ШІ, який керує енергією вдома. Сам вирішує, коли заряджати батарею й електромобіль, а коли берегти заряд. Захищена в червні 2026 року.</p>
+
+  <figure class="chart">
+    <figcaption><strong>Заряд домашньої батареї за три доби</strong><span>Симуляція. <i></i> Відключення світла</span></figcaption>
+    <div class="plot">
+      <div class="y" aria-hidden="true"><span>50%</span><span>25%</span><span>0%</span></div>
+      <svg viewBox="0 0 710 300" preserveAspectRatio="none" role="img" aria-label="Заряд батареї за 72 години симуляції: від 10 до 47 відсотків. Світло зникає на 25-й і 34-й годині.">
+        <g class="off"><rect x="245" width="10" height="300"/><rect x="335" width="10" height="300"/></g>
+        <path class="grid" d="M0 0H710M0 150H710M0 300H710"/>
+        <path class="wash" d="M0 142.2L10 155.4L20 170.4L30 184.8L40 46.2L50 53.4L60 58.8L70 66.6L80 77.4L90 93.6L100 110.4L110 122.4L120 131.4L130 131.4L140 133.8L150 133.8L160 133.8L170 139.2L180 153.6L190 165.6L200 170.4L210 178.2L220 188.4L230 196.2L240 76.2L250 126.0L260 141.0L270 154.2L280 166.2L290 16.8L300 23.4L310 30.6L320 43.2L330 64.2L340 167.4L350 170.4L360 171.6L370 133.8L380 133.2L390 133.2L400 139.2L410 151.8L420 171.0L430 192.0L440 196.8L450 211.2L460 223.8L470 238.8L480 82.8L490 90.6L500 100.2L510 113.4L520 126.0L530 136.8L540 148.8L550 157.2L560 167.4L570 181.2L580 195.0L590 202.8L600 207.0L610 196.2L620 192.6L630 168.0L640 157.2L650 161.4L660 172.8L670 189.6L680 199.2L690 211.2L700 225.6L710 241.2L710 300L0 300Z"/><path class="line" d="M0 142.2L10 155.4L20 170.4L30 184.8L40 46.2L50 53.4L60 58.8L70 66.6L80 77.4L90 93.6L100 110.4L110 122.4L120 131.4L130 131.4L140 133.8L150 133.8L160 133.8L170 139.2L180 153.6L190 165.6L200 170.4L210 178.2L220 188.4L230 196.2L240 76.2L250 126.0L260 141.0L270 154.2L280 166.2L290 16.8L300 23.4L310 30.6L320 43.2L330 64.2L340 167.4L350 170.4L360 171.6L370 133.8L380 133.2L390 133.2L400 139.2L410 151.8L420 171.0L430 192.0L440 196.8L450 211.2L460 223.8L470 238.8L480 82.8L490 90.6L500 100.2L510 113.4L520 126.0L530 136.8L540 148.8L550 157.2L560 167.4L570 181.2L580 195.0L590 202.8L600 207.0L610 196.2L620 192.6L630 168.0L640 157.2L650 161.4L660 172.8L670 189.6L680 199.2L690 211.2L700 225.6L710 241.2"/>
+        <g class="tips"><rect x="-5" width="10" height="300"><title>0-та година: 26%</title></rect><rect x="5" width="10" height="300"><title>1-та година: 24%</title></rect><rect x="15" width="10" height="300"><title>2-та година: 22%</title></rect><rect x="25" width="10" height="300"><title>3-та година: 19%</title></rect><rect x="35" width="10" height="300"><title>4-та година: 42%</title></rect><rect x="45" width="10" height="300"><title>5-та година: 41%</title></rect><rect x="55" width="10" height="300"><title>6-та година: 40%</title></rect><rect x="65" width="10" height="300"><title>7-та година: 39%</title></rect><rect x="75" width="10" height="300"><title>8-та година: 37%</title></rect><rect x="85" width="10" height="300"><title>9-та година: 34%</title></rect><rect x="95" width="10" height="300"><title>10-та година: 32%</title></rect><rect x="105" width="10" height="300"><title>11-та година: 30%</title></rect><rect x="115" width="10" height="300"><title>12-та година: 28%</title></rect><rect x="125" width="10" height="300"><title>13-та година: 28%</title></rect><rect x="135" width="10" height="300"><title>14-та година: 28%</title></rect><rect x="145" width="10" height="300"><title>15-та година: 28%</title></rect><rect x="155" width="10" height="300"><title>16-та година: 28%</title></rect><rect x="165" width="10" height="300"><title>17-та година: 27%</title></rect><rect x="175" width="10" height="300"><title>18-та година: 24%</title></rect><rect x="185" width="10" height="300"><title>19-та година: 22%</title></rect><rect x="195" width="10" height="300"><title>20-та година: 22%</title></rect><rect x="205" width="10" height="300"><title>21-та година: 20%</title></rect><rect x="215" width="10" height="300"><title>22-та година: 19%</title></rect><rect x="225" width="10" height="300"><title>23-та година: 17%</title></rect><rect x="235" width="10" height="300"><title>24-та година: 37%</title></rect><rect x="245" width="10" height="300"><title>25-та година: 29%, світла немає</title></rect><rect x="255" width="10" height="300"><title>26-та година: 26%</title></rect><rect x="265" width="10" height="300"><title>27-та година: 24%</title></rect><rect x="275" width="10" height="300"><title>28-та година: 22%</title></rect><rect x="285" width="10" height="300"><title>29-та година: 47%</title></rect><rect x="295" width="10" height="300"><title>30-та година: 46%</title></rect><rect x="305" width="10" height="300"><title>31-та година: 45%</title></rect><rect x="315" width="10" height="300"><title>32-та година: 43%</title></rect><rect x="325" width="10" height="300"><title>33-та година: 39%</title></rect><rect x="335" width="10" height="300"><title>34-та година: 22%, світла немає</title></rect><rect x="345" width="10" height="300"><title>35-та година: 22%</title></rect><rect x="355" width="10" height="300"><title>36-та година: 21%</title></rect><rect x="365" width="10" height="300"><title>37-та година: 28%</title></rect><rect x="375" width="10" height="300"><title>38-та година: 28%</title></rect><rect x="385" width="10" height="300"><title>39-та година: 28%</title></rect><rect x="395" width="10" height="300"><title>40-та година: 27%</title></rect><rect x="405" width="10" height="300"><title>41-та година: 25%</title></rect><rect x="415" width="10" height="300"><title>42-та година: 22%</title></rect><rect x="425" width="10" height="300"><title>43-та година: 18%</title></rect><rect x="435" width="10" height="300"><title>44-та година: 17%</title></rect><rect x="445" width="10" height="300"><title>45-та година: 15%</title></rect><rect x="455" width="10" height="300"><title>46-та година: 13%</title></rect><rect x="465" width="10" height="300"><title>47-та година: 10%</title></rect><rect x="475" width="10" height="300"><title>48-та година: 36%</title></rect><rect x="485" width="10" height="300"><title>49-та година: 35%</title></rect><rect x="495" width="10" height="300"><title>50-та година: 33%</title></rect><rect x="505" width="10" height="300"><title>51-та година: 31%</title></rect><rect x="515" width="10" height="300"><title>52-та година: 29%</title></rect><rect x="525" width="10" height="300"><title>53-та година: 27%</title></rect><rect x="535" width="10" height="300"><title>54-та година: 25%</title></rect><rect x="545" width="10" height="300"><title>55-та година: 24%</title></rect><rect x="555" width="10" height="300"><title>56-та година: 22%</title></rect><rect x="565" width="10" height="300"><title>57-та година: 20%</title></rect><rect x="575" width="10" height="300"><title>58-та година: 18%</title></rect><rect x="585" width="10" height="300"><title>59-та година: 16%</title></rect><rect x="595" width="10" height="300"><title>60-та година: 16%</title></rect><rect x="605" width="10" height="300"><title>61-та година: 17%</title></rect><rect x="615" width="10" height="300"><title>62-та година: 18%</title></rect><rect x="625" width="10" height="300"><title>63-та година: 22%</title></rect><rect x="635" width="10" height="300"><title>64-та година: 24%</title></rect><rect x="645" width="10" height="300"><title>65-та година: 23%</title></rect><rect x="655" width="10" height="300"><title>66-та година: 21%</title></rect><rect x="665" width="10" height="300"><title>67-та година: 18%</title></rect><rect x="675" width="10" height="300"><title>68-та година: 17%</title></rect><rect x="685" width="10" height="300"><title>69-та година: 15%</title></rect><rect x="695" width="10" height="300"><title>70-та година: 12%</title></rect><rect x="705" width="10" height="300"><title>71-та година: 10%</title></rect></g>
+      </svg>
+      <div class="x" aria-hidden="true"><span>1 доба</span><span>2 доба</span><span>3 доба</span></div>
+    </div>
+  </figure>
+
+  <dl class="made three">
+    <div><dt>Прогноз</dt><dd>Нейромережа Bi-LSTM передбачає, скільки дадуть сонячні панелі й скільки витратить дім.</dd></div>
+    <div><dt>Модель дому</dt><dd>Батарея, електромобіль, бойлер, денний і нічний тариф, випадкові відключення.</dd></div>
+    <div><dt>Рішення</dt><dd>Агент Soft Actor-Critic навчався на цій моделі: майже дві тисячі симуляцій по тижню.</dd></div>
+  </dl>
+  <a class="more" href="https://github.com/EdlerAG/dyplom-hems-sac">Код на GitHub</a>
+</article>
+
+<article class="project" id="quantcore" style="--accent:var(--blue)">
+  <h2 class="name"><b>QuantCore</b></h2>
+  <p class="pitch">Сервер, який виконує угоди на ф'ючерсах Binance і стежить за ризиком. Самі торгові стратегії закриті, у коді їх немає.</p>
+  <dl class="made three">
+    <div><dt>Порядок угод</dt><dd>Спершу закриває зайві позиції, щоб звільнити заставу, і лише потім відкриває нові.</dd></div>
+    <div><dt>Захист</dt><dd>Не торгує на застарілих даних і стає на паузу, якщо за день втрачено 5%.</dd></div>
+    <div><dt>Звірка з біржею</dt><dd>Після кожного циклу перевіряє позиції та повертає стоп-заявки, які зникли.</dd></div>
+  </dl>
+  <a class="more" href="https://github.com/EdlerAG/trading_agent">Код на GitHub</a>
+</article>
+
 </main>
 
-<footer><div class="wrap">Кожен проєкт має власну адресу перед edler.pp.ua</div></footer>
+<footer><div class="wrap">Решта коду: <a href="https://github.com/EdlerAG">github.com/EdlerAG</a></div></footer>
 </body>
 </html>
