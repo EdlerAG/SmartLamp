@@ -4,13 +4,13 @@ www.edler.pp.ua {
 }
 
 edler.pp.ua {
-	@site path / /icon.svg /onest.woff2 /Onest-OFL.txt /img/*
+	@site path / /uk /uk/ /style.css /icon.svg /onest.woff2 /Onest-OFL.txt /img/*
 	handle @site {
 		root * /srv/edler
 		encode zstd gzip
 		header {
 			Cache-Control "no-cache"
-			Content-Security-Policy "default-src 'none'; img-src 'self'; font-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			Content-Security-Policy "default-src 'none'; img-src 'self'; font-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 			Strict-Transport-Security "max-age=31536000"
 			X-Content-Type-Options "nosniff"
 			Referrer-Policy "strict-origin-when-cross-origin"
