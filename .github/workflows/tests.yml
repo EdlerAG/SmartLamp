@@ -24,7 +24,7 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: oracle_server/requirements.txt
-      - run: pip install -q -r oracle_server/requirements.txt pytest pytest-asyncio
+      - run: pip install -q -r oracle_server/requirements.txt pytest pytest-asyncio pytest-github-actions-annotate-failures
       - run: python -m pytest -q tests
         working-directory: oracle_server
 
@@ -39,7 +39,7 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: oracle_server/requirements.txt
-      - run: pip install -q -r oracle_server/requirements.txt pytest ziglang
+      - run: pip install -q -r oracle_server/requirements.txt pytest ziglang pytest-github-actions-annotate-failures
       - run: python -m pytest -q tools/firmware_tests
 
   site:
