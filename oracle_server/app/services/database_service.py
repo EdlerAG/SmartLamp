@@ -97,7 +97,7 @@ _PER_LAMP_TABLES = {
 }
 
 # Решта таблиць, де в кожного запису є своя лампа
-_LAMP_COLUMN_TABLES = ("power_outages", "pending_commands", "event_log", "calendar_events", "custom_media", "device_claim")
+_LAMP_COLUMN_TABLES = ("power_outages", "pending_commands", "event_log", "calendar_events", "custom_media", "device_claim", "lamp_notes")
 
 
 def _make_kv_fernet(secret_seed: str) -> Optional["Fernet"]:
@@ -300,6 +300,15 @@ class DatabaseService:
                 created_at FLOAT NOT NULL
             );
         """)
+        conn.execute(f"""
+            CREATE TABLE IF NOT EXISTS lamp_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                lamp VARCHAR(16) NOT NULL DEFAULT '{MAIN_LAMP}',
+                at FLOAT NOT NULL,
+                sender VARCHAR(28) NOT NULL,
+                text TEXT NOT NULL
+            );
+        """)
         # Кому адмін дозволив керувати лампами через Claude. Самих ключів тут немає, лише їхні хеші
         conn.execute("""
             CREATE TABLE IF NOT EXISTS claude_access (
@@ -469,6 +478,30 @@ class DatabaseService:
     def delete_claude_access(self, access_id: str) -> bool:
         conn = self._get_conn()
         gone = conn.execute("DELETE FROM claude_access WHERE id = ?", (access_id,)).rowcount
+        conn.commit()
+        return gone > 0
+
+    # --- НАГАДУВАННЯ НА ЛАМПІ ---
+    def add_note(self, at: float, text: str, sender: str) -> int:
+        conn = self._get_conn()
+        note_id = conn.execute("INSERT INTO lamp_notes (lamp, at, sender, text) VALUES (?, ?, ?, ?)", (current_lamp(), at, sender, text)).lastrowid
+        conn.commit()
+        return int(note_id)
+
+    def list_notes(self) -> List[Dict[str, Any]]:
+        rows = self._get_conn().execute("SELECT id, at, sender, text FROM lamp_notes WHERE lamp = ? ORDER BY at", (current_lamp(),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def due_notes(self, now: float) -> List[Dict[str, Any]]:
+        """Нагадування всіх ламп, час яких настав."""
+        return [dict(r) for r in self._get_conn().execute("SELECT * FROM lamp_notes WHERE at <= ? ORDER BY at", (now,)).fetchall()]
+
+    def next_note_at(self) -> Optional[float]:
+        return self._get_conn().execute("SELECT MIN(at) FROM lamp_notes").fetchone()[0]
+
+    def delete_note(self, note_id: int) -> bool:
+        conn = self._get_conn()
+        gone = conn.execute("DELETE FROM lamp_notes WHERE id = ? AND lamp = ?", (note_id, current_lamp())).rowcount
         conn.commit()
         return gone > 0
 

@@ -1,0 +1,21 @@
+[Unit]
+Description=Перевіряє сайт і сервер лампи, пише в Telegram про збої
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+ExecStart=/usr/bin/python3 -B /home/ubuntu/SmartLamp/site/stats/watch.py
+Environment=WATCH_STATE=/var/lib/edler-watch/state.json
+Environment=STATS_ENV=/home/ubuntu/SmartLamp/oracle_server/.env
+StateDirectory=edler-watch
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=80M
+TimeoutStartSec=90

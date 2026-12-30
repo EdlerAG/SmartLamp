@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>https://edler.pp.ua/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://edler.pp.ua/"/>
+    <xhtml:link rel="alternate" hreflang="uk" href="https://edler.pp.ua/uk/"/>
+  </url>
+  <url>
+    <loc>https://edler.pp.ua/uk/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://edler.pp.ua/"/>
+    <xhtml:link rel="alternate" hreflang="uk" href="https://edler.pp.ua/uk/"/>
+  </url>
+  <url>
+    <loc>https://edler.pp.ua/cv/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://edler.pp.ua/cv/"/>
+    <xhtml:link rel="alternate" hreflang="uk" href="https://edler.pp.ua/uk/cv/"/>
+  </url>
+  <url>
+    <loc>https://edler.pp.ua/uk/cv/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://edler.pp.ua/cv/"/>
+    <xhtml:link rel="alternate" hreflang="uk" href="https://edler.pp.ua/uk/cv/"/>
+  </url>
+</urlset>

@@ -28,6 +28,7 @@ from app.services.state_service import state_service
 from app.services.blackout_service import blackout_service
 from app.services.bot_service import bot_service
 from app.services.reminder_service import reminder_service
+from app.services.note_service import note_service
 
 
 async def _supervised_bot_loop() -> None:
@@ -91,10 +92,12 @@ async def lifespan(app: FastAPI):
     bot_task = asyncio.create_task(_supervised_bot_loop(), name="tg_bot_supervisor")
     maint_task = asyncio.create_task(_maintenance_scheduler_loop(), name="maintenance_scheduler")
     reminder_service.start()
+    note_service.start()
 
     yield
 
     reminder_service.stop()
+    note_service.stop()
     maint_task.cancel()
     bot_task.cancel()
     blackout_service.shutdown()

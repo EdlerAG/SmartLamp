@@ -1,10 +1,10 @@
 # Замінює блок «edler.pp.ua, www.edler.pp.ua» у /etc/caddy/Caddyfile
 www.edler.pp.ua {
-	redir https://edler.pp.ua{uri} temporary
+	redir https://edler.pp.ua{uri} permanent
 }
 
 edler.pp.ua {
-	@site path / /uk /uk/ /cv /cv/* /uk/cv /uk/cv/* /style.css /cv.css /site.js /js/* /llms.txt /icon.svg /onest.woff2 /Onest-OFL.txt /img/*
+	@site path / /uk /uk/ /cv /cv/* /uk/cv /uk/cv/* /style.css /cv.css /site.js /js/* /llms.txt /robots.txt /sitemap.xml /icon.svg /onest.woff2 /Onest-OFL.txt /img/*
 	handle @site {
 		root * /srv/edler
 		encode zstd gzip

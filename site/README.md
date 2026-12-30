@@ -60,6 +60,14 @@ msedge --headless --no-pdf-header-footer --print-to-pdf=<файл.pdf> http://12
 
 Служба не працює постійно: systemd запускає її, коли хтось зайшов ([edler-stats.socket](stats/edler-stats.socket)), і щодня о 10:00 ([edler-stats.timer](stats/edler-stats.timer)). Після пів години тиші вона завершується. Вмикати треба саме `.socket` і `.timer`. Перевірка: `python -m unittest discover -s site/stats`.
 
+## Сторож
+
+[`stats/watch.py`](stats/watch.py) кожні п'ять хвилин перевіряє сторінку, графік, сервер лампи, сертифікати, служби й диск. У Telegram пише, лише коли щось не працює дві перевірки поспіль, і ще раз, коли відновилося. Вимкнена лампа не вважається бідою. Подивитися все зараз: `python3 site/stats/watch.py --show`.
+
+Якщо вимкнеться весь сервер, це помітить GitHub ([watch.yml](../.github/workflows/watch.yml), щогодини) і надішле листа.
+
+[`check_blockers.py`](check_blockers.py) перевіряє, чи не ховають блокувальники реклами якусь адресу сайту. GitHub запускає його щотижня й після змін на сайті.
+
 ## Викласти
 
 Файли лежать на сервері окремо від лампи, у `/srv/edler`, тож лампа й сайт одне одному не заважають. Блок для Caddy: [Caddyfile.example](Caddyfile.example). Усі адреси, крім сторінок портфоліо й резюме, далі ведуть на лампу, як і раніше.

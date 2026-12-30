@@ -1,0 +1,18 @@
+# Сторож на самому сервері (site/stats/watch.py) не розкаже, що сервер вимкнувся. Це помітить GitHub і напише листа.
+name: Сайт працює
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+permissions: {}
+
+jobs:
+  alive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Відкрити сайт і сервер лампи
+        run: |
+          for url in https://edler.pp.ua/ https://lampa.edler.pp.ua/health; do
+            curl -fsS -o /dev/null --max-time 20 --retry 5 --retry-delay 45 --retry-all-errors "$url"
+          done

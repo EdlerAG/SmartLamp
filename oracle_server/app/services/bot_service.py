@@ -1,6 +1,7 @@
 import os
 import time
 import datetime
+import html
 import orjson
 import asyncio
 import re
@@ -728,6 +729,17 @@ class TelegramBotService:
         person = "" if admins_only else lamp_service.person_chat()
         for chat_id in (state_service.admins() | {person}) - {""}:
             await self._api("sendMessage", {"chat_id": chat_id, "text": lamp_service.label(text), "parse_mode": "HTML"})
+
+    async def tell_missed_note(self, text: str) -> None:
+        """Настав час нагадування, а лампа не на зв'язку."""
+        await self.tell_lamp_people(f"⏰ {html.escape(text)}\n\nЦе нагадування для лампи, але вона зараз не на зв'язку.", admins_only=True)
+
+    async def tell_crash(self, firmware: str) -> None:
+        """Лампа перезапустилася через збій. Якщо вона падає по колу, кажемо про це раз на годину."""
+        if time.time() - float(db_service.get_setting(f"crash_told:{current_lamp()}", 0) or 0) < 3600:
+            return
+        db_service.set_setting(f"crash_told:{current_lamp()}", time.time())
+        await self.tell_lamp_people(f"⚠️ Лампа перезапустилася через збій. Прошивка: {html.escape(firmware or 'невідома')}. Запис про нього збережено на сервері.", admins_only=True)
 
     async def tell_claude_connected(self, access_id: str, host: str) -> None:
         """Про кожен новий доступ адмін дізнається одразу й може забрати його одним дотиком."""

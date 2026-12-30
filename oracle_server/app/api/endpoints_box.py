@@ -427,6 +427,7 @@ async def receive_crash_dump(request: Request, fw: str = Query("", max_length=40
 
     name = await asyncio.to_thread(save)
     logger.warning("Лампа надіслала запис про збій: %s, %d байтів", name, len(body))
+    spawn(bot_service.tell_crash(fw))
     return {"ok": True}
 
 

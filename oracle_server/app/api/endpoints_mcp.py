@@ -223,7 +223,7 @@ def _wrong(key: str, value: Any, rule: Dict[str, Any]) -> Optional[str]:
     if "enum" in rule and value not in rule["enum"]:
         return f"{key}: можна лише {', '.join(rule['enum'])}"
     if "pattern" in rule and not re.fullmatch(rule["pattern"], value):
-        return f"{key}: очікується час HH:MM"
+        return f"{key}: не той формат, дивись опис"
     if "minimum" in rule and not rule["minimum"] <= value <= rule["maximum"]:
         return f"{key}: від {rule['minimum']} до {rule['maximum']}"
     size = len(value.strip() if isinstance(value, str) else value) if isinstance(value, (str, list)) else 0

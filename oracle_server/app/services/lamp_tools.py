@@ -5,6 +5,7 @@
 Подій календаря й назв пісень Claude не отримує: правила Google і Spotify не дозволяють передавати їх ШІ.
 """
 import asyncio
+import datetime
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
@@ -13,6 +14,7 @@ from app.core.lamp import DEMO_LAMP, for_lamp
 from app.services.database_service import db_service
 from app.services.lamp_service import ADMIN, lamp_service
 from app.services.media_service import media_service
+from app.services.note_service import KYIV, moment_of, note_service, when_text
 from app.services.routine_service import routine_service
 from app.services.spotify_service import spotify_service
 from app.services.state_service import state_service
@@ -82,6 +84,7 @@ def _one_status() -> Answer:
         "quiet_hours": quiet, "music_playing": bool(spotify_service.get_cached_state().get("playing")),
         "gifs": [m["title"] or m["name"] for m in db_service.list_custom_media()],
         "waiting_commands": len(state_service.command_queue),
+        "reminders": [{"id": n["id"], "when": when_text(n["at"]), "text": n["text"]} for n in note_service.list()],
     }
     link = "на зв'язку" if online else f"не на зв'язку, {_ago(data['last_seen_sec'])}"
     lines = [f"{data['name']}: {link}"]
@@ -95,6 +98,7 @@ def _one_status() -> Answer:
         if timer["active"]:
             lines.append(f"Таймер: лишилось {max(1, round(timer['remaining_sec'] / 60))} хв" + (" (на паузі)" if timer["paused"] else ""))
     lines += [f"Будильник: {_alarm_line(alarm)}", f"Тихі години: {quiet['start']}–{quiet['end']}" if quiet["enabled"] else "Тихі години: вимкнено"]
+    lines += [f"Нагадування {n['id']}: {n['when']}, «{n['text']}»" for n in data["reminders"]]
     if data["gifs"]:
         lines.append(f"Гіфки: {', '.join(data['gifs'])}")
     return "\n".join(lines), data
@@ -115,6 +119,26 @@ async def send_message(args: Dict[str, Any]) -> Answer:
     done = await _send("Повідомлення покажеться" if not state_service.is_online() else "Повідомлення на екрані",
                        sender=args.get("from") or "Claude", msg=text, ttl_sec=KEEP_OFFLINE_SEC, **({"silent": True} if quiet else {}))
     return done, None
+
+
+async def remind(args: Dict[str, Any]) -> Answer:
+    if ("time" in args) == ("in_minutes" in args):
+        raise ToolError("Вкажи або time, або in_minutes")
+    if "date" in args and "time" not in args:
+        raise ToolError("До дати вкажи ще time")
+    text = " ".join(args["text"].split())
+    try:
+        at = time.time() + args["in_minutes"] * 60 if "in_minutes" in args else moment_of(args["time"], args.get("date", ""))
+        note_id = note_service.add(at, text, args.get("from") or "Нагадування")
+    except ValueError as err:
+        raise ToolError(str(err)) from None
+    return f"Нагадаю {when_text(at)}: «{text}»", {"id": note_id, "at": datetime.datetime.fromtimestamp(at, KYIV).isoformat()}
+
+
+async def cancel_reminder(args: Dict[str, Any]) -> Answer:
+    if not note_service.remove(args["id"]):
+        raise ToolError("Такого нагадування немає. Номери є у lamp_status")
+    return "Нагадування скасовано", None
 
 
 async def set_timer(args: Dict[str, Any]) -> Answer:
@@ -202,11 +226,19 @@ def _tool(run: Callable[[Dict[str, Any]], Awaitable[Answer]], title: str, text: 
 
 
 TOOLS: Dict[str, Dict[str, Any]] = {t["card"]["name"]: t for t in (
-    _tool(lamp_status, "Стан лампи", "Чи лампа на зв'язку, температура, вологість і тиск у кімнаті, що на екрані, таймер, будильник, тихі години, список гіфок. "
+    _tool(lamp_status, "Стан лампи", "Чи лампа на зв'язку, температура, вологість і тиск у кімнаті, що на екрані, таймер, будильник, тихі години, нагадування, список гіфок. "
           "Без назви показує всі лампи.", read=True),
     _tool(send_message, "Повідомлення на екран", "Показує текст на екрані лампи. Якщо лампа вимкнена, повідомлення чекає на неї добу. У тихі години приходить без звуку.",
           {"text": {"type": "string", "minLength": 1, "maxLength": 300, "description": "Текст повідомлення"},
            "from": {"type": "string", "minLength": 1, "maxLength": 28, "description": "Від кого, буде підписом над текстом. Типово «Claude»"}}, ("text",), repeat=False),
+    _tool(remind, "Нагадати", "Показує текст на лампі у вказаний час. Дає або time, або in_minutes. Без дати береться найближчий такий час. "
+          "Якщо лампа тоді не на зв'язку, нагадування прийде власнику в Telegram.",
+          {"text": {"type": "string", "minLength": 1, "maxLength": 300, "description": "Про що нагадати"},
+           "time": {**_TIME, "description": "Час за Києвом, HH:MM"},
+           "date": {"type": "string", "pattern": "^20[0-9]{2}-[01][0-9]-[0-3][0-9]$", "description": "День, YYYY-MM-DD. Лише разом із time"},
+           "in_minutes": {"type": "integer", "minimum": 1, "maximum": 10080, "description": "Через скільки хвилин"}}, ("text",), repeat=False),
+    _tool(cancel_reminder, "Скасувати нагадування", "Скасовує нагадування за номером із lamp_status.",
+          {"id": {"type": "integer", "minimum": 1, "maximum": 2**53, "description": "Номер нагадування"}}, ("id",)),
     _tool(set_timer, "Таймер", "Запускає таймер на лампі або зупиняє його. Новий таймер замінює попередній.",
           {"minutes": {"type": "integer", "minimum": 0, "maximum": routine_service.TIMER_MAX_MIN, "description": "Скільки хвилин. 0 зупиняє таймер"}}, ("minutes",), repeat=False),
     _tool(set_screen, "Екран і яскравість", "Перемикає екран лампи або змінює його яскравість.",

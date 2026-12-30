@@ -177,12 +177,12 @@ class Stats:
 
 
 def telegram(env_file):
-    def send(text):
+    def send(text, quiet=False):
         try:
             with open(env_file, encoding="utf-8") as f:
                 env = dict(line.strip().split("=", 1) for line in f if "=" in line and not line.startswith("#"))
             get = lambda k: env[k].strip().strip("'\"")
-            body = json.dumps({"chat_id": get("TG_ADMIN_ID"), "text": text}).encode()
+            body = json.dumps({"chat_id": get("TG_ADMIN_ID"), "text": text, "disable_notification": quiet}).encode()
             req = urllib.request.Request(f"https://api.telegram.org/bot{get('TG_BOT_TOKEN')}/sendMessage", body,
                                          {"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=15) as r:

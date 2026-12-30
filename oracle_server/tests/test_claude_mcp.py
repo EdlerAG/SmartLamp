@@ -357,7 +357,7 @@ def test_transport_limits(client, keys):
 # --- Дії ---
 def test_nothing_dangerous_is_offered(client, keys):
     tools = rpc(client, keys["access_token"], "tools/list").json()["result"]["tools"]
-    assert [t["name"] for t in tools] == ["lamp_status", "send_message", "set_timer", "set_screen", "show_gif", "stop_gif", "music", "set_alarm", "set_quiet_hours"]
+    assert [t["name"] for t in tools] == ["lamp_status", "send_message", "remind", "cancel_reminder", "set_timer", "set_screen", "show_gif", "stop_gif", "music", "set_alarm", "set_quiet_hours"]
     assert [t["name"] for t in tools if t["annotations"]["readOnlyHint"]] == ["lamp_status"]
     allowed = {k for t in tools for k in t["inputSchema"]["properties"]}
     assert not allowed & {"sys_cmd", "ota_url", "volume", "muted", "dnd", "set_oracle_url"}

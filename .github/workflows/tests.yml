@@ -1,0 +1,55 @@
+name: Перевірки
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  server:
+    name: Сервер лампи
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: oracle_server/requirements.txt
+      - run: pip install -q -r oracle_server/requirements.txt pytest pytest-asyncio
+      - run: python -m pytest -q tests
+        working-directory: oracle_server
+
+  firmware:
+    name: Код прошивки
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: oracle_server/requirements.txt
+      - run: pip install -q -r oracle_server/requirements.txt pytest ziglang
+      - run: python -m pytest -q tools/firmware_tests
+
+  site:
+    name: Сайт
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m unittest discover -s site/stats
+      - run: python -m unittest discover -s site/mcp

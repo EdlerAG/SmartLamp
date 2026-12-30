@@ -1,0 +1,9 @@
+[Unit]
+Description=Кожні п'ять хвилин перевіряє сайт і сервер лампи
+
+[Timer]
+OnCalendar=*:03/5
+OnBootSec=4min
+
+[Install]
+WantedBy=timers.target
