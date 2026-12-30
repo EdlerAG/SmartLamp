@@ -4,7 +4,7 @@ www.edler.pp.ua {
 }
 
 edler.pp.ua {
-	@site path / /uk /uk/ /cv /cv/* /uk/cv /uk/cv/* /style.css /cv.css /site.js /js/* /icon.svg /onest.woff2 /Onest-OFL.txt /img/*
+	@site path / /uk /uk/ /cv /cv/* /uk/cv /uk/cv/* /style.css /cv.css /site.js /js/* /llms.txt /icon.svg /onest.woff2 /Onest-OFL.txt /img/*
 	handle @site {
 		root * /srv/edler
 		encode zstd gzip
@@ -18,12 +18,18 @@ edler.pp.ua {
 		}
 		file_server
 	}
-	# Результат демо-рахунку QuantCore: файл лежить на іншому сервері
+	# Результат демо-рахунку QuantCore, щогодини оновлює quant-pull.timer
 	handle /quant.json {
-		reverse_proxy http://<адреса торгового сервера> {
-			header_up Host quant.internal
-			header_down -Server
+		root * /var/lib/edler-quant
+		header Cache-Control "no-cache"
+		file_server
+	}
+	# MCP-сервер, запускається на запит (edler-mcp.socket)
+	handle /mcp {
+		request_body {
+			max_size 32KB
 		}
+		reverse_proxy 127.0.0.1:8096
 	}
 	@seen {
 		method POST
@@ -42,7 +48,11 @@ edler.pp.ua {
 
 # А це блок на торговому сервері
 http://quant.internal {
-	handle /quant.json {
+	@quant {
+		path /quant.json
+		remote_ip <адреса сервера сайту>
+	}
+	handle @quant {
 		root * /srv/quant
 		header Cache-Control "public, max-age=300"
 		file_server

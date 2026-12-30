@@ -27,7 +27,7 @@ KYIV = ZoneInfo("Europe/Kyiv")
 PROJECTS = {"smartlamp": "лампа", "hems": "HEMS", "iron": "паяльник", "quantcore": "QuantCore",
             "storage": "розподілене сховище", "drones": "дрони", "more": "ще код", "about": "про мене"}
 ACTIONS = {"lamp": "клацали лампу", "plan": "вимикали світло в HEMS", "play": "вмикали паяльник", "joint": "запаяли плату",
-           "cluster": "ламали сховище", "field": "планували обліт", "cv": "відкрили резюме", "pdf": "завантажили PDF",
+           "cluster": "ламали сховище", "field": "планували обліт", "match": "перевіряли вакансію", "mcp": "копіювали адресу MCP", "cv": "відкрили резюме", "pdf": "завантажили PDF",
            "github": "перейшли на GitHub", "linkedin": "перейшли в LinkedIn"}
 EVENTS = {"open", "bye", *PROJECTS, *ACTIONS}
 SOURCES = (("linkedin", "LinkedIn"), ("lnkd.in", "LinkedIn"), ("github", "GitHub"), ("google", "Google"),

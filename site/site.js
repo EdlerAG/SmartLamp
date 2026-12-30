@@ -4,10 +4,11 @@
 'use strict';
 (() => {
   /* Живі блоки вантажимо, лише коли до них майже догортали. data-js="назва" бере /js/назва.js */
+  const load = (box, n = 0) => import(`/js/${box.dataset.js}.js${n ? '?' + n : ''}`).catch(() => n < 3 && setTimeout(load, 2000 * (n + 1), box, n + 1));
   const near = new IntersectionObserver(list => list.forEach(x => {
     if (!x.isIntersecting) return;
     near.unobserve(x.target);
-    import(`/js/${x.target.dataset.js}.js`);
+    load(x.target);
   }), { rootMargin: '600px' });
   document.querySelectorAll('[data-js]').forEach(x => near.observe(x));
 

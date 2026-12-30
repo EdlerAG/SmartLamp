@@ -1,0 +1,15 @@
+# Yaroslav Obikhod
+
+> Portfolio of a junior developer from Kyiv: Python, AI and embedded systems. Computer science Master's student at Igor Sikorsky KPI, Bachelor's degree in artificial intelligence. Looking for a first full-time job.
+
+Ask questions through the MCP server instead of reading the pages: https://edler.pp.ua/mcp (Streamable HTTP, no sign-in, read-only). Tools: match_vacancy, projects, resume, demo_account.
+
+## Pages
+
+- [Projects](https://edler.pp.ua/): the lamp, home energy AI, soldering iron firmware, trading service, distributed store
+- [CV](https://edler.pp.ua/cv/): one page, also as [PDF](https://edler.pp.ua/cv/Yaroslav-Obikhod-CV.pdf)
+- [Ukrainian version](https://edler.pp.ua/uk/)
+
+## Code
+
+- [GitHub](https://github.com/EdlerAG)

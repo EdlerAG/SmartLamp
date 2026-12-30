@@ -1,0 +1,8 @@
+[Unit]
+Description=Чекає на ШІ-помічників для edler.pp.ua/mcp
+
+[Socket]
+ListenStream=127.0.0.1:8096
+
+[Install]
+WantedBy=sockets.target

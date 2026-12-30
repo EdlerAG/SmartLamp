@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 import quant_export as q
+import quant_pull
 
 
 class Export(unittest.TestCase):
@@ -47,6 +48,17 @@ class Export(unittest.TestCase):
         self.assertEqual((few[0], few[-1]), (points[0], points[-1]))
         self.assertIn([1234, -9.0], few)
         self.assertIn([3210, 7.0], few)
+
+
+class Pull(unittest.TestCase):
+    def test_only_known_numbers_reach_the_site(self):
+        raw = b'{"points":[[1,0.0],[2,-1.5]],"orders":3,"balance":5000}'
+        self.assertEqual(json.loads(quant_pull.good(raw)), {"points": [[1, 0.0], [2, -1.5]], "orders": 3})
+
+    def test_broken_answer_is_refused(self):
+        for raw in (b"", b"<html>", b"{}", b'{"points":[[1,0]],"orders":1}', b'{"points":[[2,0],[1,0]],"orders":1}', b'{"points":[["<b>",0],[1,0]],"orders":1}'):
+            with self.assertRaises((ValueError, KeyError, TypeError)):
+                quant_pull.good(raw)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,22 @@
+[Unit]
+Description=MCP-сервер edler.pp.ua, запускається на запит
+Requires=edler-mcp.socket
+
+[Service]
+User=ubuntu
+ExecStart=/usr/bin/python3 -B /home/ubuntu/SmartLamp/site/mcp/server.py
+Environment=MCP_QUANT=/var/lib/edler-quant/quant.json
+MemoryMax=80M
+TasksMax=40
+CPUQuota=40%
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+InaccessiblePaths=-/home/ubuntu/SmartLamp/oracle_server/.env -/home/ubuntu/.ssh
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost

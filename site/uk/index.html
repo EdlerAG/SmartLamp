@@ -25,7 +25,7 @@
 </head>
 <body>
 <header class="hero">
-  <nav class="wrap"><a href="#projects">Проєкти</a><a href="#about">Про мене</a><a href="/uk/cv/">Резюме</a><a href="https://github.com/EdlerAG">GitHub</a><a href="https://www.linkedin.com/in/yaroslav-obikhod/">LinkedIn</a><a href="/" lang="en" hreflang="en" aria-label="English">EN</a></nav>
+  <nav class="wrap"><a href="#projects">Проєкти</a><a href="#match">Вакансія</a><a href="#about">Про мене</a><a href="/uk/cv/">Резюме</a><a href="https://github.com/EdlerAG">GitHub</a><a href="https://www.linkedin.com/in/yaroslav-obikhod/">LinkedIn</a><a href="/" lang="en" hreflang="en" aria-label="English">EN</a></nav>
   <div class="wrap opening">
     <div class="who">
       <h1>Yaroslav Obikhod</h1>
@@ -167,6 +167,15 @@
     <li><a href="https://github.com/EdlerAG/SOA"><b>Мікросервіси</b><span>Навчальна робота: чотири сервіси за одним входом, із чергами повідомлень, авторизацією та доступом для ШІ-агентів.</span><small>FastAPI, RabbitMQ, Consul, Keycloak</small></a></li>
     <li><a href="https://github.com/EdlerAG/testove_abp"><b>Бронювання залів</b><span>Тестове завдання: API, яке не дає забронювати зал двічі й рахує ціну похвилинно.</span><small>FastAPI, SQLAlchemy, SQLite</small></a></li>
   </ul>
+</section>
+
+<section class="project wrap" id="match" style="--accent:var(--violet)">
+  <h2>Перевір вакансію</h2>
+  <p class="pitch">Встав текст вакансії. Сайт покаже, які її технології вже є в моїх проєктах, із посиланням на кожен, а яких ще немає.</p>
+  <div class="match" id="match-live" data-js="match"></div>
+  <h3>Або спитай свого ШІ-помічника</h3>
+  <p class="under">Цей сайт ще й MCP-сервер. Додай адресу як власний конектор у Claude чи іншого помічника, який підтримує MCP, і питай про проєкти, резюме або вакансію.</p>
+  <p class="endpoint"><code id="mcp-address">https://edler.pp.ua/mcp</code></p>
 </section>
 
 <section class="project wrap" id="about">

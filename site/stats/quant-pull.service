@@ -1,0 +1,19 @@
+[Unit]
+Description=Забирає графік QuantCore з торгового сервера
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+StateDirectory=edler-quant
+StateDirectoryMode=0755
+# Environment=QUANT_FROM=<адреса торгового сервера> стоїть у drop-in, у репозиторії її немає
+ExecStart=/usr/bin/python3 -B /opt/edler-quant/quant_pull.py /var/lib/edler-quant/quant.json
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateDevices=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=60M
+TimeoutStartSec=60

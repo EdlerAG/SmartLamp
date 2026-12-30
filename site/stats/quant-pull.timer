@@ -1,0 +1,9 @@
+[Unit]
+Description=Щогодини забирає графік QuantCore
+
+[Timer]
+OnCalendar=*:06
+OnBootSec=2min
+
+[Install]
+WantedBy=timers.target
