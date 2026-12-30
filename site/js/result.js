@@ -1,4 +1,5 @@
-/* QuantCore: результат демо-рахунку. Дані щогодини збирає stats/quant_export.py на торговому сервері, лише відсотки. */
+/* QuantCore: результат демо-рахунку. Дані щогодини збирає stats/quant_export.py на торговому сервері, лише відсотки.
+ * Файл не можна називати quant.js, а дані quant.json: блокувальники реклами ховають їх через однойменний скрипт Quantcast. */
 import { uk, el, button, lineChart } from './kit.js';
 
 const T = uk ? {
@@ -31,7 +32,7 @@ async function load() {
   if (!data) { ready(false); note.textContent = T.wait; }
   for (let i = 0; ; i++) {
     try {
-      const r = await fetch('/quant.json', { signal: AbortSignal.timeout(8000) });
+      const r = await fetch('/result.json', { signal: AbortSignal.timeout(8000) });
       if (!r.ok) throw r.status;
       const d = await r.json();
       if (!(d.points?.length > 1)) throw 0;

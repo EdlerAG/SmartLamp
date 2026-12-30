@@ -19,7 +19,9 @@ edler.pp.ua {
 		file_server
 	}
 	# Результат демо-рахунку QuantCore, щогодини оновлює quant-pull.timer
-	handle /quant.json {
+	# Назовні не quant.json: таку адресу ховають блокувальники реклами
+	handle /result.json {
+		rewrite * /quant.json
 		root * /var/lib/edler-quant
 		header Cache-Control "no-cache"
 		file_server
