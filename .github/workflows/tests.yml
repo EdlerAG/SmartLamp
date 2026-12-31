@@ -9,6 +9,9 @@ permissions:
 concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
+defaults:
+  run:
+    shell: bash          # інакше збій перед «| tee» лишиться непоміченим
 env:
   PYTHONUTF8: "1"
 
@@ -24,9 +27,12 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: oracle_server/requirements.txt
-      - run: pip install -q -r oracle_server/requirements.txt pytest pytest-asyncio pytest-github-actions-annotate-failures
-      - run: python -m pytest -q tests
+      - run: pip install -q -r oracle_server/requirements.txt pytest pytest-asyncio
+      - run: python -m pytest -q --disable-warnings tests 2>&1 | tee /tmp/log
         working-directory: oracle_server
+      # Журнал GitHub видно лише після входу, а цей підсумок бачать усі
+      - if: failure()
+        run: python -c "print('::error title=Кінець журналу::' + open('/tmp/log', encoding='utf-8').read()[-3500:].replace('%', '%25').replace('\r', '').replace('\n', '%0A'))"
 
   firmware:
     name: Код прошивки
@@ -39,8 +45,11 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: oracle_server/requirements.txt
-      - run: pip install -q -r oracle_server/requirements.txt pytest ziglang pytest-github-actions-annotate-failures
-      - run: python -m pytest -q tools/firmware_tests
+      - run: pip install -q -r oracle_server/requirements.txt pytest ziglang
+      - run: python -m pytest -q --disable-warnings tools/firmware_tests 2>&1 | tee /tmp/log
+      # Журнал GitHub видно лише після входу, а цей підсумок бачать усі
+      - if: failure()
+        run: python -c "print('::error title=Кінець журналу::' + open('/tmp/log', encoding='utf-8').read()[-3500:].replace('%', '%25').replace('\r', '').replace('\n', '%0A'))"
 
   site:
     name: Сайт
