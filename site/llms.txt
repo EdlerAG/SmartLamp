@@ -7,6 +7,8 @@ Ask questions through the MCP server instead of reading the pages: https://edler
 ## Pages
 
 - [Projects](https://edler.pp.ua/): the lamp, home energy AI, soldering iron firmware, trading service, distributed store
+- [HEMS](https://edler.pp.ua/hems/): Bachelor's thesis, how the energy agent works and what is simulated
+- [Distributed storage](https://edler.pp.ua/storage/): measurements, design questions, limits
 - [CV](https://edler.pp.ua/cv/): one page, also as [PDF](https://edler.pp.ua/cv/Yaroslav-Obikhod-CV.pdf)
 - [Ukrainian version](https://edler.pp.ua/uk/)
 

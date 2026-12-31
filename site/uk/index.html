@@ -67,31 +67,7 @@
 
   <div class="try" id="hems-try" data-js="hems"></div>
 
-  <div class="pair">
-  <figure class="chart">
-    <figcaption><strong>Як агент беріг заряд три доби</strong><span>Симуляція з диплома. <i></i> Відключення світла</span></figcaption>
-    <div class="plot" id="hems-soc">
-      <div class="y" aria-hidden="true"><span>50%</span><span>25%</span><span>0%</span></div>
-      <svg viewBox="0 0 710 300" preserveAspectRatio="none" role="img" aria-label="Заряд батареї за 72 години симуляції: від 10 до 47 відсотків. Світло зникає на 25-й і 34-й годині.">
-        <g class="off"><rect x="245" width="10" height="300"/><rect x="335" width="10" height="300"/></g>
-        <path class="grid" d="M0 0H710M0 150H710M0 300H710"/>
-        <path class="wash" d="M0 142.2L10 155.4L20 170.4L30 184.8L40 46.2L50 53.4L60 58.8L70 66.6L80 77.4L90 93.6L100 110.4L110 122.4L120 131.4L130 131.4L140 133.8L150 133.8L160 133.8L170 139.2L180 153.6L190 165.6L200 170.4L210 178.2L220 188.4L230 196.2L240 76.2L250 126.0L260 141.0L270 154.2L280 166.2L290 16.8L300 23.4L310 30.6L320 43.2L330 64.2L340 167.4L350 170.4L360 171.6L370 133.8L380 133.2L390 133.2L400 139.2L410 151.8L420 171.0L430 192.0L440 196.8L450 211.2L460 223.8L470 238.8L480 82.8L490 90.6L500 100.2L510 113.4L520 126.0L530 136.8L540 148.8L550 157.2L560 167.4L570 181.2L580 195.0L590 202.8L600 207.0L610 196.2L620 192.6L630 168.0L640 157.2L650 161.4L660 172.8L670 189.6L680 199.2L690 211.2L700 225.6L710 241.2L710 300L0 300Z"/><path class="line" d="M0 142.2L10 155.4L20 170.4L30 184.8L40 46.2L50 53.4L60 58.8L70 66.6L80 77.4L90 93.6L100 110.4L110 122.4L120 131.4L130 131.4L140 133.8L150 133.8L160 133.8L170 139.2L180 153.6L190 165.6L200 170.4L210 178.2L220 188.4L230 196.2L240 76.2L250 126.0L260 141.0L270 154.2L280 166.2L290 16.8L300 23.4L310 30.6L320 43.2L330 64.2L340 167.4L350 170.4L360 171.6L370 133.8L380 133.2L390 133.2L400 139.2L410 151.8L420 171.0L430 192.0L440 196.8L450 211.2L460 223.8L470 238.8L480 82.8L490 90.6L500 100.2L510 113.4L520 126.0L530 136.8L540 148.8L550 157.2L560 167.4L570 181.2L580 195.0L590 202.8L600 207.0L610 196.2L620 192.6L630 168.0L640 157.2L650 161.4L660 172.8L670 189.6L680 199.2L690 211.2L700 225.6L710 241.2"/>
-      </svg>
-      <div class="x" aria-hidden="true"><span>1 доба</span><span>2 доба</span><span>3 доба</span></div>
-    </div>
-  </figure>
-  <figure class="chart">
-    <figcaption><strong>Як агент навчався</strong><span>Оцінка за тиждень, вище краще</span></figcaption>
-    <div class="plot" id="hems-learn"><noscript>За 1968 симуляцій середня оцінка зросла з −40 до −14.</noscript></div>
-  </figure>
-  </div>
-
-  <dl class="made three">
-    <div><dt>Прогноз</dt><dd>Нейромережа Bi-LSTM передбачає, скільки дадуть сонячні панелі й скільки витратить дім.</dd></div>
-    <div><dt>Модель дому</dt><dd>Батарея, електромобіль, бойлер, денний і нічний тариф, випадкові відключення.</dd></div>
-    <div><dt>Рішення</dt><dd>Агент Soft Actor-Critic навчався на цій моделі: майже дві тисячі симуляцій по тижню.</dd></div>
-  </dl>
-  <a class="more" href="https://github.com/EdlerAG/dyplom-hems-sac">Код на GitHub</a>
+  <a class="more" href="/uk/hems/">Як це працює</a> <a class="more plain" href="https://github.com/EdlerAG/dyplom-hems-sac">Код на GitHub</a>
 </article>
 
 <article class="project iron" id="iron">
@@ -140,12 +116,7 @@
       <div class="shard"><b>Частина 2</b><span class="lead">Головний</span><span class="down">Не працює</span><span>Копія</span></div>
     </div>
   </div>
-  <dl class="made three">
-    <div><dt>Зростання</dt><dd>Узгоджене хешування: коли додається нова частина, переїжджає лише частка ключів.</dd></div>
-    <div><dt>Надійність</dt><dd>Запис зараховано, коли його мають дві копії з трьох. Читання питає дві й бере найновішу.</dd></div>
-    <div><dt>Спостереження</dt><dd>Prometheus і Grafana показують навантаження, затримки й вузли, що впали.</dd></div>
-  </dl>
-  <a class="more" href="https://github.com/EdlerAG/CTS-KPI">Код на GitHub</a>
+  <a class="more" href="/uk/storage/">Як це працює</a> <a class="more plain" href="https://github.com/EdlerAG/CTS-KPI">Код на GitHub</a>
 </article>
 
 <article class="project field" id="drones">

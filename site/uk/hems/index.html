@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HEMS: Yaroslav Obikhod</title>
+<meta name="description" content="Дипломна робота: ШІ, який керує енергією вдома. Що бачить агент, за що отримує бали, як навчався і що в симуляції справжнє.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#15110f">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="canonical" href="https://edler.pp.ua/uk/hems/">
+<link rel="alternate" hreflang="en" href="https://edler.pp.ua/hems/">
+<link rel="alternate" hreflang="uk" href="https://edler.pp.ua/uk/hems/">
+<link rel="alternate" hreflang="x-default" href="https://edler.pp.ua/hems/">
+<meta property="og:title" content="HEMS">
+<meta property="og:description" content="Дипломна робота: ШІ, який керує енергією вдома. Що бачить агент, за що отримує бали, як навчався і що в симуляції справжнє.">
+<meta property="og:url" content="https://edler.pp.ua/uk/hems/">
+<meta property="og:image" content="https://edler.pp.ua/img/card.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="/onest.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<script src="/site.js" defer></script>
+</head>
+<body>
+<header class="bar"><nav class="wrap"><a href="/uk/">Yaroslav Obikhod</a><a href="/uk/#projects">Усі проєкти</a><a href="/uk/cv/">Резюме</a><a href="/hems/" lang="en" hreflang="en" aria-label="English">EN</a></nav></header>
+
+<main>
+<article class="project deep wrap" id="hems" style="--accent:var(--green)">
+  <h1 class="name"><b>HEMS</b></h1>
+  <p class="pitch">ШІ, який керує енергією вдома: моя дипломна робота в КПІ, захищена в червні 2026 року. Щогодини він вирішує, заряджати чи витрачати домашню батарею й електромобіль і коли лишити ввімкненим тільки найважливіше.</p>
+
+  <div class="try" id="hems-try" data-js="hems"></div>
+
+  <h2 class="part">Результати</h2>
+  <div class="pair tight">
+  <figure class="chart">
+    <figcaption><strong>Як агент беріг заряд три доби</strong><span>Симуляція з диплома. <i></i> Відключення світла</span></figcaption>
+    <div class="plot" id="hems-soc">
+      <div class="y" aria-hidden="true"><span>50%</span><span>25%</span><span>0%</span></div>
+      <svg viewBox="0 0 710 300" preserveAspectRatio="none" role="img" aria-label="Заряд батареї за 72 години симуляції: від 10 до 47 відсотків. Світло зникає на 25-й і 34-й годині.">
+        <g class="off"><rect x="245" width="10" height="300"/><rect x="335" width="10" height="300"/></g>
+        <path class="grid" d="M0 0H710M0 150H710M0 300H710"/>
+        <path class="wash" d="M0 142.2L10 155.4L20 170.4L30 184.8L40 46.2L50 53.4L60 58.8L70 66.6L80 77.4L90 93.6L100 110.4L110 122.4L120 131.4L130 131.4L140 133.8L150 133.8L160 133.8L170 139.2L180 153.6L190 165.6L200 170.4L210 178.2L220 188.4L230 196.2L240 76.2L250 126.0L260 141.0L270 154.2L280 166.2L290 16.8L300 23.4L310 30.6L320 43.2L330 64.2L340 167.4L350 170.4L360 171.6L370 133.8L380 133.2L390 133.2L400 139.2L410 151.8L420 171.0L430 192.0L440 196.8L450 211.2L460 223.8L470 238.8L480 82.8L490 90.6L500 100.2L510 113.4L520 126.0L530 136.8L540 148.8L550 157.2L560 167.4L570 181.2L580 195.0L590 202.8L600 207.0L610 196.2L620 192.6L630 168.0L640 157.2L650 161.4L660 172.8L670 189.6L680 199.2L690 211.2L700 225.6L710 241.2L710 300L0 300Z"/><path class="line" d="M0 142.2L10 155.4L20 170.4L30 184.8L40 46.2L50 53.4L60 58.8L70 66.6L80 77.4L90 93.6L100 110.4L110 122.4L120 131.4L130 131.4L140 133.8L150 133.8L160 133.8L170 139.2L180 153.6L190 165.6L200 170.4L210 178.2L220 188.4L230 196.2L240 76.2L250 126.0L260 141.0L270 154.2L280 166.2L290 16.8L300 23.4L310 30.6L320 43.2L330 64.2L340 167.4L350 170.4L360 171.6L370 133.8L380 133.2L390 133.2L400 139.2L410 151.8L420 171.0L430 192.0L440 196.8L450 211.2L460 223.8L470 238.8L480 82.8L490 90.6L500 100.2L510 113.4L520 126.0L530 136.8L540 148.8L550 157.2L560 167.4L570 181.2L580 195.0L590 202.8L600 207.0L610 196.2L620 192.6L630 168.0L640 157.2L650 161.4L660 172.8L670 189.6L680 199.2L690 211.2L700 225.6L710 241.2"/>
+      </svg>
+      <div class="x" aria-hidden="true"><span>1 доба</span><span>2 доба</span><span>3 доба</span></div>
+    </div>
+  </figure>
+  <figure class="chart">
+    <figcaption><strong>Як агент навчався</strong><span>Оцінка за тиждень, вище краще</span></figcaption>
+    <div class="plot" id="hems-learn"><noscript>За 1968 симуляцій середня оцінка зросла з −40 до −14.</noscript></div>
+  </figure>
+  </div>
+
+  <h2 class="part">Як це працює</h2>
+  <dl class="story">
+    <div><dt>Що бачить агент</dt><dd>19 чисел щогодини: заряд батареї й автомобіля, температура води, сонце, споживання, ціни, чи є світло, а ще прогноз сонця й споживання на чотири години вперед.</dd></div>
+    <div><dt>Звідки прогноз</dt><dd>Дві нейромережі Bi-LSTM, одна для сонця, друга для споживання. Вони дивляться на останні 12 годин. До прогнозу я додаю невеликі помилки, щоб агент не вчився вірити йому сліпо.</dd></div>
+    <div><dt>Що він вирішує</dt><dd>Скільки зарядити чи витратити з батареї, те саме для автомобіля, і чи вимкнути все, що може почекати.</dd></div>
+    <div><dt>За що він отримує бали</dt><dd>Рахунок за світло в гривнях віднімається від оцінки, а власне сонце додає балів. Година без світла коштує 100 балів, година лише з найважливішим 15. Якщо о сьомій ранку автомобіль заряджений менше ніж на 80%, бали теж знімаються.</dd></div>
+    <div><dt>Як він навчався</dt><dd>Вісім змодельованих домів працювали одночасно, разом 1968 тижнів. Метод Soft Actor-Critic, написаний на PyTorch. Перші тижні агент діяв навмання, щоб набрати досвіду.</dd></div>
+  </dl>
+
+  <h2 class="part">Що справжнє, а що змодельоване</h2>
+  <p class="pitch">Справжнє споживання, на якому вчився прогноз: дані розумних лічильників із Kaggle. Сам дім змодельований: він бере 3 кВт або 0,8 кВт, коли ввімкнене лише найважливіше. Сонце, погода, ціни й відключення теж згенеровані.</p>
+  <p class="pitch">Перевіряв я агента на тому самому домі, на якому він навчався. Наступний чесний крок: випробувати його на домах, яких він ще не бачив.</p>
+
+  <a class="more" href="https://github.com/EdlerAG/dyplom-hems-sac">Код на GitHub</a> <a class="more plain" href="/uk/#projects">Інші проєкти</a>
+</article>
+</main>
+
+<footer><p class="wrap">Написати мені можна в <a href="https://www.linkedin.com/in/yaroslav-obikhod/">LinkedIn</a>, а код лежить на <a href="https://github.com/EdlerAG">GitHub</a>.</p><p class="wrap count">Сайт рахує відвідування без cookies і не зберігає IP-адрес.</p></footer>
+</body>
+</html>

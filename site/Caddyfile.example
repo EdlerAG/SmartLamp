@@ -4,7 +4,7 @@ www.edler.pp.ua {
 }
 
 edler.pp.ua {
-	@site path / /uk /uk/ /cv /cv/* /uk/cv /uk/cv/* /style.css /cv.css /site.js /js/* /llms.txt /robots.txt /sitemap.xml /icon.svg /onest.woff2 /Onest-OFL.txt /img/*
+	@site path / /uk /uk/ /cv /cv/* /uk/cv /uk/cv/* /hems /hems/ /uk/hems /uk/hems/ /storage /storage/ /uk/storage /uk/storage/ /style.css /cv.css /site.js /js/* /llms.txt /robots.txt /sitemap.xml /icon.svg /onest.woff2 /Onest-OFL.txt /img/*
 	handle @site {
 		root * /srv/edler
 		encode zstd gzip

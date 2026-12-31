@@ -67,31 +67,7 @@
 
   <div class="try" id="hems-try" data-js="hems"></div>
 
-  <div class="pair">
-  <figure class="chart">
-    <figcaption><strong>How the agent kept the charge for three days</strong><span>Simulation from the thesis. <i></i> Power outage</span></figcaption>
-    <div class="plot" id="hems-soc">
-      <div class="y" aria-hidden="true"><span>50%</span><span>25%</span><span>0%</span></div>
-      <svg viewBox="0 0 710 300" preserveAspectRatio="none" role="img" aria-label="Battery charge over 72 simulated hours: between 10 and 47 percent. The power goes out at hours 25 and 34.">
-        <g class="off"><rect x="245" width="10" height="300"/><rect x="335" width="10" height="300"/></g>
-        <path class="grid" d="M0 0H710M0 150H710M0 300H710"/>
-        <path class="wash" d="M0 142.2L10 155.4L20 170.4L30 184.8L40 46.2L50 53.4L60 58.8L70 66.6L80 77.4L90 93.6L100 110.4L110 122.4L120 131.4L130 131.4L140 133.8L150 133.8L160 133.8L170 139.2L180 153.6L190 165.6L200 170.4L210 178.2L220 188.4L230 196.2L240 76.2L250 126.0L260 141.0L270 154.2L280 166.2L290 16.8L300 23.4L310 30.6L320 43.2L330 64.2L340 167.4L350 170.4L360 171.6L370 133.8L380 133.2L390 133.2L400 139.2L410 151.8L420 171.0L430 192.0L440 196.8L450 211.2L460 223.8L470 238.8L480 82.8L490 90.6L500 100.2L510 113.4L520 126.0L530 136.8L540 148.8L550 157.2L560 167.4L570 181.2L580 195.0L590 202.8L600 207.0L610 196.2L620 192.6L630 168.0L640 157.2L650 161.4L660 172.8L670 189.6L680 199.2L690 211.2L700 225.6L710 241.2L710 300L0 300Z"/><path class="line" d="M0 142.2L10 155.4L20 170.4L30 184.8L40 46.2L50 53.4L60 58.8L70 66.6L80 77.4L90 93.6L100 110.4L110 122.4L120 131.4L130 131.4L140 133.8L150 133.8L160 133.8L170 139.2L180 153.6L190 165.6L200 170.4L210 178.2L220 188.4L230 196.2L240 76.2L250 126.0L260 141.0L270 154.2L280 166.2L290 16.8L300 23.4L310 30.6L320 43.2L330 64.2L340 167.4L350 170.4L360 171.6L370 133.8L380 133.2L390 133.2L400 139.2L410 151.8L420 171.0L430 192.0L440 196.8L450 211.2L460 223.8L470 238.8L480 82.8L490 90.6L500 100.2L510 113.4L520 126.0L530 136.8L540 148.8L550 157.2L560 167.4L570 181.2L580 195.0L590 202.8L600 207.0L610 196.2L620 192.6L630 168.0L640 157.2L650 161.4L660 172.8L670 189.6L680 199.2L690 211.2L700 225.6L710 241.2"/>
-      </svg>
-      <div class="x" aria-hidden="true"><span>Day 1</span><span>Day 2</span><span>Day 3</span></div>
-    </div>
-  </figure>
-  <figure class="chart">
-    <figcaption><strong>How the agent learned</strong><span>Score for a week, higher is better</span></figcaption>
-    <div class="plot" id="hems-learn"><noscript>Over 1,968 simulations the average score rose from −40 to −14.</noscript></div>
-  </figure>
-  </div>
-
-  <dl class="made three">
-    <div><dt>Forecast</dt><dd>A Bi-LSTM neural network predicts how much the solar panels will give and how much the home will use.</dd></div>
-    <div><dt>Home model</dt><dd>A battery, an electric car, a water heater, day and night prices, and random outages.</dd></div>
-    <div><dt>Decisions</dt><dd>A Soft Actor-Critic agent trained on this model for almost two thousand simulated weeks.</dd></div>
-  </dl>
-  <a class="more" href="https://github.com/EdlerAG/dyplom-hems-sac">Code on GitHub</a>
+  <a class="more" href="/hems/">How it works</a> <a class="more plain" href="https://github.com/EdlerAG/dyplom-hems-sac">Code on GitHub</a>
 </article>
 
 <article class="project iron" id="iron">
@@ -140,12 +116,7 @@
       <div class="shard"><b>Shard 2</b><span class="lead">Leader</span><span class="down">Down</span><span>Copy</span></div>
     </div>
   </div>
-  <dl class="made three">
-    <div><dt>Growth</dt><dd>Consistent hashing: when a shard is added, only a part of the keys moves.</dd></div>
-    <div><dt>Reliability</dt><dd>A write counts only when two copies out of three have it. A read asks two and takes the newest.</dd></div>
-    <div><dt>Monitoring</dt><dd>Prometheus and Grafana show load, delays and nodes that went down.</dd></div>
-  </dl>
-  <a class="more" href="https://github.com/EdlerAG/CTS-KPI">Code on GitHub</a>
+  <a class="more" href="/storage/">How it works</a> <a class="more plain" href="https://github.com/EdlerAG/CTS-KPI">Code on GitHub</a>
 </article>
 
 <article class="project field" id="drones">

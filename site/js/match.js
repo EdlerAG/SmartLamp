@@ -49,7 +49,7 @@ function show({ found, missing, notes, known }, body, reply) {
   say(told, T.sum(found.length, known));
   const json = v => el('pre', { tabIndex: 0, textContent: JSON.stringify(v, null, 2) });
   const list = el('dl', { className: 'skills' }, ...found.map(f => el('div', {}, el('dt', { textContent: f.skill }),
-    el('dd', {}, ...f.proof.flatMap((p, i) => [i ? ', ' : '', el('a', { href: '#' + p.page.split('#')[1], textContent: p.name })])))));
+    el('dd', {}, ...f.proof.flatMap((p, i) => [i ? ', ' : '', el('a', { href: new URL(p.page).hash || new URL(p.page).pathname, textContent: p.name })])))));
   out.replaceChildren(...(found.length ? [list] : []),
     ...(missing.length ? [el('p', { className: 'lack' }, el('b', { textContent: T.lack + ': ' }), missing.join(', '))] : []),
     ...notes.map(n => el('p', { className: 'note', textContent: n })),

@@ -20,4 +20,24 @@
     <xhtml:link rel="alternate" hreflang="en" href="https://edler.pp.ua/cv/"/>
     <xhtml:link rel="alternate" hreflang="uk" href="https://edler.pp.ua/uk/cv/"/>
   </url>
+  <url>
+    <loc>https://edler.pp.ua/storage/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://edler.pp.ua/storage/"/>
+    <xhtml:link rel="alternate" hreflang="uk" href="https://edler.pp.ua/uk/storage/"/>
+  </url>
+  <url>
+    <loc>https://edler.pp.ua/uk/storage/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://edler.pp.ua/storage/"/>
+    <xhtml:link rel="alternate" hreflang="uk" href="https://edler.pp.ua/uk/storage/"/>
+  </url>
+  <url>
+    <loc>https://edler.pp.ua/hems/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://edler.pp.ua/hems/"/>
+    <xhtml:link rel="alternate" hreflang="uk" href="https://edler.pp.ua/uk/hems/"/>
+  </url>
+  <url>
+    <loc>https://edler.pp.ua/uk/hems/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://edler.pp.ua/hems/"/>
+    <xhtml:link rel="alternate" hreflang="uk" href="https://edler.pp.ua/uk/hems/"/>
+  </url>
 </urlset>

@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HEMS: Yaroslav Obikhod</title>
+<meta name="description" content="Bachelor's thesis: an AI that manages energy at home. What the agent sees, what it is rewarded for, how it learned, and what is real in the simulation.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#15110f">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="canonical" href="https://edler.pp.ua/hems/">
+<link rel="alternate" hreflang="en" href="https://edler.pp.ua/hems/">
+<link rel="alternate" hreflang="uk" href="https://edler.pp.ua/uk/hems/">
+<link rel="alternate" hreflang="x-default" href="https://edler.pp.ua/hems/">
+<meta property="og:title" content="HEMS">
+<meta property="og:description" content="Bachelor's thesis: an AI that manages energy at home. What the agent sees, what it is rewarded for, how it learned, and what is real in the simulation.">
+<meta property="og:url" content="https://edler.pp.ua/hems/">
+<meta property="og:image" content="https://edler.pp.ua/img/card.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="/onest.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<script src="/site.js" defer></script>
+</head>
+<body>
+<header class="bar"><nav class="wrap"><a href="/">Yaroslav Obikhod</a><a href="/#projects">All projects</a><a href="/cv/">CV</a><a href="/uk/hems/" lang="uk" hreflang="uk" aria-label="Українською">УКР</a></nav></header>
+
+<main>
+<article class="project deep wrap" id="hems" style="--accent:var(--green)">
+  <h1 class="name"><b>HEMS</b></h1>
+  <p class="pitch">An AI that manages energy at home: my Bachelor's thesis at Igor Sikorsky KPI, defended in June 2026. Every hour it decides whether to charge or use the home battery and the electric car, and when to leave only essential devices on.</p>
+
+  <div class="try" id="hems-try" data-js="hems"></div>
+
+  <h2 class="part">Results</h2>
+  <div class="pair tight">
+  <figure class="chart">
+    <figcaption><strong>How the agent kept the charge for three days</strong><span>Simulation from the thesis. <i></i> Power outage</span></figcaption>
+    <div class="plot" id="hems-soc">
+      <div class="y" aria-hidden="true"><span>50%</span><span>25%</span><span>0%</span></div>
+      <svg viewBox="0 0 710 300" preserveAspectRatio="none" role="img" aria-label="Battery charge over 72 simulated hours: between 10 and 47 percent. The power goes out at hours 25 and 34.">
+        <g class="off"><rect x="245" width="10" height="300"/><rect x="335" width="10" height="300"/></g>
+        <path class="grid" d="M0 0H710M0 150H710M0 300H710"/>
+        <path class="wash" d="M0 142.2L10 155.4L20 170.4L30 184.8L40 46.2L50 53.4L60 58.8L70 66.6L80 77.4L90 93.6L100 110.4L110 122.4L120 131.4L130 131.4L140 133.8L150 133.8L160 133.8L170 139.2L180 153.6L190 165.6L200 170.4L210 178.2L220 188.4L230 196.2L240 76.2L250 126.0L260 141.0L270 154.2L280 166.2L290 16.8L300 23.4L310 30.6L320 43.2L330 64.2L340 167.4L350 170.4L360 171.6L370 133.8L380 133.2L390 133.2L400 139.2L410 151.8L420 171.0L430 192.0L440 196.8L450 211.2L460 223.8L470 238.8L480 82.8L490 90.6L500 100.2L510 113.4L520 126.0L530 136.8L540 148.8L550 157.2L560 167.4L570 181.2L580 195.0L590 202.8L600 207.0L610 196.2L620 192.6L630 168.0L640 157.2L650 161.4L660 172.8L670 189.6L680 199.2L690 211.2L700 225.6L710 241.2L710 300L0 300Z"/><path class="line" d="M0 142.2L10 155.4L20 170.4L30 184.8L40 46.2L50 53.4L60 58.8L70 66.6L80 77.4L90 93.6L100 110.4L110 122.4L120 131.4L130 131.4L140 133.8L150 133.8L160 133.8L170 139.2L180 153.6L190 165.6L200 170.4L210 178.2L220 188.4L230 196.2L240 76.2L250 126.0L260 141.0L270 154.2L280 166.2L290 16.8L300 23.4L310 30.6L320 43.2L330 64.2L340 167.4L350 170.4L360 171.6L370 133.8L380 133.2L390 133.2L400 139.2L410 151.8L420 171.0L430 192.0L440 196.8L450 211.2L460 223.8L470 238.8L480 82.8L490 90.6L500 100.2L510 113.4L520 126.0L530 136.8L540 148.8L550 157.2L560 167.4L570 181.2L580 195.0L590 202.8L600 207.0L610 196.2L620 192.6L630 168.0L640 157.2L650 161.4L660 172.8L670 189.6L680 199.2L690 211.2L700 225.6L710 241.2"/>
+      </svg>
+      <div class="x" aria-hidden="true"><span>Day 1</span><span>Day 2</span><span>Day 3</span></div>
+    </div>
+  </figure>
+  <figure class="chart">
+    <figcaption><strong>How the agent learned</strong><span>Score for a week, higher is better</span></figcaption>
+    <div class="plot" id="hems-learn"><noscript>Over 1,968 simulations the average score rose from −40 to −14.</noscript></div>
+  </figure>
+  </div>
+
+  <h2 class="part">How it works</h2>
+  <dl class="story">
+    <div><dt>What the agent sees</dt><dd>19 numbers every hour: the charge of the battery and the car, the water temperature, sun, consumption, prices, whether there is power, and a forecast of sun and consumption for the next four hours.</dd></div>
+    <div><dt>Where the forecast comes from</dt><dd>Two Bi-LSTM neural networks, one for the sun and one for consumption. They look at the last 12 hours. I add small errors to the forecast, so the agent learns not to trust it blindly.</dd></div>
+    <div><dt>What it decides</dt><dd>How much to charge or use the battery, the same for the car, and whether to switch off everything that can wait.</dd></div>
+    <div><dt>What it gets points for</dt><dd>The electricity bill in hryvnias is subtracted from the score, and using its own sun adds to it. An hour without power costs 100 points, an hour with only essential devices costs 15. If the car is charged below 80% at seven in the morning, points are lost too.</dd></div>
+    <div><dt>How it learned</dt><dd>Eight simulated homes ran at the same time, 1,968 weeks in total. The method is Soft Actor-Critic, written in PyTorch. For the first weeks it acted at random to gather experience.</dd></div>
+  </dl>
+
+  <h2 class="part">What is real and what is simulated</h2>
+  <p class="pitch">The consumption that the forecast learned from is real: smart meter data from Kaggle. The home itself is a model: it takes 3 kW, or 0.8 kW with only essential devices on. Sun, weather, prices and outages are generated too.</p>
+  <p class="pitch">The agent was checked on the same household it learned from. The next honest step would be to test it on homes it has never seen.</p>
+
+  <a class="more" href="https://github.com/EdlerAG/dyplom-hems-sac">Code on GitHub</a> <a class="more plain" href="/#projects">Other projects</a>
+</article>
+</main>
+
+<footer><p class="wrap">Write to me on <a href="https://www.linkedin.com/in/yaroslav-obikhod/">LinkedIn</a> or look at the code on <a href="https://github.com/EdlerAG">GitHub</a>.</p><p class="wrap count">This site counts visits without cookies and does not keep IP addresses.</p></footer>
+</body>
+</html>

@@ -49,7 +49,7 @@ ENGLISH = re.compile(r"(?<!\w)(?:B2|C1|C2|upper[- ]intermediate|(?:advanced|flue
 def project(key, uk):
     p = PROJECTS[key]
     return {"id": key, "name": p["name"][uk], "dates": p["dates"], "tech": p["tech"], "summary": p["text"][uk],
-            "link": p["link"], "page": f"{SITE}/{'uk/' if uk else ''}#{p.get('at', key)}"}
+            "link": p["link"], "page": f"{SITE}/{'uk/' if uk else ''}{p.get('path') or '#' + p.get('at', key)}"}
 
 
 def match_vacancy(args):

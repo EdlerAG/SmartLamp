@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Distributed storage: Yaroslav Obikhod</title>
+<meta name="description" content="A key-value store that keeps working when some of its machines go down: consistent hashing, three copies, quorums, monitoring. With measurements and a live model.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#15110f">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="canonical" href="https://edler.pp.ua/storage/">
+<link rel="alternate" hreflang="en" href="https://edler.pp.ua/storage/">
+<link rel="alternate" hreflang="uk" href="https://edler.pp.ua/uk/storage/">
+<link rel="alternate" hreflang="x-default" href="https://edler.pp.ua/storage/">
+<meta property="og:title" content="Distributed storage">
+<meta property="og:description" content="A key-value store that keeps working when some of its machines go down: consistent hashing, three copies, quorums, monitoring. With measurements and a live model.">
+<meta property="og:url" content="https://edler.pp.ua/storage/">
+<meta property="og:image" content="https://edler.pp.ua/img/card.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="/onest.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<script src="/site.js" defer></script>
+</head>
+<body>
+<header class="bar"><nav class="wrap"><a href="/">Yaroslav Obikhod</a><a href="/#projects">All projects</a><a href="/cv/">CV</a><a href="/uk/storage/" lang="uk" hreflang="uk" aria-label="Українською">УКР</a></nav></header>
+
+<main>
+<article class="project deep wrap" id="storage" style="--accent:var(--violet)">
+  <h1 class="name"><b>Distributed storage</b></h1>
+  <p class="pitch">A key-value store that keeps working when some of its machines go down. I built it step by step for a distributed systems course at Igor Sikorsky KPI in autumn 2026.</p>
+
+  <div class="live-store" id="storage-live" data-js="storage">
+    <div class="nodes" role="img" aria-label="Diagram: a coordinator sends each key to one of two shards. Each shard has a leader and two copies. One copy is down, the other two keep working.">
+      <div class="coord"><b>Coordinator</b>decides where each key lives</div>
+      <div class="shard"><b>Shard 1</b><span class="lead">Leader</span><span>Copy</span><span>Copy</span></div>
+      <div class="shard"><b>Shard 2</b><span class="lead">Leader</span><span class="down">Down</span><span>Copy</span></div>
+    </div>
+  </div>
+
+  <h2 class="part">What I measured</h2>
+  <div class="pair tight">
+  <figure class="chart">
+    <figcaption><strong>A third shard is added</strong><span>How many of 10,000 keys move</span></figcaption>
+    <dl class="bars">
+      <div style="--v:0.545"><dt>Consistent hashing</dt><dd>36%</dd></div>
+      <div style="--v:1.000" class="other"><dt>Plain remainder of the hash</dt><dd>66%</dd></div>
+    </dl>
+  </figure>
+  <figure class="chart">
+    <figcaption><strong>The price of a safe write</strong><span>Usual time of one write</span></figcaption>
+    <dl class="bars">
+      <div style="--v:1.000"><dt>Two copies confirm</dt><dd>108 ms</dd></div>
+      <div style="--v:0.685" class="other"><dt>One copy confirms</dt><dd>74 ms</dd></div>
+    </dl>
+  </figure>
+  </div>
+  <p class="note">The second test made 100 operations on one computer, in Docker. The slowest write of a hundred took 210 ms with two confirmations and 101 ms with one.</p>
+
+  <h2 class="part">Questions it had to answer</h2>
+  <dl class="story">
+    <div><dt>Where does a key live?</dt><dd>The coordinator puts every key on a ring made with SHA-256, where each shard has 100 points. A new shard takes only the keys next to its own points.</dd></div>
+    <div><dt>What if a copy goes down?</dt><dd>Every shard has three copies. A write needs two of them, and a read asks two, so at least one of the two always has the newest value. With two copies down the store refuses to write, so nothing is lost quietly.</dd></div>
+    <div><dt>How does it catch up later?</dt><dd>Every change first goes to a log on the disk. Each copy remembers where it stopped reading and continues from there.</dd></div>
+    <div><dt>Can deleted data come back?</dt><dd>A copy that was off still has the old value. So deleting leaves a mark with a version, and the newest version wins.</dd></div>
+    <div><dt>How do I know something broke?</dt><dd>Prometheus collects load, delays and lag of the copies. If a node is silent for 15 seconds, an alert fires. One trace id follows a request through all services.</dd></div>
+    <div><dt>What may an AI agent do?</dt><dd>Through an MCP server it can check, create, read and delete records. It cannot touch the cluster itself.</dd></div>
+  </dl>
+  <div class="shots">
+    <figure><img src="/img/kv-grafana.webp" width="1440" height="870" loading="lazy" alt="Grafana: nine nodes are up, keys are spread over three shards, load and delays per shard"><figcaption>Grafana after the third shard joined: nine nodes are up.</figcaption></figure>
+    <figure><img src="/img/kv-alert.webp" width="1440" height="420" loading="lazy" alt="Prometheus: the NodeDown alert is firing, two other alerts are quiet"><figcaption>I stopped one node, and Prometheus raised an alert.</figcaption></figure>
+  </div>
+
+  <h2 class="part">What it cannot do yet</h2>
+  <p class="pitch">If a leader goes down, a new one is not chosen automatically: its shard can be read but not written until the leader returns. The log service is a single process.</p>
+
+  <a class="more" href="https://github.com/EdlerAG/CTS-KPI">Code on GitHub</a> <a class="more plain" href="/#projects">Other projects</a>
+</article>
+</main>
+
+<footer><p class="wrap">Write to me on <a href="https://www.linkedin.com/in/yaroslav-obikhod/">LinkedIn</a> or look at the code on <a href="https://github.com/EdlerAG">GitHub</a>.</p><p class="wrap count">This site counts visits without cookies and does not keep IP addresses.</p></footer>
+</body>
+</html>

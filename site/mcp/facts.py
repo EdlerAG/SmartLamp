@@ -10,7 +10,7 @@ PROJECTS = {
         "text": ("A handmade lamp with a round 240×240 screen, sound and climate sensors. C++ firmware, a FastAPI server that connects it to Spotify, Google Calendar and Telegram, a web app, and signed over-the-air updates with automatic rollback. More than 190 automated tests.",
                  "Саморобна лампа з круглим екраном 240×240, звуком і датчиками клімату. Прошивка на C++, сервер на FastAPI, який поєднує її зі Spotify, Google Календарем і Telegram, вебстудія та підписані оновлення з поверненням попередньої версії після збою. Понад 190 автотестів.")},
     "hems": {
-        "name": ("HEMS, Bachelor's thesis", "HEMS, бакалаврська робота"), "dates": "2026-01 – 2026-06", "link": "https://github.com/EdlerAG/dyplom-hems-sac",
+        "name": ("HEMS, Bachelor's thesis", "HEMS, бакалаврська робота"), "dates": "2026-01 – 2026-06", "link": "https://github.com/EdlerAG/dyplom-hems-sac", "path": "hems/",
         "tech": "Python, PyTorch, Soft Actor-Critic, Bi-LSTM, NumPy, pandas",
         "text": ("A reinforcement learning agent that manages energy in a simulated home with solar panels, a 10 kWh battery, an electric car and random power outages. Over 1,968 simulated weeks its average score rose from −40 to −14.",
                  "Агент із навчанням з підкріпленням керує енергією в моделі дому із сонячними панелями, батареєю на 10 кВт·год, електромобілем і випадковими відключеннями. За 1968 симуляцій по тижню середня оцінка зросла з −40 до −14.")},
@@ -25,10 +25,10 @@ PROJECTS = {
         "text": ("A service that executes orders on a Binance demo account around the clock: checks price freshness, restores missing stop orders, halts after a 5% daily loss. 50 tests in GitHub Actions. The money is not real, the strategies are private.",
                  "Сервіс цілодобово виконує заявки на демо-рахунку Binance: перевіряє свіжість цін, повертає зниклі стоп-заявки, зупиняється після втрати 5% за день. 50 тестів у GitHub Actions. Гроші несправжні, самі стратегії закриті.")},
     "storage": {
-        "name": ("Distributed key-value store", "Розподілене сховище"), "dates": "2026-11", "link": "https://github.com/EdlerAG/CTS-KPI",
+        "name": ("Distributed key-value store", "Розподілене сховище"), "dates": "2026-11", "link": "https://github.com/EdlerAG/CTS-KPI", "path": "storage/",
         "tech": "Python, FastAPI, Docker, Prometheus, Grafana",
-        "text": ("Two shards with three replicas each, consistent hashing, quorum writes and reads, catching up after a failure. A new shard moves 36% of 10,000 keys instead of about 67%. If a leader fails, only reading works.",
-                 "Дві частини по три копії, узгоджене хешування, кворумний запис і читання, наздоганяння після збою. Нова частина переносить 36% із 10 000 ключів замість близько 67%. Якщо впаде головний вузол, працює лише читання.")},
+        "text": ("Two shards with three replicas each, consistent hashing, quorum writes and reads, catching up after a failure. A new shard moves 36% of 10,000 keys instead of 66%. If a leader fails, only reading works.",
+                 "Дві частини по три копії, узгоджене хешування, кворумний запис і читання, наздоганяння після збою. Нова частина переносить 36% із 10 000 ключів замість 66%. Якщо впаде головний вузол, працює лише читання.")},
     "soa": {
         "name": ("Microservices", "Мікросервіси"), "dates": "2026-11 – 2026-12", "link": "https://github.com/EdlerAG/SOA", "at": "more",
         "tech": "FastAPI, RabbitMQ, Consul, Keycloak, Nginx, Docker, MCP",

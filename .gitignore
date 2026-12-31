@@ -28,6 +28,9 @@ venv/
 storage/
 */storage/
 oracle_server/storage/
+# Сторінка сайту про сховище, а не дані
+!site/storage/
+!site/uk/storage/
 oracle_server/*.bin
 *.db
 *.db-shm
