@@ -7,7 +7,12 @@ static VerifyFn g_verify;
 void hashWithPython(const std::vector<uint8_t>& d, uint8_t* out) { g_hash(d.data(), d.size(), out); }
 bool verifyWithPython(const uint8_t* d, const uint8_t* q, const uint8_t* r, const uint8_t* s) { return g_verify(d, q, r, s) != 0; }
 
-extern "C" __declspec(dllexport) int flash(const uint8_t* file, size_t len, size_t chunk, int rescue, HashFn h, VerifyFn v,
+#ifdef _WIN32
+#define EXPORT __declspec(dllexport)
+#else
+#define EXPORT
+#endif
+extern "C" EXPORT int flash(const uint8_t* file, size_t len, size_t chunk, int rescue, HashFn h, VerifyFn v,
                                            uint8_t* out, size_t* out_len, char* error, char* sha) {
     g_hash = h; g_verify = v;
     Update = FakeUpdate();

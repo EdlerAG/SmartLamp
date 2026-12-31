@@ -60,7 +60,7 @@ def lamp(tmp_path_factory):
     (build / "cloud" / "OtaPublicKey.h").write_text(
         "#pragma once\n#include <stdint.h>\nconstexpr uint8_t OTA_PUBLIC_KEY[65] = {%s};\n" % ",".join(map(str, public_bytes(KEY))))
     lib = build / "lamp.dll"
-    subprocess.run([sys.executable, "-m", "ziglang", "c++", "-shared", "-std=c++17", "-O1", "-I", str(build),
+    subprocess.run([sys.executable, "-m", "ziglang", "c++", "-shared", *([] if os.name == "nt" else ["-fPIC"]), "-std=c++17", "-O1", "-I", str(build),
                     "-I", os.path.join(HERE, "stub"), os.path.join(HERE, "signed_image.cpp"), "-o", str(lib)], check=True)
     dll = ctypes.CDLL(str(lib))
 
