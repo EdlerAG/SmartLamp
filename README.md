@@ -303,7 +303,7 @@ pio run -t upload
 ## Перевірка без лампи
 
 ```bash
-pip install ziglang pillow pytest cryptography
+pip install ziglang pillow pytest cryptography ecdsa
 python tools/lamp_preview/preview.py          # усі екрани в .pio/lamp_preview/sheet.png
 python tools/lamp_preview/preview.py bench    # скільки часу малюється кадр
 python tools/lamp_preview/readme_images.py    # картинки для цієї сторінки
